@@ -38,8 +38,8 @@ import { useKaraokeStore } from '../stores/useKaraokeStore';
 import { useStatsStore } from '../stores/useStatsStore';
 import { THEME_PRESETS, FONT_OPTIONS, LAYOUT_PRESETS } from '../constants/themes';
 import { TRANSITION_STYLES } from '../audio/AudioEngine';
-import { BatchJobController, buildAutoTagDryRun, buildTrackPatchFromDetail, syncSingleTrackLrc } from '../api/autoTagger';
-import { checkJuiceWrldHealth, fetchJuiceWrldCovers } from '../api/juicewrldApi';
+import { BatchJobController, buildAutoTagDryRun, buildTrackPatchFromDetail, runConcurrentBatch, syncSingleTrackLrc } from '../api/autoTagger';
+import { buildCatalogMatchIndex, checkJuiceWrldHealth, fetchAllCatalogSongsCached, fetchJuiceWrldCovers } from '../api/juicewrldApi';
 import { testGeniusToken } from '../api/geniusApi';
 import { getRegisteredCacheSummary, getRendererHeapMB } from '../utils/memoryManager';
 import { formatBytes } from '../utils/format';
@@ -73,7 +73,6 @@ export const SettingsView: React.FC = () => {
   const addFoldersAndScan = useLibraryStore((s) => s.addFoldersAndScan);
   const removeFolder = useLibraryStore((s) => s.removeFolder);
   const rescanLibrary = useLibraryStore((s) => s.rescanLibrary);
-  const updateTrack = useLibraryStore((s) => s.updateTrack);
   const batchUpdateTracks = useLibraryStore((s) => s.batchUpdateTracks);
 
   const theme = useThemeStore();
@@ -142,20 +141,28 @@ export const SettingsView: React.FC = () => {
       previewItems: [],
     });
 
+    settings.updateBatchJob({ currentLabel: 'Loading juicewrld.io catalog index...' });
+    const catalog = await fetchAllCatalogSongsCached().catch(() => []);
+    const catalogIndex = catalog.length > 0 ? buildCatalogMatchIndex(catalog) : null;
+
     let done = 0;
     let matched = 0;
     let failed = 0;
-    for (const track of tracks) {
-      if (await ctrl.waitWhilePaused()) break;
-      settings.updateBatchJob({ currentLabel: track.title });
+    let lastUiAt = 0;
+    const pendingPatches: Array<{ trackId: string; patch: Partial<typeof tracks[number]> }> = [];
+
+    await runConcurrentBatch(tracks, ctrl, 4, async (track) => {
       try {
-        const res = await syncSingleTrackLrc(track, settings.writeSidecarLrc);
+        const res = await syncSingleTrackLrc(track, settings.writeSidecarLrc, catalogIndex);
         if (res.ok) {
           matched++;
-          updateTrack(track.id, {
-            hasSyncedLyrics: Boolean(res.synced),
-            lrcPath: res.lrcPath ?? track.lrcPath,
-            juicewrldId: res.songId ?? track.juicewrldId,
+          pendingPatches.push({
+            trackId: track.id,
+            patch: {
+              hasSyncedLyrics: Boolean(res.synced),
+              lrcPath: res.lrcPath ?? track.lrcPath,
+              juicewrldId: res.songId ?? track.juicewrldId,
+            },
           });
         } else {
           failed++;
@@ -164,13 +171,26 @@ export const SettingsView: React.FC = () => {
         failed++;
       }
       done++;
-      settings.updateBatchJob({ done, matched, failed });
-      await new Promise((r) => setTimeout(r, 120));
+      const now = Date.now();
+      if (pendingPatches.length >= 12) {
+        batchUpdateTracks(pendingPatches.splice(0, pendingPatches.length));
+      }
+      if (done === tracks.length || now - lastUiAt >= 120) {
+        lastUiAt = now;
+        settings.updateBatchJob({ done, matched, failed, currentLabel: track.title });
+      }
+    });
+
+    if (pendingPatches.length > 0) {
+      batchUpdateTracks(pendingPatches);
     }
 
     settings.updateBatchJob({
       running: false,
       paused: false,
+      done,
+      matched,
+      failed,
       currentLabel: ctrl.cancelled ? 'Cancelled' : 'Complete',
       message: `Synced ${matched} .LRC file(s), ${failed} skipped/unavailable.`,
     });
@@ -230,23 +250,29 @@ export const SettingsView: React.FC = () => {
     const byId = new Map(tracks.map((t) => [t.id, t]));
     const patches: Array<{ trackId: string; patch: ReturnType<typeof buildTrackPatchFromDetail> }> = [];
     let done = 0;
+    let lastUiAt = 0;
 
-    for (const item of approved) {
-      if (await ctrl.waitWhilePaused()) break;
+    await runConcurrentBatch(approved, ctrl, 4, async (item) => {
       const track = byId.get(item.trackId);
       if (track) {
         const covers = await fetchJuiceWrldCovers(item.detail.id).catch(() => []);
         patches.push({ trackId: track.id, patch: buildTrackPatchFromDetail(track, item.detail, covers) });
       }
       done++;
-      settings.updateBatchJob({ done, matched: patches.length, currentLabel: item.matchedTitle });
-    }
+      const now = Date.now();
+      if (done === approved.length || now - lastUiAt >= 120) {
+        lastUiAt = now;
+        settings.updateBatchJob({ done, matched: patches.length, currentLabel: item.matchedTitle });
+      }
+    });
 
     batchUpdateTracks(patches);
     settings.updateBatchJob({
       running: false,
       paused: false,
-      currentLabel: 'Applied successfully',
+      done,
+      matched: patches.length,
+      currentLabel: ctrl.cancelled ? 'Cancelled' : 'Applied successfully',
       message: `Updated metadata & alternate covers for ${patches.length} track(s).`,
       previewItems: [],
     });

@@ -32,6 +32,7 @@ interface PlayerState {
   queueIds: string[];
   queueIndex: number;
   historyIds: string[];
+  forwardIds: string[];
   recentBaseTitles: string[];
   isPlaying: boolean;
   currentTime: number;
@@ -164,6 +165,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
   queueIds: [],
   queueIndex: -1,
   historyIds: [],
+  forwardIds: [],
   recentBaseTitles: [],
   isPlaying: false,
   currentTime: 0,
@@ -317,9 +319,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       }
     }
 
-    const historyIds = state.currentTrackId && state.currentTrackId !== track.id
-      ? [state.currentTrackId, ...state.historyIds.filter((id) => id !== state.currentTrackId)].slice(0, 50)
-      : state.historyIds;
+    const historyIds =
+      state.currentTrackId && state.currentTrackId !== track.id
+        ? [state.currentTrackId, ...state.historyIds].slice(0, 500)
+        : state.historyIds;
     const prevTrack = state.currentTrackId ? useLibraryStore.getState().getTrackById(state.currentTrackId) : undefined;
     const prevBase = prevTrack ? getNormalizedBaseTitle(prevTrack) : '';
     const recentBaseTitles =
@@ -335,6 +338,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       queueIds: nextQueueIds,
       queueIndex: nextIndex,
       historyIds,
+      forwardIds: [],
       recentBaseTitles,
       currentTime: 0,
       duration: track.duration || 0,
@@ -416,8 +420,17 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
   },
 
   next: async (fromAutoEnd = false) => {
-    const { queueIds, queueIndex, repeat, shuffle, smartShuffleRareGems, currentTrackId, historyIds, recentBaseTitles } = get();
-    if (queueIds.length === 0) return;
+    const {
+      queueIds,
+      queueIndex,
+      repeat,
+      shuffle,
+      smartShuffleRareGems,
+      currentTrackId,
+      historyIds,
+      forwardIds,
+      recentBaseTitles,
+    } = get();
 
     if (fromAutoEnd && repeat === 'one' && currentTrackId) {
       playTracker.resetForLoop(get().duration, Date.now());
@@ -430,29 +443,52 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     const allTracks = useLibraryStore.getState().tracks;
     const tracksById = new Map(allTracks.map((t) => [t.id, t]));
 
-    let targetIndex = queueIndex + 1;
-    if (shuffle && queueIds.length > 1) {
-      targetIndex = pickSmartShuffleIndex({
-        queueIds,
-        currentIndex: queueIndex,
-        recentTrackIds: currentTrackId ? [currentTrackId, ...historyIds] : historyIds,
-        recentBaseTitles,
-        tracksById,
-        favorRareGems: smartShuffleRareGems,
-        windowSize: 50,
-      });
-    } else if (targetIndex >= queueIds.length) {
-      if (repeat === 'all' || !fromAutoEnd) {
-        targetIndex = 0;
-      } else {
-        set({ isPlaying: false });
-        return;
+    // Spotify-style forward stack: if the user pressed Previous earlier, Next steps forward cleanly first
+    let nextForwardIds = forwardIds;
+    let track: AudioTrack | undefined;
+    let targetIndex = queueIndex;
+
+    if (forwardIds.length > 0) {
+      for (let i = 0; i < forwardIds.length; i++) {
+        const candidateId = forwardIds[i];
+        const candidate = candidateId ? tracksById.get(candidateId) : undefined;
+        if (candidate) {
+          track = candidate;
+          nextForwardIds = forwardIds.slice(i + 1);
+          const qIdx = queueIds.indexOf(candidate.id);
+          if (qIdx >= 0) targetIndex = qIdx;
+          break;
+        }
       }
+      if (!track) nextForwardIds = [];
     }
 
-    const nextId = queueIds[targetIndex];
-    const track = tracksById.get(nextId ?? '');
-    if (!track) return;
+    if (!track) {
+      if (queueIds.length === 0) return;
+      targetIndex = queueIndex + 1;
+      if (shuffle && queueIds.length > 1) {
+        targetIndex = pickSmartShuffleIndex({
+          queueIds,
+          currentIndex: queueIndex,
+          recentTrackIds: currentTrackId ? [currentTrackId, ...historyIds.slice(0, 50)] : historyIds.slice(0, 50),
+          recentBaseTitles,
+          tracksById,
+          favorRareGems: smartShuffleRareGems,
+          windowSize: 50,
+        });
+      } else if (targetIndex >= queueIds.length) {
+        if (repeat === 'all' || !fromAutoEnd) {
+          targetIndex = 0;
+        } else {
+          set({ isPlaying: false });
+          return;
+        }
+      }
+      const nextId = queueIds[targetIndex];
+      track = tracksById.get(nextId ?? '');
+      if (!track) return;
+    }
+
     const prevId = get().currentTrackId;
     const prevTrack = prevId ? tracksById.get(prevId) : undefined;
     const prevBase = prevTrack ? getNormalizedBaseTitle(prevTrack) : '';
@@ -462,7 +498,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
     set({
       queueIndex: targetIndex,
-      historyIds: prevId ? [prevId, ...historyIds.filter((i) => i !== prevId)].slice(0, 50) : historyIds,
+      historyIds: prevId && prevId !== track.id ? [prevId, ...historyIds].slice(0, 500) : historyIds,
+      forwardIds: nextForwardIds,
       recentBaseTitles: prevBase ? [prevBase, ...recentBaseTitles.filter((b) => b !== prevBase)].slice(0, 50) : recentBaseTitles,
       currentTrackId: track.id,
       currentTime: 0,
@@ -483,27 +520,100 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
   },
 
   previous: async () => {
-    const { currentTime, queueIndex, queueIds, historyIds } = get();
-    if (currentTime > 3) {
+    const { currentTime, currentTrackId, queueIndex, queueIds, historyIds, forwardIds } = get();
+    const preciseTime = Math.max(currentTime, audioEngine.getPreciseCurrentTime());
+    if (preciseTime > 3) {
       playTracker.onSeek(0, Date.now());
       karaokeClock.anchor(0, performance.now(), audioEngine.getPlaybackRate());
       audioEngine.seek(0);
+      set({ currentTime: 0 });
       return;
     }
-    if (queueIndex > 0) {
-      await get().playQueueAtIndex(queueIndex - 1);
+
+    const library = useLibraryStore.getState();
+
+    // Spotify-style back stack: ALWAYS walk backward through actual playback history first
+    for (let i = 0; i < historyIds.length; i++) {
+      const prevId = historyIds[i];
+      if (!prevId) continue;
+      const track = library.getTrackById(prevId);
+      if (!track) continue;
+
+      const remainingHistory = historyIds.slice(i + 1);
+      const nextForward =
+        currentTrackId && currentTrackId !== track.id
+          ? [currentTrackId, ...forwardIds].slice(0, 500)
+          : forwardIds;
+      const qIdx = queueIds.indexOf(track.id);
+
+      karaokeClock.setTrackSyncOffsetMs(track.syncOffsetMs ?? 0);
+      karaokeClock.anchor(0, performance.now(), audioEngine.getPlaybackRate());
+
+      set({
+        currentTrackId: track.id,
+        queueIndex: qIdx >= 0 ? qIdx : queueIndex,
+        historyIds: remainingHistory,
+        forwardIds: nextForward,
+        currentTime: 0,
+        duration: track.duration || 0,
+        loopA: null,
+        loopB: null,
+        waveformPeaks: waveformMemCache.get(track.id) ?? null,
+        snippetPreviewActive: false,
+        wasPlayingBeforeSnippet: false,
+        error: null,
+      });
+
+      playTracker.startSession(track.id, track.duration || 0, Date.now());
+      useStatsStore.getState().recordTrackOpened(track.id);
+      audioEngine.setFadeMultiplier(1);
+      await audioEngine.loadAndPlay(
+        vaultApi.toAudioUrl(track.filePath),
+        0,
+        audioEngine.getTransitionLengthSec() > 0
+      );
+      void get().loadLyricsForTrack(track, false);
       return;
     }
-    const prevId = historyIds[0];
-    if (prevId) {
-      const track = useLibraryStore.getState().getTrackById(prevId);
-      if (track) {
-        await get().playTrack(track);
-        return;
+
+    // Fallback when history stack is empty (start of session): step back in queue
+    // Push current track onto forwardIds (not historyIds) so repeated Previous keeps walking backward cleanly.
+    const fallbackIdx =
+      queueIndex > 0 ? queueIndex - 1 : queueIds.length > 0 ? queueIds.length - 1 : -1;
+    if (fallbackIdx >= 0) {
+      const fallbackId = queueIds[fallbackIdx];
+      const fallbackTrack = fallbackId ? library.getTrackById(fallbackId) : undefined;
+      if (fallbackTrack) {
+        const nextForward =
+          currentTrackId && currentTrackId !== fallbackTrack.id
+            ? [currentTrackId, ...forwardIds].slice(0, 500)
+            : forwardIds;
+        karaokeClock.setTrackSyncOffsetMs(fallbackTrack.syncOffsetMs ?? 0);
+        karaokeClock.anchor(0, performance.now(), audioEngine.getPlaybackRate());
+        set({
+          currentTrackId: fallbackTrack.id,
+          queueIndex: fallbackIdx,
+          historyIds: [],
+          forwardIds: nextForward,
+          currentTime: 0,
+          duration: fallbackTrack.duration || 0,
+          loopA: null,
+          loopB: null,
+          waveformPeaks: waveformMemCache.get(fallbackTrack.id) ?? null,
+          snippetPreviewActive: false,
+          wasPlayingBeforeSnippet: false,
+          error: null,
+        });
+        playTracker.startSession(fallbackTrack.id, fallbackTrack.duration || 0, Date.now());
+        useStatsStore.getState().recordTrackOpened(fallbackTrack.id);
+        audioEngine.setFadeMultiplier(1);
+        await audioEngine.loadAndPlay(
+          vaultApi.toAudioUrl(fallbackTrack.filePath),
+          0,
+          audioEngine.getTransitionLengthSec() > 0
+        );
+        void get().loadLyricsForTrack(fallbackTrack, false);
       }
-    }
-    if (queueIds.length > 0) {
-      await get().playQueueAtIndex(queueIds.length - 1);
     }
   },
 

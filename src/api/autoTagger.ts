@@ -1,8 +1,12 @@
 import {
+  buildCatalogMatchIndex,
+  fetchAllCatalogSongsCached,
   matchLocalTrackToJuiceWrld,
+  matchTrackInCatalogIndex,
   getJuiceWrldSongDetail,
   fetchJuiceWrldCovers,
   fetchJuiceWrldLyrics,
+  type CatalogMatchIndex,
 } from './juicewrldApi';
 import { vaultApi } from '../utils/vaultBridge';
 import { serializeLrc } from '../utils/lrcParser';
@@ -159,24 +163,55 @@ export async function autoTagSingleTrack(
 
 export async function syncSingleTrackLrc(
   track: AudioTrack,
-  writeSidecar: boolean
+  writeSidecar: boolean,
+  catalogIndex?: CatalogMatchIndex | null
 ): Promise<{ ok: boolean; lrcPath?: string; songId?: string; synced?: boolean; error?: string }> {
-  const match = await matchLocalTrackToJuiceWrld(track);
-  if (!match) return { ok: false, error: 'No song match' };
-  const lyrics = await fetchJuiceWrldLyrics(match.detail.id);
-  if (!lyrics || lyrics.lines.length === 0) return { ok: false, error: 'No lyrics available' };
+  let songId = track.juicewrldId;
+  let metaTitle = track.title;
+  let metaArtist = track.artist;
+  let metaAlbum = track.album;
+
+  if (!songId && catalogIndex) {
+    const fast = matchTrackInCatalogIndex(track, catalogIndex);
+    if (fast && fast.confidence >= 0.72) {
+      if (!fast.hit.hasLyrics) {
+        return { ok: false, songId: fast.hit.id, error: 'No lyrics available' };
+      }
+      songId = fast.hit.id;
+      metaTitle = fast.hit.title;
+      metaAlbum = fast.hit.project ?? fast.hit.era ?? track.album;
+    }
+  } else if (songId && catalogIndex) {
+    const known = catalogIndex.byId.get(songId);
+    if (known && !known.hasLyrics) {
+      return { ok: false, songId, error: 'No lyrics available' };
+    }
+  }
+
+  if (!songId) {
+    const match = await matchLocalTrackToJuiceWrld(track, { catalogIndex });
+    if (!match) return { ok: false, error: 'No song match' };
+    if (!match.detail.hasLyrics) return { ok: false, songId: match.detail.id, error: 'No lyrics available' };
+    songId = match.detail.id;
+    metaTitle = match.detail.title;
+    metaArtist = match.detail.artists;
+    metaAlbum = match.detail.projectName ?? match.detail.eraName ?? track.album;
+  }
+
+  const lyrics = await fetchJuiceWrldLyrics(songId);
+  if (!lyrics || lyrics.lines.length === 0) return { ok: false, songId, error: 'No lyrics available' };
 
   const raw = lyrics.rawLrc || serializeLrc(lyrics, {
-    title: match.detail.title,
-    artist: match.detail.artists,
-    album: match.detail.projectName ?? match.detail.eraName ?? track.album,
+    title: metaTitle,
+    artist: metaArtist,
+    album: metaAlbum,
   });
 
   const sidecarTarget = writeSidecar
     ? track.filePath.replace(/\.[^/.]+$/, '.lrc')
     : null;
   const savedPath = await vaultApi.lyrics.write(track.id, raw, sidecarTarget);
-  return { ok: true, lrcPath: savedPath, songId: match.detail.id, synced: lyrics.synced };
+  return { ok: true, lrcPath: savedPath, songId, synced: lyrics.synced };
 }
 
 export class BatchJobController {
@@ -198,10 +233,31 @@ export class BatchJobController {
 
   async waitWhilePaused(): Promise<boolean> {
     while (this.paused && !this.cancelled) {
-      await new Promise((r) => setTimeout(r, 200));
+      await new Promise((r) => setTimeout(r, 150));
     }
     return this.cancelled;
   }
+}
+
+export async function runConcurrentBatch<T>(
+  items: T[],
+  controller: BatchJobController,
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<void>
+): Promise<void> {
+  let cursor = 0;
+  const workerCount = Math.max(1, Math.min(concurrency, items.length));
+  const runners = Array.from({ length: workerCount }, async () => {
+    while (true) {
+      if (await controller.waitWhilePaused()) return;
+      const idx = cursor++;
+      if (idx >= items.length) return;
+      const item = items[idx];
+      if (item === undefined) return;
+      await worker(item, idx);
+    }
+  });
+  await Promise.all(runners);
 }
 
 export async function buildAutoTagDryRun(
@@ -209,15 +265,19 @@ export async function buildAutoTagDryRun(
   controller: BatchJobController,
   onProgress: (done: number, total: number, matched: number, failed: number, current: string, items: AutoTagDiffItem[]) => void
 ): Promise<AutoTagDiffItem[]> {
+  onProgress(0, tracks.length, 0, 0, 'Loading juicewrld.io catalog index...', []);
+  const catalog = await fetchAllCatalogSongsCached().catch(() => []);
+  const catalogIndex = catalog.length > 0 ? buildCatalogMatchIndex(catalog) : null;
+
   const items: AutoTagDiffItem[] = [];
   let done = 0;
   let matched = 0;
   let failed = 0;
+  let lastProgressAt = 0;
 
-  for (const track of tracks) {
-    if (await controller.waitWhilePaused()) break;
+  await runConcurrentBatch(tracks, controller, 4, async (track) => {
     try {
-      const match = await matchLocalTrackToJuiceWrld(track, { forceSearch: false });
+      const match = await matchLocalTrackToJuiceWrld(track, { forceSearch: false, catalogIndex });
       if (match && match.confidence >= 0.5) {
         matched++;
         items.push({
@@ -242,9 +302,14 @@ export async function buildAutoTagDryRun(
       failed++;
     }
     done++;
-    onProgress(done, tracks.length, matched, failed, track.title, [...items]);
-    await new Promise((r) => setTimeout(r, 120));
-  }
+    const now = Date.now();
+    // Emit UI progress smoothly without cloning huge arrays on every cached tick
+    if (done === tracks.length || now - lastProgressAt >= 120) {
+      lastProgressAt = now;
+      onProgress(done, tracks.length, matched, failed, track.title, [...items]);
+    }
+  });
 
+  onProgress(done, tracks.length, matched, failed, controller.cancelled ? 'Cancelled' : 'Complete', [...items]);
   return items;
 }

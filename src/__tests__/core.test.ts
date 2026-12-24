@@ -1625,7 +1625,184 @@ describe('Discord IPC validation, Extended Tracker Credit Filters, and Wrapped S
   });
 });
 
+describe('Spotify-style Previous/Next playback history & High-Speed Auto-Tag/Sync', () => {
+  it('walks backward arbitrarily far through actual played tracks (even with Shuffle enabled) and steps forward cleanly', async () => {
+    vi.stubGlobal('window', {
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      vaultApi: {
+        isElectron: false,
+        toAudioUrl: (p: string) => `vault-audio://stream?path=${encodeURIComponent(p)}`,
+        storage: {
+          read: vi.fn(async () => ({})),
+          write: vi.fn(async () => true),
+        },
+        lyrics: {
+          loadForTrack: vi.fn(async () => null),
+        },
+      },
+    });
+    class FakeAudio {
+      crossOrigin = '';
+      preload = '';
+      preservesPitch = true;
+      currentTime = 0;
+      duration = 180;
+      paused = true;
+      playbackRate = 1;
+      src = '';
+      addEventListener = vi.fn();
+      removeEventListener = vi.fn();
+      pause = vi.fn(() => { this.paused = true; });
+      play = vi.fn(async () => { this.paused = false; });
+      load = vi.fn();
+    }
+    vi.stubGlobal('Audio', FakeAudio);
+    vi.resetModules();
+    const { audioEngine } = await import('../audio/AudioEngine');
+    const { useLibraryStore } = await import('../stores/useLibraryStore');
+    const { usePlayerStore } = await import('../stores/usePlayerStore');
 
+    let fakeTime = 0;
+    const loadSpy = vi.spyOn(audioEngine, 'loadAndPlay').mockResolvedValue(undefined);
+    const seekSpy = vi.spyOn(audioEngine, 'seek').mockImplementation((s) => {
+      fakeTime = s;
+    });
+    const timeSpy = vi.spyOn(audioEngine, 'getPreciseCurrentTime').mockImplementation(() => fakeTime);
+    const rateSpy = vi.spyOn(audioEngine, 'getPlaybackRate').mockReturnValue(1);
+    const fadeSpy = vi.spyOn(audioEngine, 'setFadeMultiplier').mockImplementation(() => {});
+    const transSpy = vi.spyOn(audioEngine, 'getTransitionLengthSec').mockReturnValue(0);
 
+    try {
+      const tracks = [
+        makeTrack({ id: 't1', title: 'Lucid Dreams', filePath: '/m/1.flac' }),
+        makeTrack({ id: 't2', title: 'Rental', filePath: '/m/2.flac' }),
+        makeTrack({ id: 't3', title: 'K Like A Russian', filePath: '/m/3.flac' }),
+        makeTrack({ id: 't4', title: 'Soda Pop', filePath: '/m/4.flac' }),
+        makeTrack({ id: 't5', title: 'Victorious', filePath: '/m/5.flac' }),
+      ];
+      useLibraryStore.setState({ tracks });
+      usePlayerStore.setState({
+        currentTrackId: null,
+        queueIds: [],
+        queueIndex: -1,
+        historyIds: [],
+        forwardIds: [],
+        recentBaseTitles: [],
+        currentTime: 0,
+        shuffle: true,
+        repeat: 'off',
+      });
 
+      const player = usePlayerStore.getState();
+      await player.playTrack(tracks[0]!, tracks);
+      const playedOrder: string[] = [usePlayerStore.getState().currentTrackId!];
 
+      // Advance 4 times under Shuffle mode — records actual random sequence
+      for (let i = 0; i < 4; i++) {
+        await usePlayerStore.getState().next(false);
+        playedOrder.push(usePlayerStore.getState().currentTrackId!);
+      }
+      expect(playedOrder).toHaveLength(5);
+
+      // If currentTime > 3s, Previous restarts current track without changing track
+      fakeTime = 12;
+      usePlayerStore.setState({ currentTime: 12 });
+      await usePlayerStore.getState().previous();
+      expect(usePlayerStore.getState().currentTrackId).toBe(playedOrder[4]);
+      expect(seekSpy).toHaveBeenCalledWith(0);
+
+      // Now at 0s, pressing Previous 4 times walks back through the EXACT played sequence
+      fakeTime = 0;
+      for (let step = 3; step >= 0; step--) {
+        await usePlayerStore.getState().previous();
+        expect(usePlayerStore.getState().currentTrackId).toBe(playedOrder[step]);
+      }
+
+      // Pressing Next steps cleanly forward through the tracks we just backed out of
+      await usePlayerStore.getState().next(false);
+      expect(usePlayerStore.getState().currentTrackId).toBe(playedOrder[1]);
+      await usePlayerStore.getState().next(false);
+      expect(usePlayerStore.getState().currentTrackId).toBe(playedOrder[2]);
+    } finally {
+      loadSpy.mockRestore();
+      seekSpy.mockRestore();
+      timeSpy.mockRestore();
+      rateSpy.mockRestore();
+      fadeSpy.mockRestore();
+      transSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('matches tracks locally in O(1) via buildCatalogMatchIndex and runs concurrent batches with cancellation', async () => {
+    const { buildCatalogMatchIndex, matchTrackInCatalogIndex } = await import('../api/juicewrldApi');
+    const { BatchJobController, runConcurrentBatch } = await import('../api/autoTagger');
+
+    const catalog: TrackerCatalogSong[] = [
+      {
+        id: 'jw-rental',
+        title: 'Rental',
+        altTitles: ['Cha-Ching'],
+        url: 'https://juicewrld.io/songs/jw-rental',
+        era: 'OUT',
+        status: 'leaked',
+        project: null,
+        family: null,
+        versionLabel: null,
+        dates: { recorded: null, previewed: null, released: null, surfaced: null },
+        duration: { seconds: 210, text: '3:30' },
+        cover: null,
+        hasAudio: true,
+        hasLyrics: true,
+      },
+      {
+        id: 'jw-wraith',
+        title: 'Wraith',
+        altTitles: ['NLMB What I Claim'],
+        url: 'https://juicewrld.io/songs/jw-wraith',
+        era: 'DRFL',
+        status: 'leaked',
+        project: null,
+        family: null,
+        versionLabel: null,
+        dates: { recorded: null, previewed: null, released: null, surfaced: null },
+        duration: { seconds: 195, text: '3:15' },
+        cover: null,
+        hasAudio: true,
+        hasLyrics: true,
+      },
+    ];
+
+    const index = buildCatalogMatchIndex(catalog);
+    const exactMatch = matchTrackInCatalogIndex(
+      makeTrack({ id: 'l1', title: '03 - Juice WRLD - Rental [CDQ].flac', duration: 211 }),
+      index
+    );
+    expect(exactMatch?.hit.id).toBe('jw-rental');
+    expect(exactMatch?.confidence).toBeGreaterThanOrEqual(0.95);
+
+    const altMatch = matchTrackInCatalogIndex(
+      makeTrack({ id: 'l2', title: 'NLMB What I Claim', duration: 195 }),
+      index
+    );
+    expect(altMatch?.hit.id).toBe('jw-wraith');
+    expect(altMatch?.confidence).toBeGreaterThanOrEqual(0.9);
+
+    // Verify concurrent worker pool executes all items with bounded concurrency
+    const controller = new BatchJobController();
+    let active = 0;
+    let maxActive = 0;
+    const processed: number[] = [];
+    await runConcurrentBatch([1, 2, 3, 4, 5, 6, 7, 8], controller, 4, async (item) => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((r) => setTimeout(r, 10));
+      processed.push(item);
+      active--;
+    });
+    expect(processed.sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(maxActive).toBeGreaterThan(1);
+    expect(maxActive).toBeLessThanOrEqual(4);
+  });
+});

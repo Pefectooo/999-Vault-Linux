@@ -8,8 +8,9 @@ const ALLOWED_HOSTS = new Set([
   'images.rapgenius.com',
 ]);
 
-// Polite rate limiter for juicewrld.io (API limit is 120/min; cap client at 100/min)
-let jwNextAllowedAt = 0;
+// Atomic slot-paced rate limiter for juicewrld.io (API limit is 120/min; pace smoothly at ~115/min)
+const JW_MIN_SLOT_MS = 515;
+let jwNextSlotAt = 0;
 let jwRemaining = 120;
 let jwResetAt = 0;
 
@@ -19,14 +20,16 @@ function sleep(ms: number): Promise<void> {
 
 async function waitForJuiceWrldSlot(): Promise<void> {
   const now = Date.now();
-  if (jwRemaining <= 5 && jwResetAt > now) {
-    await sleep(Math.min(15000, jwResetAt - now + 250));
+  let scheduled = Math.max(now, jwNextSlotAt);
+  if (jwRemaining <= 2 && jwResetAt > scheduled) {
+    scheduled = Math.min(scheduled + 15000, jwResetAt + 180);
   }
-  const waitMs = jwNextAllowedAt - Date.now();
+  // Atomically reserve the next slot BEFORE awaiting so concurrent callers never stampede
+  jwNextSlotAt = scheduled + JW_MIN_SLOT_MS;
+  const waitMs = scheduled - now;
   if (waitMs > 0) {
     await sleep(waitMs);
   }
-  jwNextAllowedAt = Date.now() + 620;
 }
 
 export async function proxyApiRequest(req: ApiProxyRequest): Promise<ApiProxyResponse> {
@@ -81,10 +84,6 @@ export async function proxyApiRequest(req: ApiProxyRequest): Promise<ApiProxyRes
     };
   }
 
-  if (parsed.hostname === 'juicewrld.io') {
-    await waitForJuiceWrldSlot();
-  }
-
   const headers: Record<string, string> = {
     'User-Agent': '999VaultLinux/1.0 (+local-desktop-player)',
     Accept: 'application/json, text/plain, */*',
@@ -95,116 +94,148 @@ export async function proxyApiRequest(req: ApiProxyRequest): Promise<ApiProxyRes
     headers['If-None-Match'] = cached.etag;
   }
 
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 14000);
-    const res = await fetch(req.url, { headers, signal: controller.signal });
-    clearTimeout(timeout);
+  const maxAttempts = parsed.hostname === 'juicewrld.io' ? 3 : 1;
 
-    const remRaw = res.headers.get('ratelimit-remaining');
-    const resetRaw = res.headers.get('ratelimit-reset');
-    if (remRaw !== null && parsed.hostname === 'juicewrld.io') {
-      const rem = parseInt(remRaw, 10);
-      if (!Number.isNaN(rem)) jwRemaining = rem;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (parsed.hostname === 'juicewrld.io') {
+      await waitForJuiceWrldSlot();
     }
-    if (resetRaw !== null && parsed.hostname === 'juicewrld.io') {
-      const rst = parseInt(resetRaw, 10);
-      if (!Number.isNaN(rst)) {
-        jwResetAt = rst > 1_000_000_000 ? rst * 1000 : Date.now() + rst * 1000;
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 14000);
+      const res = await fetch(req.url, { headers, signal: controller.signal });
+      clearTimeout(timeout);
+
+      const remRaw = res.headers.get('ratelimit-remaining');
+      const resetRaw = res.headers.get('ratelimit-reset');
+      if (remRaw !== null && parsed.hostname === 'juicewrld.io') {
+        const rem = parseInt(remRaw, 10);
+        if (!Number.isNaN(rem)) jwRemaining = rem;
       }
-    }
+      if (resetRaw !== null && parsed.hostname === 'juicewrld.io') {
+        const rst = parseInt(resetRaw, 10);
+        if (!Number.isNaN(rst)) {
+          jwResetAt = rst > 1_000_000_000 ? rst * 1000 : Date.now() + rst * 1000;
+        }
+      }
 
-    if (res.status === 304 && cached) {
-      const ttlMs = req.ttlMs ?? 5 * 60 * 1000;
-      await writeApiCache(cacheKey, { ...cached, expiresAt: Date.now() + ttlMs });
+      if (res.status === 304 && cached) {
+        const ttlMs = req.ttlMs ?? 5 * 60 * 1000;
+        await writeApiCache(cacheKey, { ...cached, expiresAt: Date.now() + ttlMs });
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'Not Modified (cache refreshed)',
+          contentType: cached.contentType,
+          body: cached.body,
+          fromCache: true,
+          etag: cached.etag,
+          rateLimitRemaining: parsed.hostname === 'juicewrld.io' ? jwRemaining : null,
+          rateLimitReset: parsed.hostname === 'juicewrld.io' ? jwResetAt : null,
+        };
+      }
+
+      if (res.status === 429) {
+        const retryAfter = parseInt(res.headers.get('retry-after') ?? '4', 10);
+        const waitSec = Math.max(1, Math.min(20, Number.isNaN(retryAfter) ? 4 : retryAfter));
+        const resumeAt = Date.now() + waitSec * 1000;
+        if (parsed.hostname === 'juicewrld.io') {
+          jwRemaining = 0;
+          jwResetAt = resumeAt;
+          jwNextSlotAt = Math.max(jwNextSlotAt, resumeAt);
+        }
+        if (attempt < maxAttempts) {
+          await sleep(waitSec * 1000 + 120);
+          continue;
+        }
+        return {
+          ok: false,
+          status: 429,
+          statusText: 'Rate Limited',
+          contentType: 'application/json',
+          body: await res.text().catch(() => ''),
+          fromCache: false,
+          etag: null,
+          rateLimitRemaining: 0,
+          rateLimitReset: resumeAt,
+          error: `Rate limited. Retry after ${waitSec}s`,
+        };
+      }
+
+      const body = await res.text();
+      const contentType = res.headers.get('content-type') ?? 'application/json';
+      const etag = res.headers.get('etag');
+
+      if (res.ok) {
+        const ttlMs = req.ttlMs ?? 10 * 60 * 1000;
+        await writeApiCache(cacheKey, {
+          etag,
+          expiresAt: Date.now() + ttlMs,
+          storedAt: Date.now(),
+          contentType,
+          body,
+        });
+      }
+
       return {
-        ok: true,
-        status: 200,
-        statusText: 'Not Modified (cache refreshed)',
-        contentType: cached.contentType,
-        body: cached.body,
-        fromCache: true,
-        etag: cached.etag,
+        ok: res.ok,
+        status: res.status,
+        statusText: res.statusText,
+        contentType,
+        body,
+        fromCache: false,
+        etag,
         rateLimitRemaining: parsed.hostname === 'juicewrld.io' ? jwRemaining : null,
         rateLimitReset: parsed.hostname === 'juicewrld.io' ? jwResetAt : null,
+        error: res.ok ? undefined : `HTTP ${res.status}: ${res.statusText}`,
       };
-    }
-
-    if (res.status === 429) {
-      const retryAfter = parseInt(res.headers.get('retry-after') ?? '5', 10);
-      const wait = Math.max(1, Number.isNaN(retryAfter) ? 5 : retryAfter);
-      if (parsed.hostname === 'juicewrld.io') {
-        jwNextAllowedAt = Date.now() + wait * 1000;
+    } catch (err) {
+      if (attempt < maxAttempts) {
+        await sleep(300);
+        continue;
+      }
+      // Graceful stale cache fallback when offline
+      if (cached) {
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK (offline stale cache)',
+          contentType: cached.contentType,
+          body: cached.body,
+          fromCache: true,
+          etag: cached.etag,
+          rateLimitRemaining: null,
+          rateLimitReset: null,
+        };
       }
       return {
         ok: false,
-        status: 429,
-        statusText: 'Rate Limited',
-        contentType: 'application/json',
-        body: await res.text().catch(() => ''),
+        status: 0,
+        statusText: 'Network Error',
+        contentType: 'text/plain',
+        body: '',
         fromCache: false,
         etag: null,
-        rateLimitRemaining: 0,
-        rateLimitReset: Date.now() + wait * 1000,
-        error: `Rate limited. Retry after ${wait}s`,
-      };
-    }
-
-    const body = await res.text();
-    const contentType = res.headers.get('content-type') ?? 'application/json';
-    const etag = res.headers.get('etag');
-
-    if (res.ok) {
-      const ttlMs = req.ttlMs ?? 10 * 60 * 1000;
-      await writeApiCache(cacheKey, {
-        etag,
-        expiresAt: Date.now() + ttlMs,
-        storedAt: Date.now(),
-        contentType,
-        body,
-      });
-    }
-
-    return {
-      ok: res.ok,
-      status: res.status,
-      statusText: res.statusText,
-      contentType,
-      body,
-      fromCache: false,
-      etag,
-      rateLimitRemaining: parsed.hostname === 'juicewrld.io' ? jwRemaining : null,
-      rateLimitReset: parsed.hostname === 'juicewrld.io' ? jwResetAt : null,
-      error: res.ok ? undefined : `HTTP ${res.status}: ${res.statusText}`,
-    };
-  } catch (err) {
-    // Graceful stale cache fallback when offline
-    if (cached) {
-      return {
-        ok: true,
-        status: 200,
-        statusText: 'OK (offline stale cache)',
-        contentType: cached.contentType,
-        body: cached.body,
-        fromCache: true,
-        etag: cached.etag,
         rateLimitRemaining: null,
         rateLimitReset: null,
+        error: err instanceof Error ? err.message : String(err),
       };
     }
-    return {
-      ok: false,
-      status: 0,
-      statusText: 'Network Error',
-      contentType: 'text/plain',
-      body: '',
-      fromCache: false,
-      etag: null,
-      rateLimitRemaining: null,
-      rateLimitReset: null,
-      error: err instanceof Error ? err.message : String(err),
-    };
   }
+
+  return {
+    ok: false,
+    status: 429,
+    statusText: 'Rate Limited',
+    contentType: 'application/json',
+    body: '',
+    fromCache: false,
+    etag: null,
+    rateLimitRemaining: 0,
+    rateLimitReset: jwResetAt,
+    error: 'Rate limited',
+  };
 }
 
 export async function downloadRemoteCover(url: string): Promise<CoverSaveResult> {
