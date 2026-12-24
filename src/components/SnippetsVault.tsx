@@ -14,13 +14,15 @@ export const SnippetsVault: React.FC = () => {
   const openSongInfo = useUIStore((s) => s.openSongInfo);
   const openCatalogSongInfo = useUIStore((s) => s.openCatalogSongInfo);
   const openContextMenu = useUIStore((s) => s.openContextMenu);
+  const snippetsSearchQuery = useUIStore((s) => s.snippetsSearchQuery);
+  const clearSnippetsSearchQuery = useUIStore((s) => s.clearSnippetsSearchQuery);
 
   const [snippets, setSnippets] = useState<TrackSnippet[]>([]);
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(() => snippetsSearchQuery ?? '');
   const [mediaFilter, setMediaFilter] = useState<'all' | 'video' | 'audio'>('all');
   const [activePreviewId, setActivePreviewId] = useState<string | null>(null);
 
@@ -42,6 +44,13 @@ export const SnippetsVault: React.FC = () => {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (snippetsSearchQuery) {
+      setSearch(snippetsSearchQuery);
+      clearSnippetsSearchQuery();
+    }
+  }, [snippetsSearchQuery, clearSnippetsSearchQuery]);
 
   useEffect(() => {
     const t = window.setTimeout(() => {

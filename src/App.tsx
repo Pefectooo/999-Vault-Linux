@@ -8,6 +8,7 @@ import { useThemeStore } from './stores/useThemeStore';
 import { useKaraokeStore } from './stores/useKaraokeStore';
 import { useSettingsStore } from './stores/useSettingsStore';
 import { useStatsStore } from './stores/useStatsStore';
+import { useGamesStore } from './stores/useGamesStore';
 import { useUIStore } from './stores/useUIStore';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useAdaptiveTheme } from './hooks/useAdaptiveTheme';
@@ -24,6 +25,7 @@ import { LibraryView } from './components/LibraryView';
 import { TrackerView } from './components/TrackerView';
 import { SnippetsVault } from './components/SnippetsVault';
 import { RadioView } from './components/RadioView';
+import { GamesView } from './components/GamesView';
 import { PlaylistView } from './components/PlaylistView';
 import { SongInfoView } from './components/SongInfoView';
 import { StatsView } from './components/StatsView';
@@ -172,6 +174,7 @@ const MainWorkspace: React.FC = () => {
       useThemeStore.getState().hydrate(),
       useKaraokeStore.getState().hydrate(),
       useStatsStore.getState().hydrate(),
+      useGamesStore.getState().hydrate(),
       useSettingsStore.getState().hydrate(),
       usePlayerStore.getState().hydrateAudioPrefs(),
       useEqStore.getState().hydrate(),
@@ -211,6 +214,7 @@ const MainWorkspace: React.FC = () => {
           {activeView === 'tracker' && <TrackerView />}
           {activeView === 'snippets' && <SnippetsVault />}
           {activeView === 'radio' && <RadioView />}
+          {activeView === 'games' && <GamesView />}
           {activeView === 'playlist' && <PlaylistView />}
           {activeView === 'song-info' && <SongInfoView />}
           {activeView === 'stats' && <StatsView />}

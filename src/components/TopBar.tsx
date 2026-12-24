@@ -8,6 +8,7 @@ import {
   BarChart3,
   Search,
   FolderPlus,
+  Gamepad2,
 } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
@@ -20,6 +21,7 @@ const NAV_TABS: Array<{ id: ActiveView; label: string; icon: React.ReactNode }> 
   { id: 'tracker', label: 'Tracker', icon: <CalendarClock size={14} /> },
   { id: 'snippets', label: 'Snippets', icon: <Film size={14} /> },
   { id: 'radio', label: 'Radio', icon: <Radio size={14} /> },
+  { id: 'games', label: 'Vaultle', icon: <Gamepad2 size={14} /> },
   { id: 'stats', label: 'Stats', icon: <BarChart3 size={14} /> },
 ];
 

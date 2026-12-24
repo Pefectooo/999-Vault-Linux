@@ -13,6 +13,8 @@ const vaultApi = {
   platform: process.platform,
   toAudioUrl: (filePath: string): string => `vault-audio://stream?path=${encodeURIComponent(filePath)}`,
   toArtUrl: (cacheKey: string): string => `vault-media://art/${encodeURIComponent(cacheKey)}`,
+  toRemoteAudioProxyUrl: (remoteUrl: string): string =>
+    `vault-media://proxy?url=${encodeURIComponent(remoteUrl)}`,
 
   dialogs: {
     pickFolders: (): Promise<string[]> => ipcRenderer.invoke('dialog:pickFolders'),

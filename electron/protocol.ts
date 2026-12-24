@@ -334,6 +334,72 @@ async function handleCoverArtRequest(
   return new Response('Cover not found', { status: 404, headers: corsHeaders });
 }
 
+async function handleRemoteMediaProxy(
+  url: URL,
+  request: Request,
+  corsHeaders: Record<string, string>
+): Promise<Response> {
+  const rawTarget = url.searchParams.get('url');
+  if (!rawTarget) {
+    return new Response('Missing target url', { status: 400, headers: corsHeaders });
+  }
+  let target: URL;
+  try {
+    target = new URL(rawTarget);
+  } catch {
+    return new Response('Invalid target url', { status: 400, headers: corsHeaders });
+  }
+
+  const hostOk = target.hostname === 'juicewrld.io' || target.hostname.endsWith('.juicewrld.io');
+  if (target.protocol !== 'https:' || !hostOk) {
+    return new Response('Forbidden media proxy host', { status: 403, headers: corsHeaders });
+  }
+
+  const fwdHeaders: Record<string, string> = {
+    'User-Agent': '999VaultLinux/1.0 (+local-desktop-player)',
+    Referer: 'https://juicewrld.io/',
+    Origin: 'https://juicewrld.io',
+  };
+  const range = request.headers.get('range');
+  if (range) fwdHeaders.Range = range;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  const onAbort = () => controller.abort();
+  request.signal.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    const upstream = await fetch(target.toString(), {
+      method: request.method === 'HEAD' ? 'HEAD' : 'GET',
+      headers: fwdHeaders,
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+    request.signal.removeEventListener('abort', onAbort);
+
+    const outHeaders: Record<string, string> = {
+      ...corsHeaders,
+      'Cache-Control': 'public, max-age=3600',
+    };
+    const copyHeaders = ['content-type', 'content-length', 'content-range', 'accept-ranges'];
+    for (const h of copyHeaders) {
+      const val = upstream.headers.get(h);
+      if (val) outHeaders[h] = val;
+    }
+
+    return new Response(request.method === 'HEAD' ? null : upstream.body, {
+      status: upstream.status,
+      headers: outHeaders,
+    });
+  } catch (err) {
+    clearTimeout(timeout);
+    request.signal.removeEventListener('abort', onAbort);
+    const msg = err instanceof Error ? err.message : 'Upstream media proxy failed';
+    return new Response(msg, { status: 502, headers: corsHeaders });
+  }
+}
+
 export function registerVaultProtocolHandlers(): void {
   const corsHeaders: Record<string, string> = {
     'Access-Control-Allow-Origin': '*',
@@ -363,7 +429,7 @@ export function registerVaultProtocolHandlers(): void {
     }
   });
 
-  // Artwork & legacy audio streaming protocol
+  // Artwork, remote media proxy & legacy audio streaming protocol
   protocol.handle('vault-media', async (request) => {
     try {
       const url = new URL(request.url);
@@ -374,6 +440,10 @@ export function registerVaultProtocolHandlers(): void {
 
       if (url.hostname === 'art') {
         return handleCoverArtRequest(url, request, corsHeaders);
+      }
+
+      if (url.hostname === 'proxy') {
+        return handleRemoteMediaProxy(url, request, corsHeaders);
       }
 
       if (url.hostname === 'audio') {

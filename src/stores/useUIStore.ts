@@ -47,6 +47,7 @@ interface UIState {
   songInfoCatalogId: string | null;
   rightSidebarTab: RightSidebarTab;
   trackerFilter: TrackerCreditFilter | null;
+  snippetsSearchQuery: string | null;
   settingsTab: string;
   showSplash: boolean;
   karaokeOpen: boolean;
@@ -67,6 +68,8 @@ interface UIState {
   setRightSidebarTab: (tab: RightSidebarTab) => void;
   openTrackerWithFilter: (filter: TrackerCreditFilter) => void;
   clearTrackerFilter: () => void;
+  openSnippetsWithQuery: (query: string) => void;
+  clearSnippetsSearchQuery: () => void;
   openPlaylist: (playlistId: string) => void;
   openSongInfo: (trackId: string) => void;
   openCatalogSongInfo: (juicewrldId: string) => void;
@@ -99,6 +102,7 @@ export const useUIStore = create<UIState>((set, get) => ({
   songInfoCatalogId: null,
   rightSidebarTab: 'lyrics',
   trackerFilter: null,
+  snippetsSearchQuery: null,
   settingsTab: 'layout',
   showSplash: true,
   karaokeOpen: false,
@@ -125,6 +129,14 @@ export const useUIStore = create<UIState>((set, get) => ({
       trackerFilter,
     }),
   clearTrackerFilter: () => set({ trackerFilter: null }),
+  openSnippetsWithQuery: (snippetsSearchQuery) =>
+    set({
+      activeView: 'snippets',
+      karaokeOpen: false,
+      contextMenu: null,
+      snippetsSearchQuery,
+    }),
+  clearSnippetsSearchQuery: () => set({ snippetsSearchQuery: null }),
   openPlaylist: (activePlaylistId) => set({ activeView: 'playlist', activePlaylistId, contextMenu: null }),
   openSongInfo: (songInfoTrackId) =>
     set({ activeView: 'song-info', songInfoTrackId, songInfoCatalogId: null, karaokeOpen: false, contextMenu: null }),

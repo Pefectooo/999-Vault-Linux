@@ -26,6 +26,7 @@ export interface VaultBridgeApi {
   platform: string;
   toAudioUrl: (filePath: string) => string;
   toArtUrl: (cacheKey: string) => string;
+  toRemoteAudioProxyUrl?: (remoteUrl: string) => string;
   dialogs: {
     pickFolders: () => Promise<string[]>;
     pickImageFile: () => Promise<{ cacheKey: string; mediaUrl: string; filePath: string } | null>;
@@ -166,6 +167,17 @@ const browserFallbackApi: VaultBridgeApi = {
   platform: 'linux',
   toAudioUrl: (filePath) => filePath,
   toArtUrl: (cacheKey) => cacheKey,
+  toRemoteAudioProxyUrl: (remoteUrl) => {
+    try {
+      const u = new URL(remoteUrl);
+      if (u.hostname === 'juicewrld.io') {
+        return `/jw-proxy${u.pathname}${u.search}`;
+      }
+    } catch {
+      // ignore
+    }
+    return remoteUrl;
+  },
   dialogs: {
     pickFolders: async () => [],
     pickImageFile: async () => null,
@@ -216,7 +228,7 @@ const browserFallbackApi: VaultBridgeApi = {
     export: async () => {
       try {
         const stores: Record<string, unknown> = {};
-        for (const name of ['library', 'playlists', 'radios', 'settings', 'stats']) {
+        for (const name of ['library', 'playlists', 'radios', 'settings', 'stats', 'games']) {
           const raw = memStore.get(name) ?? localStorage.getItem(`v999:${name}`);
           if (raw) stores[name] = JSON.parse(raw);
         }
@@ -304,7 +316,16 @@ const browserFallbackApi: VaultBridgeApi = {
   api: {
     proxy: async (req) => {
       try {
-        const res = await fetch(req.url, { headers: req.headers });
+        let targetUrl = req.url;
+        try {
+          const parsed = new URL(req.url);
+          if (parsed.hostname === 'juicewrld.io') {
+            targetUrl = `/jw-proxy${parsed.pathname}${parsed.search}`;
+          }
+        } catch {
+          // keep original url
+        }
+        const res = await fetch(targetUrl, { headers: req.headers });
         const body = await res.text();
         return {
           ok: res.ok,

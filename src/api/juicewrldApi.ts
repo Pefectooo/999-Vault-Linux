@@ -636,3 +636,128 @@ export async function checkJuiceWrldHealth(): Promise<{ ok: boolean; updatedAt?:
   const res = await fetchJson<{ data?: { updatedAt?: string } }>('', 60 * 1000, true);
   return { ok: Boolean(res?.data), updatedAt: res?.data?.updatedAt };
 }
+
+function toProxiedMediaUrl(rawPathOrUrl: string): string {
+  const fullUrl = rawPathOrUrl.startsWith('http')
+    ? rawPathOrUrl
+    : `https://juicewrld.io${rawPathOrUrl.startsWith('/') ? '' : '/'}${rawPathOrUrl}`;
+  return vaultApi.toRemoteAudioProxyUrl ? vaultApi.toRemoteAudioProxyUrl(fullUrl) : fullUrl;
+}
+
+function extractMediaPathsFromHtml(html: string): string[] {
+  // Unescape JSON-encoded slashes inside Next.js RSC flight payloads
+  const normalized = html.replace(/\\\//g, '/').replace(/\\u0026/g, '&');
+  const matches = normalized.match(/\/media\/[a-zA-Z0-9._/%()+-]+(?:\?[^"'\\<>\s]*)?/g) ?? [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of matches) {
+    // Strip trailing punctuation/backslashes
+    const cleaned = raw.replace(/[\\'",;)\]]+$/, '');
+    if (seen.has(cleaned)) continue;
+    // Skip fonts and static images
+    if (/\.(woff2?|ttf|otf|eot|jpg|jpeg|png|webp|gif|svg|css|js)(\?|$)/i.test(cleaned)) continue;
+    seen.add(cleaned);
+    out.push(cleaned);
+  }
+  return out;
+}
+
+/**
+ * Resolve direct streamable audio URLs for a juicewrld.io catalog song (Modes 1 & 3).
+ * Returns CORS-safe proxied URLs prioritized with main full-song audio first.
+ */
+export async function resolveJuiceWrldTrackAudioUrls(songId: string): Promise<string[]> {
+  if (!songId) return [];
+  const cacheKey = `jw-track-audio:${songId}`;
+  const cached = apiMemCache.get(cacheKey);
+  if (cached !== undefined) return cached as string[];
+
+  const pageUrl = `https://juicewrld.io/song/${encodeURIComponent(songId)}`;
+  const res = await vaultApi.api.proxy({
+    url: pageUrl,
+    ttlMs: 30 * 60 * 1000,
+    provider: 'juicewrld',
+  });
+
+  if (!res.ok || !res.body) return [];
+
+  const paths = extractMediaPathsFromHtml(res.body);
+  const audioOnly = paths.filter((p) => /\.(mp3|m4a|ogg|wav|flac|aac|opus)(\?|$)/i.test(p));
+
+  // Prioritize main `/media/jw/` full audio over instrumentals/snippets
+  const scored = audioOnly
+    .map((p) => {
+      const lower = p.toLowerCase();
+      let score = 0;
+      if (lower.startsWith('/media/jw/')) score += 40;
+      if (lower.includes('released%20discography') || lower.includes('unreleased')) score += 15;
+      if (lower.includes('instrumental') || lower.includes('acapella') || lower.includes('stem')) score -= 35;
+      if (lower.includes('snip') || lower.includes('preview')) score -= 25;
+      if (lower.endsWith('.mp3') || lower.includes('.mp3?')) score += 10;
+      return { p, score };
+    })
+    .sort((a, b) => b.score - a.score)
+    .map((x) => toProxiedMediaUrl(x.p));
+
+  apiMemCache.set(cacheKey, scored, 30 * 60 * 1000);
+  return scored;
+}
+
+/**
+ * Resolve a direct playable media URL for a juicewrld.io snippet (Mode 4 Unsurfaced Grails).
+ * Supports both audio snippets (.mp3/.ogg/.m4a/.wav) and MP4/WebM IG Live clips (audio track decoded natively).
+ */
+export async function resolveJuiceWrldSnippetAudioUrl(snippet: TrackSnippet): Promise<string | null> {
+  if (!snippet?.url) return null;
+
+  if (
+    snippet.url.startsWith('vault-audio://') ||
+    snippet.url.startsWith('vault-media://') ||
+    /\.(mp3|m4a|ogg|wav|flac|aac|opus|mp4|webm)(\?|$)/i.test(snippet.url)
+  ) {
+    return snippet.url.startsWith('https://juicewrld.io/')
+      ? toProxiedMediaUrl(snippet.url)
+      : snippet.url;
+  }
+
+  const cacheKey = `jw-snip-audio:${snippet.id}`;
+  const cached = apiMemCache.get(cacheKey);
+  if (cached !== undefined) return cached as string | null;
+
+  const res = await vaultApi.api.proxy({
+    url: snippet.url,
+    ttlMs: 30 * 60 * 1000,
+    provider: 'juicewrld',
+  });
+
+  if (!res.ok || !res.body) {
+    apiMemCache.set(cacheKey, null, 5 * 60 * 1000);
+    return null;
+  }
+
+  const paths = extractMediaPathsFromHtml(res.body);
+  const playable = paths.filter((p) =>
+    /\.(mp3|ogg|m4a|wav|aac|opus|mp4|webm)(\?|$)/i.test(p)
+  );
+
+  if (playable.length === 0) {
+    apiMemCache.set(cacheKey, null, 10 * 60 * 1000);
+    return null;
+  }
+
+  // Prefer exact snippet ID path match, then native audio formats, then mp4/webm
+  const scored = playable
+    .map((p) => {
+      const lower = p.toLowerCase();
+      let score = 0;
+      if (snippet.id && lower.includes(`/${snippet.id.toLowerCase()}/`)) score += 100;
+      if (/\.(mp3|ogg|m4a|wav|opus|aac)(\?|$)/i.test(lower)) score += 30;
+      else if (/\.(mp4|webm)(\?|$)/i.test(lower)) score += 20;
+      return { p, score };
+    })
+    .sort((a, b) => b.score - a.score);
+
+  const chosen = scored[0] ? toProxiedMediaUrl(scored[0].p) : null;
+  apiMemCache.set(cacheKey, chosen, 30 * 60 * 1000);
+  return chosen;
+}

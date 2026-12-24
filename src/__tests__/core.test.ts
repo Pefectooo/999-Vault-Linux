@@ -27,7 +27,25 @@ import {
 import { SilenceTrimStateMachine } from '../audio/silenceTrimmer';
 import { pickSmartShuffleIndex } from '../utils/smartShuffle';
 import { scanVaultHealth } from '../utils/vaultHealth';
-import type { AudioTrack, TrackerCatalogSong } from '../types';
+import {
+  VAULTLE_ERA_OPTIONS,
+  buildFirstLetterWordCountHint,
+  buildShareResultText,
+  buildUnifiedGamePool,
+  evaluateAudioGuess,
+  extractCleanLyricExcerpt,
+  filterAudioGuessPool,
+  filterEraYearPool,
+  filterStrictUnsurfacedPool,
+  getPreviousDateKey,
+  isCorrectSongGuess,
+  redactSongTitleFromText,
+  scoreEraYearGuess,
+  searchGameSongs,
+  seededShuffle,
+} from '../utils/vaultleEngine';
+import { useGamesStore } from '../stores/useGamesStore';
+import type { AudioTrack, GameSongRecord, TrackerCatalogSong } from '../types';
 
 function makeTrack(overrides: Partial<AudioTrack>): AudioTrack {
   return {
@@ -1274,6 +1292,200 @@ describe('computeCenteredScrollTop', () => {
     expect(computeCenteredScrollTop(container, bottomTarget, 0.5)).toBe(1800);
   });
 });
+
+describe('999 Vaultle Daily Guessing Games Engine', () => {
+  const samplePool: GameSongRecord[] = [
+    {
+      id: 'lucid-dreams-gbgr',
+      catalogId: 'lucid-dreams-gbgr',
+      localTrackId: 'loc-1',
+      localFilePath: '/music/Lucid Dreams.mp3',
+      title: 'Lucid Dreams',
+      altTitles: ['Forget Me'],
+      status: 'released',
+      eraCode: 'GBGR',
+      eraName: 'Goodbye & Good Riddance',
+      recordedYear: 2017,
+      recordedDateText: 'May 2017',
+      previewedDateText: null,
+      releasedDateText: 'May 4, 2018',
+      producers: ['Nick Mira'],
+      coverUrl: null,
+      durationSec: 239,
+      hasAudio: true,
+      hasLyrics: true,
+      notes: [],
+      snippetCount: 1,
+      url: 'https://juicewrld.io/song/lucid-dreams-gbgr',
+    },
+    {
+      id: 'rental-drfl',
+      catalogId: 'rental-drfl',
+      localTrackId: null,
+      localFilePath: null,
+      title: 'Rental',
+      altTitles: ['Cha-Ching'],
+      status: 'leaked',
+      eraCode: 'DRFL',
+      eraName: 'Death Race for Love',
+      recordedYear: 2019,
+      recordedDateText: 'February 2019',
+      previewedDateText: null,
+      releasedDateText: null,
+      producers: ['Seezyn'],
+      coverUrl: null,
+      durationSec: 250,
+      hasAudio: true,
+      hasLyrics: true,
+      notes: [],
+      snippetCount: 2,
+      url: 'https://juicewrld.io/song/rental-drfl',
+    },
+    {
+      id: 'call-me-whenever-gbgr',
+      catalogId: 'call-me-whenever-gbgr',
+      localTrackId: null,
+      localFilePath: null,
+      title: 'Call Me Whenever',
+      altTitles: ['Call Me', 'Whenever You Want'],
+      status: 'unsurfaced',
+      eraCode: 'GBGR',
+      eraName: 'Goodbye & Good Riddance',
+      recordedYear: 2018,
+      recordedDateText: 'April 2018',
+      previewedDateText: 'May 2018',
+      releasedDateText: null,
+      producers: ['Nick Mira'],
+      coverUrl: null,
+      durationSec: 0,
+      hasAudio: false,
+      hasLyrics: false,
+      notes: ['Previewed on IG Live while teasing Call Me Whenever in the car.'],
+      snippetCount: 4,
+      url: 'https://juicewrld.io/song/call-me-whenever-gbgr',
+    },
+  ];
+
+  it('produces deterministic daily shuffles per YYYY-MM-DD and mode', () => {
+    const a1 = seededShuffle(samplePool, 'vaultle:2026-12-24:audio').map((s) => s.id);
+    const a2 = seededShuffle(samplePool, 'vaultle:2026-12-24:audio').map((s) => s.id);
+    expect(a1).toEqual(a2);
+    expect(getPreviousDateKey('2026-03-01')).toBe('2026-02-28');
+  });
+
+  it('strictly filters Mode 4 to unsurfaced grails only and Mode 1/3 pools accurately', () => {
+    const grails = filterStrictUnsurfacedPool(samplePool);
+    expect(grails.map((s) => s.id)).toEqual(['call-me-whenever-gbgr']);
+
+    expect(filterAudioGuessPool(samplePool, 'released').map((s) => s.id)).toEqual(['lucid-dreams-gbgr']);
+    expect(filterAudioGuessPool(samplePool, 'unreleased').map((s) => s.id)).toEqual(['rental-drfl']);
+    expect(filterAudioGuessPool(samplePool, 'all').map((s) => s.id)).toEqual(['lucid-dreams-gbgr', 'rental-drfl']);
+
+    expect(VAULTLE_ERA_OPTIONS).toHaveLength(11);
+    expect(filterEraYearPool(samplePool).map((s) => s.id)).toEqual(['lucid-dreams-gbgr', 'rental-drfl']);
+  });
+
+  it('matches official titles and AKA aliases in autocomplete search and win verification', () => {
+    const grail = samplePool[2]!;
+    const hits = searchGameSongs('Whenever You Want', samplePool);
+    expect(hits[0]?.song.id).toBe('call-me-whenever-gbgr');
+    expect(hits[0]?.matchedAlias).toBe('Whenever You Want');
+
+    expect(isCorrectSongGuess('Call Me Whenever', grail)).toBe(true);
+    expect(isCorrectSongGuess('Whenever You Want', grail)).toBe(true);
+    expect(isCorrectSongGuess('Call Me', grail)).toBe(true);
+    expect(isCorrectSongGuess('Rental', grail)).toBe(false);
+  });
+
+  it('cleans lyric excerpts by stripping headers, adlibs, and song title spoilers', () => {
+    const rawLines = [
+      { index: 0, text: '[Chorus]', startMs: 0, endMs: 1000 },
+      { index: 1, text: '(Yeah, uh, 999)', startMs: 1000, endMs: 2000 },
+      { index: 2, text: 'I still have these lucid dreams where I cant move a thing', startMs: 2000, endMs: 4000 },
+      { index: 3, text: 'Thinking of you in my bed, you were my everything', startMs: 4000, endMs: 6000 },
+      { index: 4, text: 'Thoughts of a wedding ring, now I am just better off dead', startMs: 6000, endMs: 8000 },
+      { index: 5, text: 'I will do it over again, I did not want it to end', startMs: 8000, endMs: 10000 },
+      { index: 6, text: 'I watch it blow in the wind, I should have listened to my friends', startMs: 10000, endMs: 12000 },
+    ];
+    const clean = extractCleanLyricExcerpt(rawLines, 'Lucid Dreams', ['Forget Me'], '2026-12-24');
+    expect(clean.length).toBeGreaterThanOrEqual(4);
+    expect(clean.some((l) => /\[Chorus\]/i.test(l))).toBe(false);
+    expect(clean.some((l) => /lucid dreams/i.test(l))).toBe(false);
+    expect(clean.some((l) => /999/.test(l))).toBe(false);
+  });
+
+  it('computes Mode 1 directional hints, Mode 3 Era & Year scoring, and Mode 4 redaction/structure hints', () => {
+    const fb = evaluateAudioGuess(samplePool[1]!, samplePool[0]!);
+    expect(fb.correct).toBe(false);
+    expect(fb.eraMatch).toBe('different');
+    expect(fb.yearDirection).toBe('earlier'); // target 2017 < guessed 2019
+
+    expect(scoreEraYearGuess('GBGR', 2017, 'GBGR', 2017)).toMatchObject({ tier: 'perfect', points: 100 });
+    expect(scoreEraYearGuess('GBGR', 2019, 'GBGR', 2017)).toMatchObject({ tier: 'era-only', points: 50 });
+    expect(scoreEraYearGuess('DRFL', 2017, 'GBGR', 2017)).toMatchObject({ tier: 'year-only', points: 50 });
+    expect(scoreEraYearGuess('DRFL', 2019, 'GBGR', 2017)).toMatchObject({ tier: 'miss', points: 0 });
+
+    const redacted = redactSongTitleFromText(
+      'Previewed on IG Live while teasing Call Me Whenever in the car.',
+      'Call Me Whenever',
+      ['Call Me']
+    );
+    expect(redacted).toContain('[REDACTED]');
+    expect(redacted).not.toMatch(/Call Me Whenever/i);
+
+    const hint = buildFirstLetterWordCountHint('Call Me Whenever');
+    expect(hint).toContain('3 words');
+    expect(hint.startsWith('C _ _ _')).toBe(true);
+  });
+
+  it('builds spoiler-free share grids and tracks independent per-mode streaks in useGamesStore', () => {
+    const share = buildShareResultText({
+      mode: 'audio',
+      playStyle: 'daily',
+      dateKey: '2026-12-24',
+      won: true,
+      maxAttempts: 5,
+      streak: 3,
+      guesses: [
+        { guessId: 'skip:0', guessTitle: 'Skipped', skipped: true, correct: false },
+        { guessId: 'x', guessTitle: 'Wrong', correct: false, eraMatch: 'same', yearDirection: 'earlier' },
+        { guessId: 'lucid-dreams-gbgr', guessTitle: 'Lucid Dreams', correct: true },
+      ],
+    });
+    expect(share).toContain('999 Vaultle #2026-12-24 — Audio Guess 3/5');
+    expect(share).toContain('⬛🟨🟩⬜⬜');
+    expect(share).not.toContain('Lucid Dreams');
+
+    // Merge unified pool with local tracks
+    const merged = buildUnifiedGamePool([], [makeTrack({ id: 'loc-99', title: 'Local Unmatched', eraCode: 'DRFL', year: 2019 })]);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.localFilePath).toBe('/music/test.mp3');
+
+    // Independent per-mode streaks in store
+    useGamesStore.getState().resetModeStats('unsurfaced');
+    const st1 = useGamesStore.getState().recordRoundResult({
+      mode: 'unsurfaced',
+      playStyle: 'daily',
+      dateKey: '2026-12-23',
+      won: true,
+      attemptsUsed: 2,
+      maxAttempts: 5,
+    });
+    expect(st1.currentStreak).toBe(1);
+    const st2 = useGamesStore.getState().recordRoundResult({
+      mode: 'unsurfaced',
+      playStyle: 'daily',
+      dateKey: '2026-12-24',
+      won: true,
+      attemptsUsed: 3,
+      maxAttempts: 5,
+    });
+    expect(st2.currentStreak).toBe(2);
+    expect(st2.bestStreak).toBe(2);
+    expect(st2.gamesWon).toBe(2);
+  });
+});
+
 
 
 

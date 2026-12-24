@@ -712,10 +712,107 @@ export type ActiveView =
   | 'tracker'
   | 'snippets'
   | 'radio'
+  | 'games'
   | 'playlist'
   | 'song-info'
   | 'stats'
   | 'settings';
+
+export type GameModeId = 'audio' | 'lyrics' | 'era-year' | 'unsurfaced';
+export type GamePlayStyle = 'daily' | 'endless';
+export type AudioPoolFilter = 'all' | 'released' | 'unreleased';
+export type GameAudioSourceKind = 'juicewrld-stream' | 'local-vault' | 'local-snippet' | 'none';
+
+export interface GameSongRecord {
+  id: string;
+  catalogId: string | null;
+  localTrackId: string | null;
+  localFilePath: string | null;
+  title: string;
+  altTitles: string[];
+  status: TrackStatus;
+  eraCode: string | null;
+  eraName: string | null;
+  recordedYear: number | null;
+  recordedDateText: string | null;
+  previewedDateText: string | null;
+  releasedDateText: string | null;
+  producers: string[];
+  coverUrl: string | null;
+  durationSec: number;
+  hasAudio: boolean;
+  hasLyrics: boolean;
+  notes: string[];
+  snippetCount: number;
+  url: string | null;
+}
+
+export interface GameGuessFeedback {
+  guessId: string;
+  guessTitle: string;
+  matchedAlias?: string | null;
+  skipped?: boolean;
+  correct: boolean;
+  eraMatch?: 'same' | 'different' | 'unknown';
+  guessedEra?: string | null;
+  yearDirection?: 'exact' | 'earlier' | 'later' | 'unknown';
+  guessedYear?: number | null;
+}
+
+export interface EraYearResult {
+  pickedEra: string;
+  pickedYear: number;
+  targetEra: string;
+  targetYear: number;
+  tier: 'perfect' | 'era-only' | 'year-only' | 'miss';
+  points: number;
+}
+
+export interface ModeGameStats {
+  currentStreak: number;
+  bestStreak: number;
+  gamesPlayed: number;
+  gamesWon: number;
+  /** For 5-attempt modes: indices 0..4 = wins on attempt 1..5, index 5 = losses.
+   *  For era-year: [perfect, eraOnly, yearOnly, miss] */
+  distribution: number[];
+  totalPoints: number;
+  lastDailyDate: string | null;
+  lastDailyWon: boolean;
+}
+
+export interface DailyGameRecord {
+  dateKey: string;
+  mode: GameModeId;
+  completedAt: number;
+  won: boolean;
+  attemptsUsed: number;
+  maxAttempts: number;
+  guesses: GameGuessFeedback[];
+  eraYearResult?: EraYearResult | null;
+  targetSong: {
+    id: string;
+    catalogId: string | null;
+    localTrackId: string | null;
+    title: string;
+    altTitles: string[];
+    eraCode: string | null;
+    eraName: string | null;
+    status: TrackStatus;
+    recordedDateText: string | null;
+    previewedDateText: string | null;
+    producers: string[];
+    coverUrl: string | null;
+    snippetTitle?: string | null;
+  };
+  shareText: string;
+}
+
+export interface GamesStorePayload {
+  version: number;
+  stats: Record<GameModeId, ModeGameStats>;
+  dailyRecords: Record<string, DailyGameRecord>;
+}
 
 export interface ToastMessage {
   id: string;
