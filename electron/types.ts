@@ -195,6 +195,7 @@ export interface DiscordStatePayload {
   durationSeconds: number;
   slowedReverb: boolean;
   speed: number;
+  coverUrl?: string | null;
 }
 
 export interface DiscordStatus {

@@ -595,3 +595,15 @@ html[data-hover-lift="false"] [class*="hover:-translate-y"]:hover {
   -webkit-app-region: no-drag;
 }
 
+.no-scrollbar,
+.karaoke-fullscreen-root * {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+}
+
+.no-scrollbar::-webkit-scrollbar,
+.karaoke-fullscreen-root *::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}

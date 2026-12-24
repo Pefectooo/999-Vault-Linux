@@ -17,6 +17,12 @@ interface WrappedCardModalProps {
   topTrackPlays: number;
   topEraName: string;
   topProducerName: string;
+  personaTitle?: string;
+  peakDayLabel?: string | null;
+  vaultCoveragePct?: number;
+  avgBpm?: number | null;
+  topKey?: string | null;
+  topLocation?: string | null;
 }
 
 export const WrappedCardModal: React.FC<WrappedCardModalProps> = ({
@@ -31,6 +37,12 @@ export const WrappedCardModal: React.FC<WrappedCardModalProps> = ({
   topTrackPlays,
   topEraName,
   topProducerName,
+  personaTitle = '999 Vault Curator',
+  peakDayLabel = null,
+  vaultCoveragePct = 0,
+  avgBpm = null,
+  topKey = null,
+  topLocation = null,
 }) => {
   const palette = useThemeStore((s) => s.adaptivePalette);
   const pushToast = useUIStore((s) => s.pushToast);
@@ -40,6 +52,8 @@ export const WrappedCardModal: React.FC<WrappedCardModalProps> = ({
   if (!open) return null;
 
   const year = new Date().getFullYear();
+  const sonicSummary =
+    avgBpm && topKey ? `${avgBpm} BPM · ${topKey}` : avgBpm ? `${avgBpm} BPM` : topKey || '—';
 
   const handleDownload = async () => {
     const canvas = canvasRef.current;
@@ -80,21 +94,26 @@ export const WrappedCardModal: React.FC<WrappedCardModalProps> = ({
 
       // Header
       ctx.fillStyle = palette.vibrant;
-      ctx.font = '700 26px "JetBrains Mono", monospace';
-      ctx.fillText(`999 VAULT WRAPPED · ${year}`, 120, 150);
+      ctx.font = '700 24px "JetBrains Mono", monospace';
+      ctx.fillText(`999 VAULT WRAPPED · ${year}`, 120, 142);
 
       ctx.fillStyle = '#ffffff';
-      ctx.font = '800 62px "Outfit", sans-serif';
-      ctx.fillText('Your Local Vault', 120, 232);
+      ctx.font = '800 56px "Outfit", sans-serif';
+      ctx.fillText(personaTitle, 120, 214, 840);
       ctx.fillStyle = 'rgba(255,255,255,0.6)';
-      ctx.font = '500 26px "Inter", sans-serif';
-      ctx.fillText('Anti-cheat verified (70%+ real playback)', 120, 278);
+      ctx.font = '500 24px "Inter", sans-serif';
+      ctx.fillText(
+        `Anti-cheat verified (70%+ playback) · ${vaultCoveragePct}% vault explored`,
+        120,
+        258,
+        840
+      );
 
       // Top Track Cover Card
       const coverUrl = topTrack ? getEffectiveCoverUrl(topTrack) : null;
       ctx.fillStyle = 'rgba(255,255,255,0.06)';
       ctx.beginPath();
-      ctx.roundRect(120, 340, 840, 220, 28);
+      ctx.roundRect(120, 304, 840, 204, 28);
       ctx.fill();
       ctx.strokeStyle = 'rgba(255,255,255,0.1)';
       ctx.lineWidth = 2;
@@ -111,29 +130,29 @@ export const WrappedCardModal: React.FC<WrappedCardModalProps> = ({
           });
           ctx.save();
           ctx.beginPath();
-          ctx.roundRect(156, 376, 148, 148, 20);
+          ctx.roundRect(152, 336, 140, 140, 20);
           ctx.clip();
-          ctx.drawImage(img, 156, 376, 148, 148);
+          ctx.drawImage(img, 152, 336, 140, 140);
           ctx.restore();
         } catch {
           // ignore tainted/missing cover
         }
       }
 
-      const textX = coverUrl ? 340 : 164;
+      const textX = coverUrl ? 328 : 160;
       ctx.fillStyle = palette.vibrant;
       ctx.font = '700 20px "JetBrains Mono", monospace';
-      ctx.fillText('TOP TRACK', textX, 418);
+      ctx.fillText('TOP TRACK', textX, 376);
       ctx.fillStyle = '#ffffff';
-      ctx.font = '800 42px "Outfit", sans-serif';
-      ctx.fillText(topTrack?.title ?? 'Start Listening', textX, 470, 560);
+      ctx.font = '800 40px "Outfit", sans-serif';
+      ctx.fillText(topTrack?.title ?? 'Start Listening', textX, 426, 580);
       ctx.fillStyle = 'rgba(255,255,255,0.65)';
-      ctx.font = '500 24px "Inter", sans-serif';
+      ctx.font = '500 23px "Inter", sans-serif';
       ctx.fillText(
         topTrack ? `${topTrack.artist} · ${topTrackPlays} verified play${topTrackPlays === 1 ? '' : 's'}` : 'No verified plays yet',
         textX,
-        512,
-        560
+        466,
+        580
       );
 
       // 2x2 KPI Grid
@@ -148,43 +167,45 @@ export const WrappedCardModal: React.FC<WrappedCardModalProps> = ({
         const col = idx % 2;
         const row = Math.floor(idx / 2);
         const x = 120 + col * 432;
-        const y = 610 + row * 190;
+        const y = 544 + row * 168;
         ctx.fillStyle = 'rgba(255,255,255,0.05)';
         ctx.beginPath();
-        ctx.roundRect(x, y, 408, 162, 24);
+        ctx.roundRect(x, y, 408, 144, 24);
         ctx.fill();
         ctx.fillStyle = 'rgba(255,255,255,0.52)';
-        ctx.font = '600 20px "JetBrains Mono", monospace';
-        ctx.fillText(label, x + 32, y + 54);
+        ctx.font = '600 19px "JetBrains Mono", monospace';
+        ctx.fillText(label, x + 30, y + 48);
         ctx.fillStyle = idx === 0 ? palette.vibrant : '#ffffff';
-        ctx.font = '800 48px "Outfit", sans-serif';
-        ctx.fillText(value, x + 32, y + 122, 344);
+        ctx.font = '800 44px "Outfit", sans-serif';
+        ctx.fillText(value, x + 30, y + 110, 348);
       });
 
-      // Top Era & Producer rows
+      // Highlights Rows
       const highlights: Array<[string, string]> = [
         ['TOP ERA', topEraName || '—'],
         ['TOP PRODUCER', topProducerName || '—'],
+        ['SONIC DNA', sonicSummary],
+        [topLocation ? 'TOP STUDIO' : 'PEAK DAY', topLocation || peakDayLabel || '—'],
       ];
       highlights.forEach(([label, val], idx) => {
-        const y = 1010 + idx * 102;
+        const y = 894 + idx * 78;
         ctx.fillStyle = 'rgba(255,255,255,0.04)';
         ctx.beginPath();
-        ctx.roundRect(120, y, 840, 82, 20);
+        ctx.roundRect(120, y, 840, 64, 18);
         ctx.fill();
         ctx.fillStyle = 'rgba(255,255,255,0.5)';
-        ctx.font = '600 20px "JetBrains Mono", monospace';
-        ctx.fillText(label, 156, y + 50);
+        ctx.font = '600 18px "JetBrains Mono", monospace';
+        ctx.fillText(label, 152, y + 39);
         ctx.fillStyle = '#ffffff';
-        ctx.font = '700 32px "Outfit", sans-serif';
+        ctx.font = '700 26px "Outfit", sans-serif';
         ctx.textAlign = 'right';
-        ctx.fillText(val, 924, y + 53, 520);
+        ctx.fillText(val, 928, y + 42, 540);
         ctx.textAlign = 'left';
       });
 
       // Footer
       ctx.fillStyle = 'rgba(255,255,255,0.38)';
-      ctx.font = '500 22px "JetBrains Mono", monospace';
+      ctx.font = '500 21px "JetBrains Mono", monospace';
       ctx.fillText('999 Vault · Native Linux Local Audio Player', 120, 1244);
 
       const url = canvas.toDataURL('image/png');
@@ -219,17 +240,21 @@ export const WrappedCardModal: React.FC<WrappedCardModalProps> = ({
         <div className="p-6 space-y-5">
           {/* HTML Preview */}
           <div
-            className="rounded-2xl border border-white/10 p-5 space-y-4"
+            className="rounded-2xl border border-white/10 p-5 space-y-3.5"
             style={{
               background: `radial-gradient(circle at 20% 15%, var(--accent-glow) 0%, rgba(12,14,22,0.96) 72%)`,
             }}
           >
-            <div className="text-[10px] font-mono uppercase tracking-[0.2em]" style={{ color: 'var(--accent)' }}>
-              999 Vault Wrapped · {year}
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-[10px] font-mono uppercase tracking-[0.2em]" style={{ color: 'var(--accent)' }}>
+                999 Vault Wrapped · {year}
+              </div>
+              <span className="text-[10px] font-mono text-white/60">{vaultCoveragePct}% explored</span>
             </div>
             <div>
-              <div className="text-2xl font-extrabold text-white">{formatMinutes(totalSeconds)}</div>
-              <div className="text-[11px] text-white/60">
+              <div className="text-lg font-extrabold text-white leading-tight">{personaTitle}</div>
+              <div className="text-2xl font-extrabold text-white mt-1 tabular-nums">{formatMinutes(totalSeconds)}</div>
+              <div className="text-[11px] text-white/60 tabular-nums">
                 {verifiedPlays} verified plays · {uniqueTracks} unique tracks · {currentStreak}d streak
               </div>
             </div>
@@ -243,9 +268,21 @@ export const WrappedCardModal: React.FC<WrappedCardModalProps> = ({
                 <div className="font-bold text-white truncate mt-0.5">{topEraName || '—'}</div>
               </div>
             </div>
-            <div className="p-3 rounded-xl bg-white/[0.04] flex items-center justify-between text-xs">
-              <span className="text-[9.5px] font-mono text-white/45">TOP PRODUCER</span>
-              <span className="font-semibold text-white truncate ml-2">{topProducerName || '—'}</span>
+            <div className="space-y-1.5 text-xs">
+              <div className="px-3 py-2 rounded-xl bg-white/[0.04] flex items-center justify-between">
+                <span className="text-[9.5px] font-mono text-white/45">TOP PRODUCER</span>
+                <span className="font-semibold text-white truncate ml-2">{topProducerName || '—'}</span>
+              </div>
+              <div className="px-3 py-2 rounded-xl bg-white/[0.04] flex items-center justify-between">
+                <span className="text-[9.5px] font-mono text-white/45">SONIC DNA</span>
+                <span className="font-semibold font-mono text-white truncate ml-2">{sonicSummary}</span>
+              </div>
+              {(topLocation || peakDayLabel) && (
+                <div className="px-3 py-2 rounded-xl bg-white/[0.04] flex items-center justify-between">
+                  <span className="text-[9.5px] font-mono text-white/45">{topLocation ? 'TOP STUDIO' : 'PEAK DAY'}</span>
+                  <span className="font-semibold text-white truncate ml-2">{topLocation || peakDayLabel}</span>
+                </div>
+              )}
             </div>
           </div>
 

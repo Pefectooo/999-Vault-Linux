@@ -91,6 +91,7 @@ export const SettingsView: React.FC = () => {
   const [rendererHeapMB, setRendererHeapMB] = useState<number | null>(null);
   const [cacheSummary, setCacheSummary] = useState<Array<{ name: string; entries: number; bytes: number }>>([]);
   const [sweeping, setSweeping] = useState(false);
+  const [discordReconnecting, setDiscordReconnecting] = useState(false);
 
   useEffect(() => {
     if (settingsTab === 'audio' && navigator.mediaDevices?.enumerateDevices) {
@@ -111,6 +112,10 @@ export const SettingsView: React.FC = () => {
     }
     if (settingsTab === 'integrations') {
       void settings.refreshIntegrationStatuses();
+      const id = window.setInterval(() => {
+        void settings.refreshIntegrationStatuses();
+      }, 3000);
+      return () => window.clearInterval(id);
     }
     return undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1712,33 +1717,79 @@ export const SettingsView: React.FC = () => {
             </section>
 
             <section className="vault-glass rounded-2xl border p-6 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-4">
                 <div>
                   <h2 className="text-base font-bold text-white">Discord Rich Presence (Linux IPC)</h2>
-                  <p className="text-xs text-[var(--text-muted)]">Connects directly to local Discord Unix IPC socket (native, Flatpak, or Snap).</p>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Connects directly to local Discord Unix IPC socket (native, Flatpak, Snap, Vesktop, or Equibop).
+                  </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => settings.setDiscordConfig(!settings.discordEnabled)}
-                  className={`w-10 h-5 rounded-full relative transition ${settings.discordEnabled ? '' : 'bg-white/20'}`}
+                  className={`w-10 h-5 rounded-full relative transition shrink-0 ${settings.discordEnabled ? '' : 'bg-white/20'}`}
                   style={settings.discordEnabled ? { background: 'var(--accent)' } : undefined}
                 >
                   <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-transform ${settings.discordEnabled ? 'left-[22px]' : 'left-0.5'}`} />
                 </button>
               </div>
-              <input
-                type="text"
-                value={settings.discordClientId}
-                onChange={(e) => settings.setDiscordConfig(settings.discordEnabled, e.target.value)}
-                placeholder="Discord Application Client ID"
-                className="w-full max-w-sm px-3.5 py-2 rounded-xl bg-white/[0.05] border border-[var(--border-subtle)] text-xs text-white font-mono outline-none"
-              />
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={settings.discordClientId}
+                  onChange={(e) => settings.setDiscordConfig(settings.discordEnabled, e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      setDiscordReconnecting(true);
+                      void settings.reconnectDiscord().then((st) => {
+                        setDiscordReconnecting(false);
+                        pushToast(
+                          st.connected ? 'Discord RPC Connected' : 'Discord RPC Not Connected',
+                          st.connected ? (st.socketPath ?? 'IPC socket active') : (st.error ?? 'Disconnected'),
+                          st.connected ? 'success' : 'warning'
+                        );
+                      });
+                    }
+                  }}
+                  placeholder="Discord Application Client ID (17–21 digits)"
+                  className="flex-1 min-w-[220px] max-w-sm px-3.5 py-2 rounded-xl bg-white/[0.05] border border-[var(--border-subtle)] text-xs text-white font-mono outline-none focus:border-[var(--accent)]"
+                />
+                <button
+                  type="button"
+                  disabled={discordReconnecting}
+                  onClick={() => {
+                    setDiscordReconnecting(true);
+                    void settings.reconnectDiscord().then((st) => {
+                      setDiscordReconnecting(false);
+                      pushToast(
+                        st.connected ? 'Discord RPC Connected' : 'Discord RPC Not Connected',
+                        st.connected ? (st.socketPath ?? 'IPC socket active') : (st.error ?? 'Disconnected'),
+                        st.connected ? 'success' : 'warning'
+                      );
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/10 text-xs font-semibold text-white transition disabled:opacity-50"
+                >
+                  <RefreshCw size={12} className={discordReconnecting ? 'animate-spin' : ''} />
+                  <span>{discordReconnecting ? 'Connecting...' : 'Reconnect'}</span>
+                </button>
+              </div>
               <div className="text-xs">
                 Status:{' '}
-                <span className={settings.discordStatus.connected ? 'text-emerald-400 font-semibold' : 'text-[var(--text-muted)]'}>
-                  {settings.discordStatus.connected
-                    ? `Connected (${settings.discordStatus.socketPath})`
-                    : settings.discordStatus.error ?? 'Disconnected'}
+                <span
+                  className={
+                    settings.discordStatus.connected
+                      ? 'text-emerald-400 font-semibold'
+                      : settings.discordStatus.error
+                        ? 'text-amber-300 font-medium'
+                        : 'text-[var(--text-muted)]'
+                  }
+                >
+                  {discordReconnecting
+                    ? 'Connecting to Discord IPC...'
+                    : settings.discordStatus.connected
+                      ? `Connected (${settings.discordStatus.socketPath})`
+                      : settings.discordStatus.error ?? (settings.discordEnabled ? 'Waiting for Discord IPC...' : 'Disconnected')}
                 </span>
               </div>
             </section>

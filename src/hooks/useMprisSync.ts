@@ -101,6 +101,9 @@ export function useMprisSync(): void {
     }
   }, [track, isPlaying, desktopNotifications]);
 
+  const lastDiscordImmediateKeyRef = useRef<string>('');
+  const lastDiscordTickRef = useRef<number>(0);
+
   useEffect(() => {
     const now = Date.now();
     // Push track/playstate immediately; throttle time ticks cleanly
@@ -125,6 +128,48 @@ export function useMprisSync(): void {
     };
     vaultApi.mini.syncState(miniState);
 
+    const discordImmediateKey = `${discordEnabled}|${discordClientId.trim()}|${track?.id ?? ''}|${isPlaying ? 1 : 0}|${slowedReverb.enabled ? 1 : 0}|${slowedReverb.speed.toFixed(2)}`;
+    const discordImmediateChanged = discordImmediateKey !== lastDiscordImmediateKeyRef.current;
+
+    if (discordImmediateChanged || now - lastDiscordTickRef.current >= 3000) {
+      lastDiscordImmediateKeyRef.current = discordImmediateKey;
+      lastDiscordTickRef.current = now;
+      const remoteCover =
+        track?.customCoverUrl && /^https:\/\//i.test(track.customCoverUrl)
+          ? track.customCoverUrl
+          : track?.coverCandidates?.find((c) => typeof c.url === 'string' && /^https:\/\//i.test(c.url))?.url ?? null;
+
+      void vaultApi.discord
+        .update({
+          enabled: discordEnabled,
+          clientId: discordClientId.trim(),
+          trackTitle: track?.title ?? null,
+          artist: track?.artist ?? null,
+          album: track?.album ?? null,
+          eraCode: track?.eraCode ?? null,
+          eraName: track?.eraName ?? null,
+          isPlaying,
+          positionSeconds: currentTime,
+          durationSeconds: duration || track?.duration || 0,
+          slowedReverb: slowedReverb.enabled,
+          speed: slowedReverb.speed,
+          coverUrl: remoteCover,
+        })
+        .then((status) => {
+          const prev = useSettingsStore.getState().discordStatus;
+          if (
+            status &&
+            (prev.connected !== status.connected ||
+              prev.socketPath !== status.socketPath ||
+              prev.error !== status.error ||
+              prev.clientId !== status.clientId)
+          ) {
+            useSettingsStore.getState().setDiscordStatus(status);
+          }
+        })
+        .catch(() => {});
+    }
+
     if (now - lastSyncRef.current < 850 && currentTime > 0.2) return;
     lastSyncRef.current = now;
 
@@ -144,21 +189,6 @@ export function useMprisSync(): void {
       artCacheKey: track ? getEffectiveCoverKey(track) : null,
       canGoNext: queueIds.length > 1,
       canGoPrevious: queueIds.length > 1 || currentTime > 3,
-    });
-
-    void vaultApi.discord.update({
-      enabled: discordEnabled,
-      clientId: discordClientId,
-      trackTitle: track?.title ?? null,
-      artist: track?.artist ?? null,
-      album: track?.album ?? null,
-      eraCode: track?.eraCode ?? null,
-      eraName: track?.eraName ?? null,
-      isPlaying,
-      positionSeconds: currentTime,
-      durationSeconds: duration || track?.duration || 0,
-      slowedReverb: slowedReverb.enabled,
-      speed: slowedReverb.speed,
     });
   }, [
     track,

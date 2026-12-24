@@ -30,6 +30,11 @@ import {
   Shuffle,
   Repeat,
   Repeat1,
+  MapPin,
+  Disc3,
+  Music,
+  Users,
+  Tag,
 } from 'lucide-react';
 import { audioEngine } from '../audio/AudioEngine';
 import { karaokeClock } from '../audio/KaraokeClock';
@@ -367,6 +372,41 @@ export const KaraokeViewer: React.FC = () => {
   const releasedIso = detail?.dates?.released?.date ?? null;
   const surfacedDate = detail?.dates?.surfaced?.text ?? track?.surfacedDate ?? null;
   const surfacedIso = detail?.dates?.surfaced?.date ?? null;
+  const previewedDate = detail?.dates?.previewed?.text ?? track?.previewedDate ?? null;
+  const previewedIso = detail?.dates?.previewed?.date ?? null;
+  const projectName = detail?.projectName ?? detail?.project ?? track?.projectName ?? null;
+  const location = detail?.location ?? track?.location ?? null;
+  const trackType = detail?.type ?? track?.trackType ?? null;
+  const roleLabel = detail?.roleLabel ?? track?.roleLabel ?? null;
+  const versionLabel = detail?.versionLabel ?? track?.versionLabel ?? null;
+  const bpm = detail?.bpm ?? track?.bpm ?? null;
+  const musicalKey = detail?.key ?? track?.musicalKey ?? null;
+  const quality = detail?.quality ?? track?.quality ?? null;
+  const sampleInfo =
+    detail?.sample ||
+    (Array.isArray(detail?.samples) && detail.samples.length > 0 ? detail.samples.join(' · ') : null) ||
+    detail?.instrumental ||
+    track?.sampleInfo ||
+    null;
+  const altTitles = detail?.altTitles?.length ? detail.altTitles : (track?.altTitles ?? []);
+  const featuredArtists = (() => {
+    const raw: string[] = [];
+    if (detail?.artists) {
+      for (const part of detail.artists.split(/,|&|\bfeat\.?\b|\bft\.?\b|\bwith\b/i)) {
+        const clean = part.trim();
+        if (clean && !/^juice\s*wrld$/i.test(clean) && !/^juicethekidd$/i.test(clean)) {
+          raw.push(clean);
+        }
+      }
+    }
+    for (const a of track?.featuredArtists ?? []) {
+      const clean = a.trim();
+      if (clean && !/^juice\s*wrld$/i.test(clean) && !/^juicethekidd$/i.test(clean)) {
+        raw.push(clean);
+      }
+    }
+    return Array.from(new Set(raw));
+  })();
   const producers = detail?.credits?.producers?.length ? detail.credits.producers : (track?.producers ?? []);
   const engineers = detail?.credits?.engineers?.length ? detail.credits.engineers : (track?.engineers ?? []);
   const officialNotes = detail?.notes?.length ? detail.notes : (track?.notes ?? []);
@@ -474,7 +514,7 @@ export const KaraokeViewer: React.FC = () => {
   return (
     <div
       ref={viewerRootRef}
-      className="fixed inset-0 z-40 flex flex-col overflow-hidden bg-[#06070c] animate-slide-up"
+      className="karaoke-fullscreen-root fixed inset-0 z-40 flex flex-col overflow-hidden bg-[#06070c] animate-slide-up"
     >
       {/* Rich Layered Karaoke Background (never flat/blank) */}
       {(bgStyle === 'blurred-cover' || bgStyle === 'cover-orbs' || bgStyle === 'vinyl-spotlight') && coverUrl && (
@@ -677,7 +717,7 @@ export const KaraokeViewer: React.FC = () => {
       <div className="relative z-10 flex-1 min-h-0 flex justify-center overflow-hidden">
         <div className="w-full max-w-[1440px] flex min-h-0 overflow-hidden">
         {/* LEFT COLUMN: Centered Framed Cover w/ Back-Glow Halo + Metadata */}
-        <aside className="hidden lg:flex w-[360px] xl:w-[410px] shrink-0 flex-col justify-between p-7 xl:p-8 pb-6 overflow-y-auto">
+        <aside className="hidden lg:flex w-[360px] xl:w-[410px] shrink-0 flex-col justify-between p-7 xl:p-8 pb-6 overflow-y-auto no-scrollbar">
           <div className="space-y-5 flex flex-col">
             <div className={`relative mx-auto w-full ${fsCoverMaxClass}`}>
               <div
@@ -995,7 +1035,7 @@ export const KaraokeViewer: React.FC = () => {
               ref={scrollContainerRef}
               onWheel={handleManualScroll}
               onTouchMove={handleManualScroll}
-              className={`relative flex-1 overflow-x-hidden ${
+              className={`relative flex-1 overflow-x-hidden no-scrollbar ${
                 isPlaying ? 'overflow-y-hidden' : 'overflow-y-auto'
               } px-8 md:px-14 lg:px-16 ${
                 karaoke.visibleLinesMode === '3-line'
@@ -1305,7 +1345,7 @@ export const KaraokeViewer: React.FC = () => {
 
           {/* UP NEXT TAB */}
           {rightTab === 'up-next' && (
-            <div className="flex-1 overflow-y-auto p-8 pb-28 max-w-2xl space-y-2">
+            <div className="flex-1 overflow-y-auto no-scrollbar w-full px-6 md:px-10 py-6 pb-28 space-y-2.5">
               <h2 className="text-xs font-bold uppercase tracking-[0.16em] text-white/55 mb-3">
                 Up Next ({upNextItems.length})
               </h2>
@@ -1338,7 +1378,7 @@ export const KaraokeViewer: React.FC = () => {
 
           {/* UNIFIED NOTES TAB (juicewrld.io Lore + Genius + Personal Timestamped Notes) */}
           {rightTab === 'notes' && (
-            <div className="flex-1 overflow-y-auto p-8 pb-28 max-w-3xl space-y-6">
+            <div className="flex-1 overflow-y-auto no-scrollbar w-full px-6 md:px-10 py-6 pb-28 space-y-6">
               {/* 1. Official Session Notes & Lore (juicewrld.io) */}
               <section className="p-5 rounded-2xl bg-white/[0.04] border border-white/[0.08] space-y-3">
                 <div className="flex items-center justify-between">
@@ -1542,12 +1582,16 @@ export const KaraokeViewer: React.FC = () => {
 
           {/* CLICKABLE CREDITS TAB -> Auto-Filters & Sorts Tracker */}
           {rightTab === 'credits' && (
-            <div className="flex-1 overflow-y-auto p-8 pb-28 max-w-2xl space-y-6 text-sm">
-              <p className="text-xs text-white/50">
-                Click any Era, Status, Date, Producer, or Engineer below to jump straight into the filtered Chronological Tracker.
-              </p>
+            <div className="flex-1 overflow-y-auto no-scrollbar w-full px-6 md:px-10 py-6 pb-28 space-y-6 text-sm">
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-xs text-white/55">
+                  Click any Era, Status, Location, Date, Project, Tempo, Key, Artist, Producer, or Engineer to jump straight into the filtered Chronological Tracker.
+                </p>
+                {loadingJw && <RefreshCw size={13} className="animate-spin text-white/45 shrink-0" />}
+              </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+                {/* Era */}
                 <button
                   type="button"
                   disabled={!eraCode}
@@ -1566,11 +1610,12 @@ export const KaraokeViewer: React.FC = () => {
                     <span>Era</span>
                     {eraCode && <ArrowUpRight size={13} className="opacity-0 group-hover:opacity-100 text-[var(--karaoke-accent)] transition" />}
                   </div>
-                  <div className="font-semibold text-white mt-1 group-hover:text-[var(--karaoke-accent)] transition">
+                  <div className="font-semibold text-white mt-1 truncate group-hover:text-[var(--karaoke-accent)] transition">
                     {eraName || eraCode || 'Untagged'}
                   </div>
                 </button>
 
+                {/* Status */}
                 <button
                   type="button"
                   disabled={!statusValue}
@@ -1589,11 +1634,63 @@ export const KaraokeViewer: React.FC = () => {
                     <span>Status</span>
                     {statusValue && <ArrowUpRight size={13} className="opacity-0 group-hover:opacity-100 text-[var(--karaoke-accent)] transition" />}
                   </div>
-                  <div className="font-semibold text-white mt-1 capitalize group-hover:text-[var(--karaoke-accent)] transition">
+                  <div className="font-semibold text-white mt-1 capitalize truncate group-hover:text-[var(--karaoke-accent)] transition">
                     {statusLabel || 'Untagged'}
                   </div>
                 </button>
 
+                {/* Studio / Recording Location */}
+                {location && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openTrackerWithFilter({
+                        kind: 'location',
+                        label: `Location: ${location}`,
+                        value: location,
+                        sortMode: 'oldest-recorded',
+                      })
+                    }
+                    className="group p-4 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] hover:border-[var(--karaoke-accent)]/60 text-left transition cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between text-[10.5px] uppercase tracking-wider text-white/45">
+                      <span className="inline-flex items-center gap-1">
+                        <MapPin size={11} />
+                        <span>Recording Place</span>
+                      </span>
+                      <ArrowUpRight size={13} className="opacity-0 group-hover:opacity-100 text-[var(--karaoke-accent)] transition" />
+                    </div>
+                    <div className="font-semibold text-white mt-1 truncate group-hover:text-[var(--karaoke-accent)] transition" title={location}>
+                      {location}
+                    </div>
+                  </button>
+                )}
+
+                {/* Project / Album */}
+                {projectName && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openTrackerWithFilter({
+                        kind: 'project',
+                        label: `Project: ${projectName}`,
+                        value: projectName,
+                        sortMode: 'oldest-recorded',
+                      })
+                    }
+                    className="group p-4 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] hover:border-[var(--karaoke-accent)]/60 text-left transition cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between text-[10.5px] uppercase tracking-wider text-white/45">
+                      <span>Project / Album</span>
+                      <ArrowUpRight size={13} className="opacity-0 group-hover:opacity-100 text-[var(--karaoke-accent)] transition" />
+                    </div>
+                    <div className="font-semibold text-white mt-1 truncate group-hover:text-[var(--karaoke-accent)] transition" title={projectName}>
+                      {projectName}
+                    </div>
+                  </button>
+                )}
+
+                {/* Recorded Date */}
                 <button
                   type="button"
                   disabled={!recordedDate}
@@ -1613,39 +1710,255 @@ export const KaraokeViewer: React.FC = () => {
                     <span>Recorded</span>
                     {recordedDate && <ArrowUpRight size={13} className="opacity-0 group-hover:opacity-100 text-[var(--karaoke-accent)] transition" />}
                   </div>
-                  <div className="font-semibold text-white mt-1 group-hover:text-[var(--karaoke-accent)] transition">
+                  <div className="font-semibold text-white mt-1 truncate group-hover:text-[var(--karaoke-accent)] transition">
                     {recordedDate || 'Unknown'}
                   </div>
                 </button>
 
-                <button
-                  type="button"
-                  disabled={!(releasedDate || surfacedDate)}
-                  onClick={() => {
-                    const text = releasedDate || surfacedDate;
-                    const val = releasedIso || surfacedIso || text;
-                    if (!text || !val) return;
-                    openTrackerWithFilter({
-                      kind: 'releaseDate',
-                      label: `${releasedDate ? 'Released' : 'Leaked'}: ${text}`,
-                      value: val,
-                      dateText: text,
-                      sortMode: releasedDate ? 'oldest-released' : 'oldest-leaked',
-                    });
-                  }}
-                  className="group p-4 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] hover:border-[var(--karaoke-accent)]/60 text-left transition disabled:opacity-50 disabled:cursor-default cursor-pointer"
-                >
-                  <div className="flex items-center justify-between text-[10.5px] uppercase tracking-wider text-white/45">
-                    <span>{releasedDate ? 'Released Date' : 'Leaked / Surfaced'}</span>
-                    {(releasedDate || surfacedDate) && (
+                {/* Released Date */}
+                {releasedDate && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openTrackerWithFilter({
+                        kind: 'releaseDate',
+                        label: `Released: ${releasedDate}`,
+                        value: releasedIso || releasedDate,
+                        dateText: releasedDate,
+                        sortMode: 'oldest-released',
+                      })
+                    }
+                    className="group p-4 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] hover:border-[var(--karaoke-accent)]/60 text-left transition cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between text-[10.5px] uppercase tracking-wider text-white/45">
+                      <span>Released Date</span>
                       <ArrowUpRight size={13} className="opacity-0 group-hover:opacity-100 text-[var(--karaoke-accent)] transition" />
-                    )}
-                  </div>
-                  <div className="font-semibold text-white mt-1 group-hover:text-[var(--karaoke-accent)] transition">
-                    {releasedDate || surfacedDate || 'Unknown'}
-                  </div>
-                </button>
+                    </div>
+                    <div className="font-semibold text-white mt-1 truncate group-hover:text-[var(--karaoke-accent)] transition">
+                      {releasedDate}
+                    </div>
+                  </button>
+                )}
+
+                {/* Leaked / Surfaced Date */}
+                {(surfacedDate || !releasedDate) && (
+                  <button
+                    type="button"
+                    disabled={!surfacedDate}
+                    onClick={() =>
+                      surfacedDate &&
+                      openTrackerWithFilter({
+                        kind: 'releaseDate',
+                        label: `Leaked: ${surfacedDate}`,
+                        value: surfacedIso || surfacedDate,
+                        dateText: surfacedDate,
+                        sortMode: 'oldest-leaked',
+                      })
+                    }
+                    className="group p-4 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] hover:border-[var(--karaoke-accent)]/60 text-left transition disabled:opacity-50 disabled:cursor-default cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between text-[10.5px] uppercase tracking-wider text-white/45">
+                      <span>Leaked / Surfaced</span>
+                      {surfacedDate && (
+                        <ArrowUpRight size={13} className="opacity-0 group-hover:opacity-100 text-[var(--karaoke-accent)] transition" />
+                      )}
+                    </div>
+                    <div className="font-semibold text-white mt-1 truncate group-hover:text-[var(--karaoke-accent)] transition">
+                      {surfacedDate || 'Unknown'}
+                    </div>
+                  </button>
+                )}
+
+                {/* Previewed Date */}
+                {previewedDate && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openTrackerWithFilter({
+                        kind: 'previewedDate',
+                        label: `Previewed: ${previewedDate}`,
+                        value: previewedIso || previewedDate,
+                        dateText: previewedDate,
+                        sortMode: 'oldest-recorded',
+                      })
+                    }
+                    className="group p-4 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] hover:border-[var(--karaoke-accent)]/60 text-left transition cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between text-[10.5px] uppercase tracking-wider text-white/45">
+                      <span>Previewed</span>
+                      <ArrowUpRight size={13} className="opacity-0 group-hover:opacity-100 text-[var(--karaoke-accent)] transition" />
+                    </div>
+                    <div className="font-semibold text-white mt-1 truncate group-hover:text-[var(--karaoke-accent)] transition">
+                      {previewedDate}
+                    </div>
+                  </button>
+                )}
+
+                {/* Track Type / Role */}
+                {(trackType || roleLabel) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const val = trackType || roleLabel || '';
+                      if (!val) return;
+                      openTrackerWithFilter({
+                        kind: 'trackType',
+                        label: `Type: ${val}`,
+                        value: val,
+                        sortMode: 'oldest-recorded',
+                      });
+                    }}
+                    className="group p-4 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] hover:border-[var(--karaoke-accent)]/60 text-left transition cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between text-[10.5px] uppercase tracking-wider text-white/45">
+                      <span className="inline-flex items-center gap-1">
+                        <Tag size={11} />
+                        <span>Track Type</span>
+                      </span>
+                      <ArrowUpRight size={13} className="opacity-0 group-hover:opacity-100 text-[var(--karaoke-accent)] transition" />
+                    </div>
+                    <div className="font-semibold text-white mt-1 truncate group-hover:text-[var(--karaoke-accent)] transition">
+                      {[trackType, roleLabel && roleLabel.toLowerCase() !== (trackType ?? '').toLowerCase() ? roleLabel : null, versionLabel]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </div>
+                  </button>
+                )}
+
+                {/* Tempo (BPM) */}
+                {bpm !== null && bpm > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openTrackerWithFilter({
+                        kind: 'bpm',
+                        label: `Tempo: ${Math.round(bpm)} BPM`,
+                        value: String(Math.round(bpm)),
+                        sortMode: 'oldest-recorded',
+                      })
+                    }
+                    className="group p-4 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] hover:border-[var(--karaoke-accent)]/60 text-left transition cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between text-[10.5px] uppercase tracking-wider text-white/45">
+                      <span className="inline-flex items-center gap-1">
+                        <Music size={11} />
+                        <span>Tempo</span>
+                      </span>
+                      <ArrowUpRight size={13} className="opacity-0 group-hover:opacity-100 text-[var(--karaoke-accent)] transition" />
+                    </div>
+                    <div className="font-semibold font-mono tabular-nums text-white mt-1 group-hover:text-[var(--karaoke-accent)] transition">
+                      {Math.round(bpm)} BPM
+                    </div>
+                  </button>
+                )}
+
+                {/* Musical Key */}
+                {musicalKey && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openTrackerWithFilter({
+                        kind: 'key',
+                        label: `Musical Key: ${musicalKey}`,
+                        value: musicalKey,
+                        sortMode: 'oldest-recorded',
+                      })
+                    }
+                    className="group p-4 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] hover:border-[var(--karaoke-accent)]/60 text-left transition cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between text-[10.5px] uppercase tracking-wider text-white/45">
+                      <span>Musical Key</span>
+                      <ArrowUpRight size={13} className="opacity-0 group-hover:opacity-100 text-[var(--karaoke-accent)] transition" />
+                    </div>
+                    <div className="font-semibold font-mono text-white mt-1 group-hover:text-[var(--karaoke-accent)] transition">
+                      {musicalKey}
+                    </div>
+                  </button>
+                )}
+
+                {/* Audio Quality (CDQ / LQ / Studio) */}
+                {quality && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openTrackerWithFilter({
+                        kind: 'quality',
+                        label: `Quality: ${quality.toUpperCase()}`,
+                        value: quality,
+                        sortMode: 'oldest-recorded',
+                      })
+                    }
+                    className="group p-4 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] hover:border-[var(--karaoke-accent)]/60 text-left transition cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between text-[10.5px] uppercase tracking-wider text-white/45">
+                      <span>Source Quality</span>
+                      <ArrowUpRight size={13} className="opacity-0 group-hover:opacity-100 text-[var(--karaoke-accent)] transition" />
+                    </div>
+                    <div className="font-semibold font-mono uppercase text-white mt-1 group-hover:text-[var(--karaoke-accent)] transition">
+                      {quality}
+                    </div>
+                  </button>
+                )}
               </div>
+
+              {/* Sample / Instrumental */}
+              {sampleInfo && (
+                <div className="p-4 rounded-xl bg-white/[0.04] border border-white/[0.08] space-y-1">
+                  <div className="flex items-center gap-1.5 text-[10.5px] uppercase tracking-wider text-white/45">
+                    <Disc3 size={12} className="text-amber-300" />
+                    <span>Sample / Instrumental</span>
+                  </div>
+                  <div className="text-sm text-white/90 leading-relaxed">{sampleInfo}</div>
+                </div>
+              )}
+
+              {/* Alternate Titles (AKA) */}
+              {altTitles.length > 0 && (
+                <div>
+                  <div className="text-[11px] uppercase tracking-wider text-white/50 mb-2">Also Known As</div>
+                  <div className="flex flex-wrap gap-2">
+                    {altTitles.map((alt) => (
+                      <span
+                        key={alt}
+                        className="px-3 py-1 rounded-lg bg-white/[0.05] border border-white/[0.08] text-xs text-white/80"
+                      >
+                        {alt}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Featured Artists */}
+              {featuredArtists.length > 0 && (
+                <div>
+                  <div className="text-[11px] uppercase tracking-wider text-white/50 mb-2 flex items-center gap-1.5">
+                    <Users size={12} />
+                    <span>Featured Artists</span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {featuredArtists.map((artist) => (
+                      <button
+                        key={artist}
+                        type="button"
+                        onClick={() =>
+                          openTrackerWithFilter({
+                            kind: 'artist',
+                            label: `Artist: ${artist}`,
+                            value: artist,
+                            sortMode: 'oldest-recorded',
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-white/[0.08] hover:bg-[var(--karaoke-accent)] hover:text-black text-xs text-white font-medium transition cursor-pointer"
+                        title={`Filter Tracker by Artist: ${artist}`}
+                      >
+                        <span>{artist}</span>
+                        <ArrowUpRight size={11} className="opacity-65" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {producers.length > 0 && (
                 <div>
@@ -1704,14 +2017,16 @@ export const KaraokeViewer: React.FC = () => {
               )}
 
               {track && (
-                <button
-                  type="button"
-                  onClick={() => openSongInfo(track.id)}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold"
-                  style={{ background: 'var(--accent-btn-bg)', color: 'var(--accent-btn-color)' }}
-                >
-                  Open Full Song Info &amp; Snippets
-                </button>
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => openSongInfo(track.id)}
+                    className="px-4 py-2.5 rounded-xl text-xs font-semibold transition hover:brightness-110"
+                    style={{ background: 'var(--accent-btn-bg)', color: 'var(--accent-btn-color)' }}
+                  >
+                    Open Full Song Info &amp; Snippets
+                  </button>
+                </div>
               )}
             </div>
           )}

@@ -815,7 +815,7 @@ export const SongInfoView: React.FC = () => {
                   type="button"
                   onClick={() =>
                     openTrackerWithFilter({
-                      kind: 'recordedDate',
+                      kind: 'previewedDate',
                       label: `Previewed: ${previewed}`,
                       value: previewedIso || previewed,
                       dateText: previewed,
@@ -882,22 +882,70 @@ export const SongInfoView: React.FC = () => {
               )}
 
               {location && (
-                <div className="flex items-start gap-2.5 px-2 py-1 -mx-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    openTrackerWithFilter({
+                      kind: 'location',
+                      label: `Location: ${location}`,
+                      value: location,
+                      sortMode: 'oldest-recorded',
+                    })
+                  }
+                  className="group w-full flex items-start gap-2.5 p-2 -mx-2 rounded-xl hover:bg-white/[0.06] text-left transition cursor-pointer"
+                >
                   <MapPin size={14} className="text-[var(--text-muted)] mt-0.5 shrink-0" />
-                  <div>
+                  <div className="flex-1 min-w-0">
                     <div className="text-[var(--text-muted)]">Studio Location</div>
-                    <div className="text-white font-medium">{location}</div>
+                    <div className="text-white font-medium group-hover:text-[var(--accent)] transition">{location}</div>
                   </div>
-                </div>
+                  <ArrowUpRight size={13} className="opacity-0 group-hover:opacity-100 text-[var(--accent)] mt-1" />
+                </button>
               )}
 
               {(bpm || musicalKey) && (
                 <div className="flex items-start gap-2.5 px-2 py-1 -mx-2">
                   <Music size={14} className="text-[var(--text-muted)] mt-0.5 shrink-0" />
-                  <div>
+                  <div className="flex-1 min-w-0">
                     <div className="text-[var(--text-muted)]">Tempo &amp; Key</div>
-                    <div className="text-white font-medium font-mono">
-                      {bpm ? `${bpm} BPM` : '—'} · {musicalKey || '—'}
+                    <div className="flex flex-wrap items-center gap-1.5 mt-0.5 font-mono">
+                      {bpm ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openTrackerWithFilter({
+                              kind: 'bpm',
+                              label: `Tempo: ${Math.round(bpm)} BPM`,
+                              value: String(Math.round(bpm)),
+                              sortMode: 'oldest-recorded',
+                            })
+                          }
+                          className="text-white font-medium hover:text-[var(--accent)] transition cursor-pointer"
+                        >
+                          {Math.round(bpm)} BPM
+                        </button>
+                      ) : (
+                        <span className="text-white/50">—</span>
+                      )}
+                      <span className="text-white/35">·</span>
+                      {musicalKey ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openTrackerWithFilter({
+                              kind: 'key',
+                              label: `Musical Key: ${musicalKey}`,
+                              value: musicalKey,
+                              sortMode: 'oldest-recorded',
+                            })
+                          }
+                          className="text-white font-medium hover:text-[var(--accent)] transition cursor-pointer"
+                        >
+                          {musicalKey}
+                        </button>
+                      ) : (
+                        <span className="text-white/50">—</span>
+                      )}
                     </div>
                   </div>
                 </div>

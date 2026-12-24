@@ -18,6 +18,8 @@ import {
   fetchJuiceWrldPersonCredits,
   fetchTrackerSongsPage,
   filterCatalogByDate,
+  filterTrackerByMetadataAttribute,
+  localTrackToTrackerSong,
 } from '../api/juicewrldApi';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
@@ -42,7 +44,7 @@ type SortMode =
   | 'status-asc'
   | 'status-desc';
 
-const TRACKER_GRID_COLS = 'grid-cols-[minmax(200px,1fr)_72px_118px_132px_96px_74px]';
+const TRACKER_GRID_COLS = 'grid-cols-[minmax(190px,1fr)_76px_minmax(174px,196px)_minmax(174px,196px)_102px_74px]';
 
 const ERA_RANK = new Map<string, number>(
   ERA_STATIONS.flatMap((e, i) => (e.eraCode ? [[e.eraCode.toUpperCase(), i] as const] : []))
@@ -85,10 +87,8 @@ export const TrackerView: React.FC = () => {
 
   const isSpecialCreditFilter = Boolean(
     trackerFilter &&
-      (trackerFilter.kind === 'producer' ||
-        trackerFilter.kind === 'engineer' ||
-        trackerFilter.kind === 'recordedDate' ||
-        trackerFilter.kind === 'releaseDate')
+      trackerFilter.kind !== 'era' &&
+      trackerFilter.kind !== 'status'
   );
 
   const localLookup = useMemo(() => {
@@ -105,7 +105,7 @@ export const TrackerView: React.FC = () => {
   const matchLocal = (s: TrackerCatalogSong): AudioTrack | undefined =>
     localLookup.byJwId.get(s.id) ?? localLookup.byNorm.get(normalizeText(s.title));
 
-  // Sync incoming clickable credit filter from Song Info / Karaoke Credits / Now Playing
+  // Sync incoming clickable credit filter from Song Info / Karaoke Credits / Stats / Now Playing
   useEffect(() => {
     if (!trackerFilter) return;
     if (trackerFilter.sortMode) setSortMode(trackerFilter.sortMode);
@@ -123,10 +123,13 @@ export const TrackerView: React.FC = () => {
       return;
     }
 
-    // Producer / Engineer / Recorded Date / Release Date -> load specialized dataset
+    // Specialized credit / date / metadata filters
     let active = true;
     setLoading(true);
     setHasMore(false);
+    setEraFilter('ALL');
+    setStatusFilter('ALL');
+    setSearch('');
     void (async () => {
       try {
         let result: TrackerCatalogSong[] = [];
@@ -140,15 +143,57 @@ export const TrackerView: React.FC = () => {
             trackerFilter.slug,
             trackerFilter.kind === 'artist' ? undefined : trackerFilter.kind
           );
-        } else if (trackerFilter.kind === 'recordedDate' || trackerFilter.kind === 'releaseDate') {
+          // Also merge local tracks matching that producer/engineer/artist if not already in result
+          const seen = new Set(result.map((r) => r.id));
+          const needle = trackerFilter.value.trim().toLowerCase();
+          for (const t of localTracks) {
+            const match =
+              trackerFilter.kind === 'producer'
+                ? (t.producers ?? []).some((p) => p.name.toLowerCase() === needle)
+                : trackerFilter.kind === 'engineer'
+                  ? (t.engineers ?? []).some((p) => p.name.toLowerCase() === needle)
+                  : (t.featuredArtists ?? []).some((a) => a.toLowerCase() === needle) ||
+                    t.artist.toLowerCase().includes(needle);
+            if (match) {
+              const id = t.juicewrldId || `local-${t.id}`;
+              if (!seen.has(id)) {
+                seen.add(id);
+                result.push(localTrackToTrackerSong(t));
+              }
+            }
+          }
+        } else if (
+          trackerFilter.kind === 'recordedDate' ||
+          trackerFilter.kind === 'releaseDate' ||
+          trackerFilter.kind === 'previewedDate'
+        ) {
           const all = await fetchAllCatalogSongsCached();
-          result = filterCatalogByDate(
-            all,
-            trackerFilter.value,
-            trackerFilter.kind
-          );
+          result = filterCatalogByDate(all, trackerFilter.value, trackerFilter.kind);
           if (result.length === 0 && trackerFilter.dateText && trackerFilter.dateText !== trackerFilter.value) {
             result = filterCatalogByDate(all, trackerFilter.dateText, trackerFilter.kind);
+          }
+        } else if (
+          trackerFilter.kind === 'location' ||
+          trackerFilter.kind === 'project' ||
+          trackerFilter.kind === 'bpm' ||
+          trackerFilter.kind === 'key' ||
+          trackerFilter.kind === 'trackType' ||
+          trackerFilter.kind === 'quality'
+        ) {
+          const all = await fetchAllCatalogSongsCached();
+          result = filterTrackerByMetadataAttribute(all, localTracks, trackerFilter.kind, trackerFilter.value);
+          // For locations/projects, also merge any juicewrld.io catalog search matches
+          if (trackerFilter.kind === 'location' || trackerFilter.kind === 'project') {
+            const apiHits = await fetchTrackerSongsPage({ q: trackerFilter.value, limit: 120, offset: 0 }).catch(() => ({
+              songs: [] as TrackerCatalogSong[],
+            }));
+            const seen = new Set(result.map((s) => s.id));
+            for (const hit of apiHits.songs) {
+              if (!seen.has(hit.id)) {
+                seen.add(hit.id);
+                result.push(hit);
+              }
+            }
           }
         }
         if (!active) return;
@@ -163,6 +208,7 @@ export const TrackerView: React.FC = () => {
     return () => {
       active = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trackerFilter]);
 
   const loadPage = async (nextOffset: number, replace: boolean) => {
@@ -469,9 +515,9 @@ export const TrackerView: React.FC = () => {
 
       {/* Virtualized Table */}
       <div className="flex-1 min-h-0 flex flex-col vault-glass rounded-[var(--radius-ui)] border overflow-x-auto overflow-y-hidden">
-        <div className="min-w-[740px] flex-1 min-h-0 flex flex-col">
+        <div className="min-w-[840px] flex-1 min-h-0 flex flex-col">
           <div
-            className={`grid ${TRACKER_GRID_COLS} gap-2.5 items-center pl-4 pr-[22px] py-2.5 border-b border-[var(--border-subtle)] bg-black/25 text-[10.5px] font-semibold`}
+            className={`grid ${TRACKER_GRID_COLS} gap-3 items-center pl-4 pr-[22px] py-2.5 border-b border-[var(--border-subtle)] bg-black/25 text-[10.5px] font-semibold`}
           >
             {renderSortHeader('Song', 'title', 'justify-start text-left')}
             {renderSortHeader('Era', 'era', 'justify-center text-center')}
@@ -520,7 +566,7 @@ export const TrackerView: React.FC = () => {
                             y: e.clientY,
                           });
                         }}
-                        className={`grid ${TRACKER_GRID_COLS} gap-2.5 items-center px-2.5 h-[54px] rounded-xl hover:bg-white/[0.05] transition cursor-context-menu`}
+                        className={`grid ${TRACKER_GRID_COLS} gap-3 items-center px-2.5 h-[54px] rounded-xl hover:bg-white/[0.05] transition cursor-context-menu`}
                       >
                         <div className="flex items-center gap-3 min-w-0">
                           <div className="w-9 h-9 rounded-lg overflow-hidden bg-white/[0.06] shrink-0">
@@ -528,7 +574,9 @@ export const TrackerView: React.FC = () => {
                           </div>
                           <div className="min-w-0">
                             <div className="flex items-center gap-2 min-w-0">
-                              <span className="text-xs font-semibold text-white truncate">{s.title}</span>
+                              <span className="text-xs font-semibold text-white truncate" title={s.title}>
+                                {s.title}
+                              </span>
                               {local && (
                                 <span className="shrink-0 inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-bold">
                                   <CheckCircle2 size={9} /> In Vault
@@ -554,11 +602,17 @@ export const TrackerView: React.FC = () => {
                           )}
                         </div>
 
-                        <span className="text-[11px] font-mono text-[var(--text-secondary)] truncate text-left">
+                        <span
+                          className="text-[11px] font-mono tabular-nums text-[var(--text-secondary)] truncate text-left"
+                          title={s.dates?.recorded?.text ?? undefined}
+                        >
                           {s.dates?.recorded?.text ?? '—'}
                         </span>
 
-                        <span className="text-[11px] font-mono text-[var(--text-secondary)] truncate text-left">
+                        <span
+                          className="text-[11px] font-mono tabular-nums text-[var(--text-secondary)] truncate text-left"
+                          title={s.dates?.released?.text ?? s.dates?.surfaced?.text ?? undefined}
+                        >
                           {s.dates?.released?.text ?? s.dates?.surfaced?.text ?? '—'}
                         </span>
 

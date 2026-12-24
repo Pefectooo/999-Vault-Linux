@@ -492,9 +492,12 @@ function registerIpcHandlers(): void {
   ipcMain.handle('mpris:status', () => mprisService.getStatus());
 
   // Discord Rich Presence
-  ipcMain.handle('discord:update', (_e, state: DiscordStatePayload) => {
-    discordRpc.updateActivity(state);
-    return discordRpc.getStatus();
+  ipcMain.handle('discord:update', async (_e, state: DiscordStatePayload) => {
+    return discordRpc.syncState(state);
+  });
+
+  ipcMain.handle('discord:reconnect', async () => {
+    return discordRpc.reconnect();
   });
 
   ipcMain.handle('discord:status', () => discordRpc.getStatus());

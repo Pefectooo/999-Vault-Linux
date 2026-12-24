@@ -230,7 +230,21 @@ export type QualityFilter = 'ALL' | 'lossless' | '320k' | 'low';
 export type SleepTimerMode = 'off' | 'minutes' | 'end-of-track';
 
 export interface TrackerCreditFilter {
-  kind: 'era' | 'status' | 'recordedDate' | 'releaseDate' | 'producer' | 'engineer' | 'artist';
+  kind:
+    | 'era'
+    | 'status'
+    | 'recordedDate'
+    | 'releaseDate'
+    | 'previewedDate'
+    | 'producer'
+    | 'engineer'
+    | 'artist'
+    | 'project'
+    | 'location'
+    | 'bpm'
+    | 'key'
+    | 'trackType'
+    | 'quality';
   label: string;
   value: string;
   slug?: string;

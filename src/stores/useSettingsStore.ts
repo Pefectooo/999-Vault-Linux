@@ -26,6 +26,8 @@ interface SettingsState {
   setGeniusToken: (token: string) => void;
   setMprisEnabled: (enabled: boolean) => Promise<void>;
   setDiscordConfig: (enabled: boolean, clientId?: string) => void;
+  setDiscordStatus: (status: { connected: boolean; socketPath: string | null; clientId: string; error: string | null }) => void;
+  reconnectDiscord: () => Promise<{ connected: boolean; socketPath: string | null; clientId: string; error: string | null }>;
   setOutputDevice: (deviceId: string) => Promise<void>;
   setWriteSidecarLrc: (write: boolean) => void;
   setDesktopNotifications: (enabled: boolean) => void;
@@ -143,9 +145,57 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
 
   setDiscordConfig: (discordEnabled, clientId) => {
-    const nextId = clientId ?? get().discordClientId;
+    const nextId = (clientId ?? get().discordClientId).trim();
     set({ discordEnabled, discordClientId: nextId });
     void get().persist();
+    // Immediately push enable/disable or valid clientId to Electron RPC & refresh live status
+    if (!discordEnabled || /^\d{17,21}$/.test(nextId) || nextId.length === 0) {
+      void vaultApi.discord
+        .update({
+          enabled: discordEnabled,
+          clientId: nextId,
+          trackTitle: null,
+          artist: null,
+          album: null,
+          eraCode: null,
+          eraName: null,
+          isPlaying: false,
+          positionSeconds: 0,
+          durationSeconds: 0,
+          slowedReverb: false,
+          speed: 1,
+        })
+        .then((discordStatus) => set({ discordStatus }))
+        .catch(() => {});
+    }
+  },
+
+  setDiscordStatus: (discordStatus) => set({ discordStatus }),
+
+  reconnectDiscord: async () => {
+    const { discordEnabled, discordClientId } = get();
+    const cleaned = discordClientId.trim();
+    if (!discordEnabled) {
+      set({ discordEnabled: true, discordClientId: cleaned });
+      void get().persist();
+    }
+    await vaultApi.discord.update({
+      enabled: true,
+      clientId: cleaned,
+      trackTitle: null,
+      artist: null,
+      album: null,
+      eraCode: null,
+      eraName: null,
+      isPlaying: false,
+      positionSeconds: 0,
+      durationSeconds: 0,
+      slowedReverb: false,
+      speed: 1,
+    });
+    const discordStatus = await vaultApi.discord.reconnect();
+    set({ discordStatus });
+    return discordStatus;
   },
 
   setOutputDevice: async (outputDeviceId) => {

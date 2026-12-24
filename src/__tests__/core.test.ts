@@ -1486,6 +1486,145 @@ describe('999 Vaultle Daily Guessing Games Engine', () => {
   });
 });
 
+describe('Discord IPC validation, Extended Tracker Credit Filters, and Wrapped Stats Analytics', () => {
+  it('validates Discord Application IDs strictly and accepts standard 17-21 digit IDs', async () => {
+    const { validateDiscordClientId } = await import('../../electron/discordRpc');
+    expect(validateDiscordClientId('1585741509360099452')).toEqual({
+      valid: true,
+      cleaned: '1585741509360099452',
+      error: null,
+    });
+    expect(validateDiscordClientId('  1320000000000000999  ').valid).toBe(true);
+    expect(validateDiscordClientId('').valid).toBe(false);
+    expect(validateDiscordClientId('abc123').valid).toBe(false);
+    expect(validateDiscordClientId('12345').valid).toBe(false);
+  });
+
+  it('filters Tracker entries by studio location, BPM, musical key, project, and previewed date', async () => {
+    const { filterTrackerByMetadataAttribute, filterCatalogByDate } = await import('../api/juicewrldApi');
+    const localTracks = [
+      makeTrack({
+        id: 'loc-1',
+        juicewrldId: 'song-1',
+        title: 'Soda Pop',
+        location: 'Chalice Recording Studios, Los Angeles',
+        bpm: 144,
+        musicalKey: 'F# Minor',
+        projectName: 'Outsiders',
+        trackType: 'Album Track',
+        quality: 'cdq',
+      }),
+      makeTrack({
+        id: 'loc-2',
+        juicewrldId: 'song-2',
+        title: 'Lucid Dreams',
+        location: 'Home Studio, Chicago',
+        bpm: 84,
+        musicalKey: 'B Minor',
+        projectName: 'Goodbye & Good Riddance',
+        trackType: 'Released Single',
+        quality: 'cdq',
+      }),
+    ];
+    const catalog = [
+      {
+        id: 'song-1',
+        title: 'Soda Pop',
+        url: 'https://juicewrld.io/song/song-1',
+        status: 'leaked' as const,
+        era: 'OUT',
+        project: 'Outsiders',
+        family: null,
+        versionLabel: null,
+        dates: {
+          recorded: { date: '2018-12-19', text: 'December 19, 2018' },
+          previewed: { date: '2021-08-12', text: 'August 12, 2021' },
+          released: null,
+          surfaced: { date: '2021-10-27', text: 'October 27, 2021' },
+        },
+        duration: { seconds: 187, text: '3:07' },
+        cover: null,
+        hasAudio: true,
+        hasLyrics: true,
+      },
+    ];
+
+    expect(filterTrackerByMetadataAttribute(catalog, localTracks, 'location', 'Chalice Recording Studios')).toHaveLength(1);
+    expect(filterTrackerByMetadataAttribute(catalog, localTracks, 'bpm', '144')[0]?.id).toBe('song-1');
+    expect(filterTrackerByMetadataAttribute(catalog, localTracks, 'key', 'B Minor')[0]?.id).toBe('song-2');
+    expect(filterTrackerByMetadataAttribute(catalog, localTracks, 'project', 'Outsiders')[0]?.id).toBe('song-1');
+    expect(filterCatalogByDate(catalog, '2021-08-12', 'previewedDate')).toHaveLength(1);
+  });
+
+  it('computes activity summary, 24h/weekday clock, listener persona, and sonic vault analytics', async () => {
+    const {
+      computeActivitySummary,
+      computeListeningClock,
+      computeListenerPersona,
+      computeSonicAndVaultAnalytics,
+    } = await import('../utils/statsHelpers');
+
+    const summary = computeActivitySummary({
+      '2026-12-20': { seconds: 1800, plays: 6 },
+      '2026-12-21': { seconds: 3600, plays: 12 },
+      '2026-12-22': { seconds: 10, plays: 0 },
+    });
+    expect(summary.activeDays).toBe(2);
+    expect(summary.peakDay?.dateKey).toBe('2026-12-21');
+    expect(summary.avgSecondsPerActiveDay).toBe(2700);
+
+    const lateNightTs = new Date(2026, 11, 21, 23, 30, 0).getTime();
+    const clock = computeListeningClock([
+      { id: '1', trackId: 't1', title: 'Soda Pop', artist: 'Juice WRLD', eraCode: 'OUT', playedAt: lateNightTs, durationSec: 187 },
+      { id: '2', trackId: 't1', title: 'Soda Pop', artist: 'Juice WRLD', eraCode: 'OUT', playedAt: lateNightTs, durationSec: 187 },
+      { id: '3', trackId: 't1', title: 'Soda Pop', artist: 'Juice WRLD', eraCode: 'OUT', playedAt: lateNightTs, durationSec: 187 },
+      { id: '4', trackId: 't1', title: 'Soda Pop', artist: 'Juice WRLD', eraCode: 'OUT', playedAt: lateNightTs, durationSec: 187 },
+      { id: '5', trackId: 't1', title: 'Soda Pop', artist: 'Juice WRLD', eraCode: 'OUT', playedAt: lateNightTs, durationSec: 187 },
+    ]);
+    expect(clock.peakHour).toBe(23);
+    expect(clock.timeBands.lateNight).toBe(100);
+
+    const persona = computeListenerPersona({
+      clock,
+      statusPlays: { leaked: 5 },
+      totalPlays: 5,
+      losslessPct: 20,
+      avgBpm: 144,
+      exploredPct: 10,
+    });
+    expect(persona.title).toBe('Late-Night 999 Owl');
+
+    const sonic = computeSonicAndVaultAnalytics(
+      [
+        makeTrack({
+          id: 't1',
+          title: 'Soda Pop',
+          bpm: 144,
+          musicalKey: 'F# Minor',
+          location: 'Chalice Studios',
+          engineers: [{ name: 'Max Lord' }],
+          featuredArtists: ['Roddy Ricch'],
+          recordedDate: 'December 19, 2018',
+          lossless: true,
+          isFavorite: true,
+          hasSyncedLyrics: true,
+          juicewrldId: 'jw-1',
+        }),
+      ],
+      { t1: 4 },
+      { t1: 720 }
+    );
+    expect(sonic.avgBpm).toBe(144);
+    expect(sonic.topKeys[0]?.key).toBe('F# Minor');
+    expect(sonic.topLocations[0]?.location).toBe('Chalice Studios');
+    expect(sonic.topEngineers[0]?.name).toBe('Max Lord');
+    expect(sonic.topFeaturedArtists[0]?.name).toBe('Roddy Ricch');
+    expect(sonic.yearTimeline[0]?.year).toBe(2018);
+    expect(sonic.vaultHealth.losslessPct).toBe(100);
+    expect(sonic.vaultHealth.exploredPct).toBe(100);
+  });
+});
+
 
 
 

@@ -117,6 +117,7 @@ const vaultApi = {
 
   discord: {
     update: (state: DiscordStatePayload) => ipcRenderer.invoke('discord:update', state),
+    reconnect: () => ipcRenderer.invoke('discord:reconnect'),
     status: () => ipcRenderer.invoke('discord:status'),
   },
 

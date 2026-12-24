@@ -1,7 +1,6 @@
-import net from 'node:net';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
-import os from 'node:os';
 import type { DiscordStatePayload, DiscordStatus } from './types.js';
 
 const OP_HANDSHAKE = 0;
@@ -10,293 +9,529 @@ const OP_CLOSE = 2;
 const OP_PING = 3;
 const OP_PONG = 4;
 
-// Default Discord application ID placeholder (users can set their own in Settings)
-export const DEFAULT_DISCORD_CLIENT_ID = '1320000000000000999';
+const SOCKET_CONNECT_TIMEOUT_MS = 2400;
 
-function findDiscordSocketPaths(): string[] {
-  const dirs: string[] = [];
+export function validateDiscordClientId(clientId: string): {
+  valid: boolean;
+  cleaned: string;
+  error: string | null;
+} {
+  const cleaned = (clientId ?? '').trim();
+  if (!cleaned) {
+    return { valid: false, cleaned, error: 'Enter a Discord Application ID' };
+  }
+  if (!/^\d{17,21}$/.test(cleaned)) {
+    return {
+      valid: false,
+      cleaned,
+      error: 'Invalid Application ID (must be 17–21 digits from Discord Developer Portal)',
+    };
+  }
+  return { valid: true, cleaned, error: null };
+}
+
+function encodePacket(op: number, payload: unknown): Buffer {
+  const data = Buffer.from(JSON.stringify(payload), 'utf8');
+  const header = Buffer.alloc(8);
+  header.writeInt32LE(op, 0);
+  header.writeInt32LE(data.length, 4);
+  return Buffer.concat([header, data]);
+}
+
+function isUnixSocket(sockPath: string): boolean {
+  try {
+    return fs.statSync(sockPath).isSocket();
+  } catch {
+    return false;
+  }
+}
+
+export function findDiscordSocketPaths(): string[] {
+  const xdg =
+    process.env.XDG_RUNTIME_DIR ||
+    (typeof process.getuid === 'function' ? `/run/user/${process.getuid()}` : undefined);
+
   const candidates = [
-    process.env.XDG_RUNTIME_DIR,
-    process.env.XDG_RUNTIME_DIR ? path.join(process.env.XDG_RUNTIME_DIR, 'app', 'com.discordapp.Discord') : undefined,
-    process.env.XDG_RUNTIME_DIR ? path.join(process.env.XDG_RUNTIME_DIR, 'snap.discord') : undefined,
+    // Native Discord / Vesktop / arRPC directly in XDG_RUNTIME_DIR
+    xdg,
+    // Flatpak Discord (Stable, Canary, PTB)
+    xdg ? path.join(xdg, 'app', 'com.discordapp.Discord') : undefined,
+    xdg ? path.join(xdg, 'app', 'com.discordapp.DiscordCanary') : undefined,
+    xdg ? path.join(xdg, 'app', 'com.discordapp.DiscordPTB') : undefined,
+    // Flatpak Vesktop / Equibop / ArmCord
+    xdg ? path.join(xdg, 'app', 'dev.vencord.Vesktop') : undefined,
+    xdg ? path.join(xdg, 'app', 'io.github.equicord.equibop') : undefined,
+    xdg ? path.join(xdg, 'app', 'xyz.armcord.ArmCord') : undefined,
+    // Flatpak xdg-run sandbox bridges
+    xdg ? path.join(xdg, '.flatpak', 'com.discordapp.Discord', 'xdg-run') : undefined,
+    xdg ? path.join(xdg, '.flatpak', 'dev.vencord.Vesktop', 'xdg-run') : undefined,
+    xdg ? path.join(xdg, '.flatpak', 'io.github.equicord.equibop', 'xdg-run') : undefined,
+    // Snap Discord variants
+    xdg ? path.join(xdg, 'snap.discord') : undefined,
+    xdg ? path.join(xdg, 'snap.discord-canary') : undefined,
+    xdg ? path.join(xdg, 'snap.discord-ptb') : undefined,
+    // Fallback tmp dirs
     process.env.TMPDIR,
     process.env.TMP,
     process.env.TEMP,
-    `/run/user/${process.getuid?.() ?? 1000}`,
-    os.tmpdir(),
     '/tmp',
-  ];
+  ].filter((d): d is string => Boolean(d));
+
+  const seenDirs = new Set<string>();
+  const found: string[] = [];
+  const seenSockets = new Set<string>();
 
   for (const dir of candidates) {
-    if (dir && !dirs.includes(dir)) dirs.push(dir);
-  }
+    const resolvedDir = path.resolve(dir);
+    if (seenDirs.has(resolvedDir)) continue;
+    seenDirs.add(resolvedDir);
 
-  const found: string[] = [];
-  for (const dir of dirs) {
     for (let i = 0; i < 10; i++) {
-      const sock = path.join(dir, `discord-ipc-${i}`);
-      try {
-        if (fs.existsSync(sock)) {
-          found.push(sock);
-        }
-      } catch {
-        // ignore permission errors
+      const sock = path.join(resolvedDir, `discord-ipc-${i}`);
+      if (!seenSockets.has(sock) && isUnixSocket(sock)) {
+        seenSockets.add(sock);
+        found.push(sock);
       }
     }
   }
   return found;
 }
 
-function encodePacket(opcode: number, payload: unknown): Buffer {
-  const data = Buffer.from(JSON.stringify(payload), 'utf8');
-  const header = Buffer.alloc(8);
-  header.writeInt32LE(opcode, 0);
-  header.writeInt32LE(data.length, 4);
-  return Buffer.concat([header, data]);
+function clampRpcText(text: string, maxLen = 128): string {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return '999 Vault';
+  if (trimmed.length === 1) return `${trimmed} `;
+  return trimmed.slice(0, maxLen);
 }
 
 export class DiscordRpcClient {
   private socket: net.Socket | null = null;
   private connected = false;
-  private handshakeDone = false;
+  private connecting = false;
   private socketPath: string | null = null;
-  private clientId: string = DEFAULT_DISCORD_CLIENT_ID;
+  private clientId = '';
   private enabled = false;
   private lastError: string | null = null;
-  private recvBuffer: Buffer = Buffer.alloc(0);
-  private lastState: DiscordStatePayload | null = null;
-  private reconnectTimer: NodeJS.Timeout | null = null;
-  private nonceCounter = 1;
+  private recvBuf: Buffer = Buffer.alloc(0);
+  private retryTimer: NodeJS.Timeout | null = null;
+  private pendingState: DiscordStatePayload | null = null;
+  private connectEpoch = 0;
+  private pendingConnectWaiters: Array<() => void> = [];
 
   public getStatus(): DiscordStatus {
     return {
-      connected: this.connected && this.handshakeDone,
+      connected: this.connected,
       socketPath: this.socketPath,
       clientId: this.clientId,
       error: this.lastError,
     };
   }
 
-  public setConfig(enabled: boolean, clientId?: string): void {
-    const cleanId = clientId?.trim() || DEFAULT_DISCORD_CLIENT_ID;
-    const changedId = cleanId !== this.clientId;
-    this.clientId = cleanId;
-    this.enabled = enabled;
-
-    if (!enabled) {
-      this.disconnect();
-      return;
-    }
-
-    if (changedId && this.socket) {
-      this.disconnect();
-    }
-    if (!this.socket) {
-      this.tryConnect();
-    }
-    this.ensureReconnectLoop();
-  }
-
-  private ensureReconnectLoop(): void {
-    if (this.reconnectTimer) return;
-    this.reconnectTimer = setInterval(() => {
-      if (!this.enabled) {
-        if (this.reconnectTimer) {
-          clearInterval(this.reconnectTimer);
-          this.reconnectTimer = null;
-        }
-        return;
-      }
-      if (!this.connected) {
-        this.tryConnect();
-      }
-    }, 15000);
-  }
-
-  private tryConnect(): void {
-    if (this.socket || !this.enabled) return;
-    const sockets = findDiscordSocketPaths();
-    const target = sockets[0];
-    if (!target) {
-      this.lastError = 'Discord desktop IPC socket not found on Linux';
-      return;
-    }
-
-    try {
-      const sock = net.createConnection(target);
-      this.socket = sock;
-      this.socketPath = target;
-      this.recvBuffer = Buffer.alloc(0);
-
-      sock.on('connect', () => {
-        this.connected = true;
-        this.handshakeDone = false;
-        this.lastError = null;
-        sock.write(encodePacket(OP_HANDSHAKE, { v: 1, client_id: this.clientId }));
-      });
-
-      sock.on('data', (chunk: Buffer) => {
-        this.handleChunk(chunk);
-      });
-
-      sock.on('error', (err) => {
-        this.lastError = err.message;
-        this.cleanupSocket();
-      });
-
-      sock.on('close', () => {
-        this.cleanupSocket();
-      });
-    } catch (err) {
-      this.lastError = err instanceof Error ? err.message : String(err);
-      this.cleanupSocket();
-    }
-  }
-
-  private handleChunk(chunk: Buffer): void {
-    this.recvBuffer = Buffer.concat([this.recvBuffer, chunk]);
-    while (this.recvBuffer.length >= 8) {
-      const op = this.recvBuffer.readInt32LE(0);
-      const len = this.recvBuffer.readInt32LE(4);
-      if (len < 0 || len > 1024 * 1024) {
-        this.cleanupSocket();
-        return;
-      }
-      if (this.recvBuffer.length < 8 + len) return;
-      const bodyBuf = this.recvBuffer.subarray(8, 8 + len);
-      this.recvBuffer = this.recvBuffer.subarray(8 + len);
-
-      let parsed: Record<string, unknown> | null = null;
+  private resolveConnectWaiters(): void {
+    if (this.pendingConnectWaiters.length === 0) return;
+    const waiters = this.pendingConnectWaiters.splice(0, this.pendingConnectWaiters.length);
+    for (const resolve of waiters) {
       try {
-        parsed = JSON.parse(bodyBuf.toString('utf8')) as Record<string, unknown>;
+        resolve();
       } catch {
-        // ignore invalid json
-      }
-
-      if (op === OP_PING && this.socket) {
-        this.socket.write(encodePacket(OP_PONG, parsed ?? {}));
-      } else if (op === OP_CLOSE) {
-        this.lastError = typeof parsed?.message === 'string' ? parsed.message : 'Discord closed IPC';
-        this.cleanupSocket();
-        return;
-      } else if (op === OP_FRAME && parsed) {
-        if (parsed.evt === 'READY') {
-          this.handshakeDone = true;
-          this.lastError = null;
-          if (this.lastState) this.sendActivity(this.lastState);
-        } else if (parsed.evt === 'ERROR') {
-          const d = parsed.data as Record<string, unknown> | undefined;
-          this.lastError = typeof d?.message === 'string' ? d.message : 'Discord RPC error';
-        }
+        // ignore
       }
     }
+  }
+
+  private waitForConnectAttempt(timeoutMs = 1800): Promise<void> {
+    if (this.connected || !this.connecting) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(finish, timeoutMs);
+      this.pendingConnectWaiters.push(finish);
+    });
   }
 
   public updateActivity(state: DiscordStatePayload): void {
-    this.lastState = state;
-    if (state.clientId && state.clientId !== this.clientId) {
-      this.setConfig(state.enabled, state.clientId);
+    this.pendingState = state;
+    const nextClientId = (state.clientId ?? '').trim();
+
+    if (!state.enabled) {
+      this.enabled = false;
+      this.clientId = nextClientId;
+      this.disconnect();
+      this.lastError = null;
       return;
     }
-    if (state.enabled !== this.enabled) {
-      this.setConfig(state.enabled, state.clientId);
+
+    const validation = validateDiscordClientId(nextClientId);
+    if (!validation.valid) {
+      this.enabled = true;
+      this.clientId = validation.cleaned;
+      this.disconnect();
+      this.lastError = validation.error;
       return;
     }
-    if (!this.enabled) return;
-    if (!this.socket) {
+
+    const clientChanged = validation.cleaned !== this.clientId;
+    this.enabled = true;
+    this.clientId = validation.cleaned;
+
+    if (clientChanged && (this.connected || this.connecting)) {
+      this.disconnect();
+    }
+
+    if (!this.connected) {
       this.tryConnect();
-      this.ensureReconnectLoop();
-      return;
-    }
-    if (this.handshakeDone) {
-      this.sendActivity(state);
-    }
-  }
-
-  private sendActivity(state: DiscordStatePayload): void {
-    if (!this.socket || !this.connected || !this.handshakeDone) return;
-    const nonce = `v999-${this.nonceCounter++}`;
-
-    if (!state.trackTitle) {
-      this.socket.write(
-        encodePacket(OP_FRAME, {
-          cmd: 'SET_ACTIVITY',
-          args: { pid: process.pid, activity: null },
-          nonce,
-        })
-      );
       return;
     }
 
-    const eraLabel = state.eraCode ? `${state.eraName ?? state.eraCode} [${state.eraCode}]` : state.album ?? '999 Vault';
-    const modeTag = state.slowedReverb ? ` • Slowed ${state.speed.toFixed(2)}x` : '';
-    const statusLine = state.isPlaying ? `${state.artist ?? 'Juice WRLD'} — ${eraLabel}${modeTag}` : `Paused — ${eraLabel}`;
-
-    const activity: Record<string, unknown> = {
-      type: 2, // Listening
-      details: state.trackTitle.slice(0, 128),
-      state: statusLine.slice(0, 128),
-      assets: {
-        large_image: 'vault999_logo',
-        large_text: `999 Vault • ${eraLabel}`.slice(0, 128),
-      },
-    };
-
-    if (state.isPlaying && state.durationSeconds > 0) {
-      const nowSec = Math.floor(Date.now() / 1000);
-      const start = nowSec - Math.floor(state.positionSeconds / Math.max(0.5, state.speed));
-      const remaining = Math.max(0, state.durationSeconds - state.positionSeconds) / Math.max(0.5, state.speed);
-      activity.timestamps = {
-        start,
-        end: nowSec + Math.floor(remaining),
-      };
-    }
-
-    try {
-      this.socket.write(
-        encodePacket(OP_FRAME, {
-          cmd: 'SET_ACTIVITY',
-          args: { pid: process.pid, activity },
-          nonce,
-        })
-      );
-    } catch (err) {
-      this.lastError = err instanceof Error ? err.message : String(err);
-      this.cleanupSocket();
-    }
+    this.sendActivity(state);
   }
 
-  public clearActivity(): void {
-    if (!this.socket || !this.connected || !this.handshakeDone) return;
-    try {
-      this.socket.write(
-        encodePacket(OP_FRAME, {
-          cmd: 'SET_ACTIVITY',
-          args: { pid: process.pid, activity: null },
-          nonce: `v999-clear-${this.nonceCounter++}`,
-        })
-      );
-    } catch {
-      // ignore
+  public async syncState(state: DiscordStatePayload): Promise<DiscordStatus> {
+    const wasConnected = this.connected;
+    const prevClient = this.clientId;
+    this.updateActivity(state);
+
+    if (this.enabled && !this.connected && this.connecting && (!wasConnected || prevClient !== this.clientId)) {
+      await this.waitForConnectAttempt(1800);
     }
+    return this.getStatus();
   }
 
-  private cleanupSocket(): void {
-    this.connected = false;
-    this.handshakeDone = false;
-    if (this.socket) {
-      this.socket.removeAllListeners();
-      this.socket.destroy();
-      this.socket = null;
+  public async reconnect(): Promise<DiscordStatus> {
+    if (!this.enabled) {
+      this.disconnect();
+      this.lastError = null;
+      return this.getStatus();
     }
+
+    const validation = validateDiscordClientId(this.clientId);
+    if (!validation.valid) {
+      this.disconnect();
+      this.lastError = validation.error;
+      return this.getStatus();
+    }
+
+    this.disconnect();
+    this.lastError = null;
+    this.tryConnect();
+    await this.waitForConnectAttempt(2200);
+    return this.getStatus();
   }
 
   public disconnect(): void {
-    if (this.reconnectTimer) {
-      clearInterval(this.reconnectTimer);
-      this.reconnectTimer = null;
+    this.connectEpoch++;
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
     }
-    this.clearActivity();
-    this.cleanupSocket();
+    if (this.socket) {
+      try {
+        this.socket.removeAllListeners();
+        this.socket.destroy();
+      } catch {
+        // ignore
+      }
+      this.socket = null;
+    }
+    this.connected = false;
+    this.connecting = false;
+    this.socketPath = null;
+    this.recvBuf = Buffer.alloc(0);
+    this.resolveConnectWaiters();
+  }
+
+  private scheduleRetry(): void {
+    if (!this.enabled || this.retryTimer) return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      if (this.enabled && !this.connected && !this.connecting) {
+        this.tryConnect();
+      }
+    }, 10000);
+  }
+
+  private tryConnect(): void {
+    if (this.connecting || this.connected || !this.enabled || !this.clientId) return;
+
+    const sockets = findDiscordSocketPaths();
+    if (sockets.length === 0) {
+      this.lastError = 'Discord IPC socket not found (start Discord / Vesktop)';
+      this.resolveConnectWaiters();
+      this.scheduleRetry();
+      return;
+    }
+
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+
+    const epoch = ++this.connectEpoch;
+    this.connecting = true;
+    this.lastError = null;
+    this.tryNextSocket(sockets, 0, epoch, null);
+  }
+
+  private tryNextSocket(
+    sockets: string[],
+    index: number,
+    epoch: number,
+    lastAttemptErr: string | null
+  ): void {
+    if (epoch !== this.connectEpoch || !this.enabled) {
+      return;
+    }
+
+    if (index >= sockets.length) {
+      this.connecting = false;
+      this.connected = false;
+      this.socketPath = null;
+      this.lastError =
+        lastAttemptErr ||
+        'Could not connect to any Discord IPC socket (verify Discord is open & App ID is valid)';
+      this.resolveConnectWaiters();
+      this.scheduleRetry();
+      return;
+    }
+
+    const target = sockets[index];
+    if (!target) {
+      this.connecting = false;
+      this.connected = false;
+      this.socketPath = null;
+      this.lastError =
+        lastAttemptErr ||
+        'Could not connect to any Discord IPC socket (verify Discord is open & App ID is valid)';
+      this.resolveConnectWaiters();
+      this.scheduleRetry();
+      return;
+    }
+    this.socketPath = target;
+    this.recvBuf = Buffer.alloc(0);
+
+    const sock = net.createConnection(target);
+    this.socket = sock;
+
+    let handshakeDone = false;
+    let settled = false;
+
+    const failThisSocket = (reason: string) => {
+      if (settled || epoch !== this.connectEpoch) return;
+      settled = true;
+      clearTimeout(connectTimer);
+      try {
+        sock.removeAllListeners();
+        sock.destroy();
+      } catch {
+        // ignore
+      }
+      if (this.socket === sock) this.socket = null;
+      this.connected = false;
+      this.recvBuf = Buffer.alloc(0);
+      this.tryNextSocket(sockets, index + 1, epoch, reason);
+    };
+
+    const connectTimer = setTimeout(() => {
+      if (!handshakeDone) {
+        failThisSocket(`Handshake timed out on ${path.basename(target)}`);
+      }
+    }, SOCKET_CONNECT_TIMEOUT_MS);
+
+    sock.on('connect', () => {
+      if (settled || epoch !== this.connectEpoch) return;
+      try {
+        sock.write(encodePacket(OP_HANDSHAKE, { v: 1, client_id: this.clientId }));
+      } catch (err) {
+        failThisSocket(err instanceof Error ? err.message : 'IPC handshake write failed');
+      }
+    });
+
+    sock.on('data', (chunk: Buffer) => {
+      if (epoch !== this.connectEpoch) return;
+      const result = this.handleIncomingChunk(chunk, sock, handshakeDone);
+      if (result.ready && !handshakeDone) {
+        handshakeDone = true;
+        settled = true;
+        clearTimeout(connectTimer);
+        this.connected = true;
+        this.connecting = false;
+        this.socketPath = target;
+        this.lastError = null;
+        this.resolveConnectWaiters();
+        if (this.pendingState) {
+          this.sendActivity(this.pendingState);
+        }
+      } else if (result.fatalError && !handshakeDone) {
+        failThisSocket(result.fatalError);
+      }
+    });
+
+    sock.on('error', (err) => {
+      if (!handshakeDone) {
+        failThisSocket(err.message);
+        return;
+      }
+      if (epoch !== this.connectEpoch) return;
+      this.lastError = err.message;
+      this.connected = false;
+      this.connecting = false;
+      this.socket = null;
+      this.scheduleRetry();
+    });
+
+    sock.on('close', () => {
+      if (!handshakeDone) {
+        failThisSocket('Discord closed IPC socket during handshake — verify Application ID');
+        return;
+      }
+      if (epoch !== this.connectEpoch) return;
+      this.connected = false;
+      this.connecting = false;
+      this.socket = null;
+      this.scheduleRetry();
+    });
+  }
+
+  private handleIncomingChunk(
+    chunk: Buffer,
+    sock: net.Socket,
+    alreadyReady: boolean
+  ): { ready: boolean; fatalError: string | null } {
+    let ready = alreadyReady;
+    let fatalError: string | null = null;
+    this.recvBuf = Buffer.concat([this.recvBuf, chunk]);
+
+    while (this.recvBuf.length >= 8) {
+      const op = this.recvBuf.readInt32LE(0);
+      const len = this.recvBuf.readInt32LE(4);
+      if (len < 0 || len > 1024 * 1024) {
+        fatalError = 'Malformed Discord IPC frame';
+        this.recvBuf = Buffer.alloc(0);
+        break;
+      }
+      if (this.recvBuf.length < 8 + len) break;
+
+      const body = this.recvBuf.subarray(8, 8 + len).toString('utf8');
+      this.recvBuf = this.recvBuf.subarray(8 + len);
+
+      if (op === OP_PING) {
+        try {
+          sock.write(encodePacket(OP_PONG, {}));
+        } catch {
+          // ignore
+        }
+        continue;
+      }
+
+      if (op === OP_CLOSE) {
+        try {
+          const parsed = JSON.parse(body) as { message?: string; code?: number };
+          fatalError = parsed.message
+            ? `Discord closed IPC (${parsed.code ?? ''}): ${parsed.message}`.trim()
+            : 'Discord rejected handshake (verify Application ID)';
+        } catch {
+          fatalError = 'Discord rejected handshake (verify Application ID)';
+        }
+        continue;
+      }
+
+      if (op === OP_FRAME) {
+        try {
+          const parsed = JSON.parse(body) as {
+            evt?: string;
+            cmd?: string;
+            data?: { message?: string; code?: number };
+          };
+          if (parsed.evt === 'READY') {
+            ready = true;
+          } else if (parsed.evt === 'ERROR') {
+            const msg = parsed.data?.message || 'Discord RPC error';
+            if (!ready) {
+              fatalError = `Discord rejected Application ID: ${msg}`;
+            } else {
+              this.lastError = msg;
+            }
+          }
+        } catch {
+          // ignore malformed json
+        }
+      }
+    }
+
+    return { ready, fatalError };
+  }
+
+  private sendActivity(state: DiscordStatePayload): void {
+    if (!this.socket || !this.connected) return;
+    const nonce = `vault999-${Date.now()}`;
+
+    if (!state.trackTitle) {
+      const clearPayload = {
+        cmd: 'SET_ACTIVITY',
+        args: { pid: process.pid, activity: null },
+        nonce,
+      };
+      try {
+        this.socket.write(encodePacket(OP_FRAME, clearPayload));
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const remainingSec = Math.max(
+      0,
+      Math.floor((state.durationSeconds - state.positionSeconds) / Math.max(0.25, state.speed || 1))
+    );
+
+    const eraLabel = state.eraName || state.eraCode || 'Local Vault';
+    const modeTag = state.slowedReverb ? ` · Slowed ${Math.round(state.speed * 100)}%` : '';
+    const stateText = `${state.artist || 'Juice WRLD'} · ${eraLabel}${modeTag}`;
+
+    const assets: Record<string, string> = {};
+    if (state.coverUrl && /^https:\/\//i.test(state.coverUrl)) {
+      assets.large_image = state.coverUrl;
+    }
+    assets.large_text = clampRpcText(state.album || '999 Vault Linux', 128);
+
+    const activity: Record<string, unknown> = {
+      details: clampRpcText(state.trackTitle, 128),
+      state: clampRpcText(stateText, 128),
+      instance: false,
+    };
+
+    if (assets.large_image) {
+      activity.assets = assets;
+    }
+
+    if (state.isPlaying && state.durationSeconds > 1) {
+      activity.timestamps = {
+        start: Math.max(0, nowSec - Math.floor(state.positionSeconds)),
+        end: nowSec + remainingSec,
+      };
+    }
+
+    const packet = {
+      cmd: 'SET_ACTIVITY',
+      args: {
+        pid: process.pid,
+        activity,
+      },
+      nonce,
+    };
+
+    try {
+      this.socket.write(encodePacket(OP_FRAME, packet));
+    } catch (err) {
+      this.lastError = err instanceof Error ? err.message : 'Failed to write IPC activity';
+      this.connected = false;
+      this.scheduleRetry();
+    }
   }
 }

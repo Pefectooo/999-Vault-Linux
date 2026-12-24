@@ -600,7 +600,7 @@ export async function fetchJuiceWrldPersonCredits(
 export function filterCatalogByDate(
   songs: TrackerCatalogSong[],
   dateValue: string,
-  kind: 'recordedDate' | 'releaseDate'
+  kind: 'recordedDate' | 'releaseDate' | 'previewedDate'
 ): TrackerCatalogSong[] {
   const needle = dateValue.trim().toLowerCase();
   if (!needle) return [];
@@ -610,7 +610,9 @@ export function filterCatalogByDate(
     const candidates =
       kind === 'recordedDate'
         ? [s.dates?.recorded]
-        : [s.dates?.released, s.dates?.surfaced];
+        : kind === 'previewedDate'
+          ? [s.dates?.previewed]
+          : [s.dates?.released, s.dates?.surfaced];
     for (const c of candidates) {
       if (!c) continue;
       if (isoMatch && c.date && c.date.toLowerCase().startsWith(isoMatch)) return true;
@@ -620,6 +622,118 @@ export function filterCatalogByDate(
     }
     return false;
   });
+}
+
+export function filterCatalogByProject(
+  songs: TrackerCatalogSong[],
+  projectValue: string
+): TrackerCatalogSong[] {
+  const needle = normalizeText(projectValue);
+  if (!needle) return [];
+  return songs.filter((s) => {
+    const proj = normalizeText(s.project ?? '');
+    if (!proj) return false;
+    return proj === needle || proj.includes(needle) || needle.includes(proj);
+  });
+}
+
+export function localTrackToTrackerSong(t: AudioTrack): TrackerCatalogSong {
+  return {
+    id: t.juicewrldId || `local-${t.id}`,
+    title: t.title,
+    url: t.juicewrldUrl || '',
+    status: t.status ?? 'leaked',
+    era: t.eraCode,
+    project: t.projectName,
+    family: null,
+    versionLabel: t.versionLabel ?? null,
+    dates: {
+      recorded: t.recordedDate ? { date: null, text: t.recordedDate } : null,
+      previewed: t.previewedDate ? { date: null, text: t.previewedDate } : null,
+      released: t.releasedDate ? { date: null, text: t.releasedDate } : null,
+      surfaced: t.surfacedDate ? { date: null, text: t.surfacedDate } : null,
+    },
+    duration: t.duration ? { seconds: t.duration, text: '' } : null,
+    cover: t.customCoverUrl ?? null,
+    hasAudio: true,
+    hasLyrics: t.hasSyncedLyrics,
+    altTitles: t.altTitles,
+  };
+}
+
+export function filterTrackerByMetadataAttribute(
+  allCatalog: TrackerCatalogSong[],
+  localTracks: AudioTrack[],
+  kind: 'location' | 'bpm' | 'key' | 'trackType' | 'quality' | 'project',
+  value: string
+): TrackerCatalogSong[] {
+  const needleRaw = value.trim().toLowerCase();
+  const needleNorm = normalizeText(value);
+  if (!needleRaw) return [];
+
+  const byId = new Map<string, TrackerCatalogSong>();
+  const catalogById = new Map<string, TrackerCatalogSong>();
+  const catalogByTitle = new Map<string, TrackerCatalogSong>();
+  for (const s of allCatalog) {
+    catalogById.set(s.id, s);
+    const n = normalizeText(s.title);
+    if (n && !catalogByTitle.has(n)) catalogByTitle.set(n, s);
+  }
+
+  if (kind === 'project') {
+    for (const s of filterCatalogByProject(allCatalog, value)) {
+      byId.set(s.id, s);
+    }
+  }
+
+  for (const t of localTracks) {
+    let matched = false;
+    switch (kind) {
+      case 'location': {
+        const loc = (t.location ?? '').trim().toLowerCase();
+        matched = Boolean(loc && (loc === needleRaw || loc.includes(needleRaw) || needleRaw.includes(loc)));
+        break;
+      }
+      case 'bpm': {
+        const targetBpm = parseInt(needleRaw, 10);
+        matched = Number.isFinite(targetBpm) && t.bpm !== null && Math.round(t.bpm) === targetBpm;
+        break;
+      }
+      case 'key': {
+        const mk = (t.musicalKey ?? '').trim().toLowerCase();
+        matched = Boolean(mk && mk === needleRaw);
+        break;
+      }
+      case 'trackType': {
+        const tt = (t.trackType ?? '').trim().toLowerCase();
+        const rl = (t.roleLabel ?? '').trim().toLowerCase();
+        matched = Boolean(
+          (tt && (tt === needleRaw || tt.includes(needleRaw))) ||
+            (rl && (rl === needleRaw || rl.includes(needleRaw)))
+        );
+        break;
+      }
+      case 'quality': {
+        const q = (t.quality ?? '').trim().toLowerCase();
+        matched = Boolean(q && q === needleRaw);
+        break;
+      }
+      case 'project': {
+        const p = normalizeText(t.projectName ?? '');
+        matched = Boolean(p && needleNorm && (p === needleNorm || p.includes(needleNorm) || needleNorm.includes(p)));
+        break;
+      }
+    }
+    if (matched) {
+      const cat =
+        (t.juicewrldId ? catalogById.get(t.juicewrldId) : undefined) ??
+        catalogByTitle.get(normalizeText(t.title)) ??
+        localTrackToTrackerSong(t);
+      byId.set(cat.id, cat);
+    }
+  }
+
+  return Array.from(byId.values());
 }
 
 export async function fetchJuiceWrldExternalLinks(

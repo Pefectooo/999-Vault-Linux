@@ -107,6 +107,7 @@ export interface VaultBridgeApi {
   };
   discord: {
     update: (state: unknown) => Promise<{ connected: boolean; socketPath: string | null; clientId: string; error: string | null }>;
+    reconnect: () => Promise<{ connected: boolean; socketPath: string | null; clientId: string; error: string | null }>;
     status: () => Promise<{ connected: boolean; socketPath: string | null; clientId: string; error: string | null }>;
   };
   memory: {
@@ -368,6 +369,7 @@ const browserFallbackApi: VaultBridgeApi = {
   },
   discord: {
     update: async () => ({ connected: false, socketPath: null, clientId: '', error: 'Linux IPC unavailable in browser mode' }),
+    reconnect: async () => ({ connected: false, socketPath: null, clientId: '', error: 'Linux IPC unavailable in browser mode' }),
     status: async () => ({ connected: false, socketPath: null, clientId: '', error: 'Linux IPC unavailable in browser mode' }),
   },
   memory: {

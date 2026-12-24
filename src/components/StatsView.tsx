@@ -2,25 +2,53 @@ import React, { useMemo, useState } from 'react';
 import {
   BarChart3,
   Clock,
-  CheckCircle2,
   Disc3,
-  Trash2,
   Flame,
-  Sparkles,
-  Users,
-  ShieldCheck,
-  Music2,
-  Download,
+  Music,
   Play,
-  Pause,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+  CheckCircle2,
+  Award,
+  Calendar,
+  MapPin,
+  Users,
+  Headphones,
+  Heart,
+  FileAudio,
+  Gamepad2,
+  ArrowUpRight,
+  Sliders,
 } from 'lucide-react';
 import { useStatsStore } from '../stores/useStatsStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
+import { useUIStore } from '../stores/useUIStore';
+import { useGamesStore } from '../stores/useGamesStore';
 import { ERA_STATIONS, getEraAccent } from '../constants/eras';
-import { formatBytes, formatDuration, formatMinutes, getEffectiveCoverUrl } from '../utils/format';
-import { computeListeningStreaks, getLocalDateKey } from '../utils/statsHelpers';
+import { formatBytes, formatMinutes } from '../utils/format';
+import {
+  computeActivitySummary,
+  computeListeningClock,
+  computeListeningStreaks,
+  computeListenerPersona,
+  computeSonicAndVaultAnalytics,
+  getLocalDateKey,
+} from '../utils/statsHelpers';
+import { TrackCover } from './TrackCover';
 import { WrappedCardModal } from './WrappedCardModal';
+import type { AudioTrack, GameModeId } from '../types';
+
+const ERA_BY_CODE = new Map(
+  ERA_STATIONS.flatMap((e) => (e.eraCode ? [[e.eraCode, e] as const] : []))
+);
+
+function formatHourLabel(hour: number): string {
+  if (hour === 0) return '12 AM';
+  if (hour === 12) return '12 PM';
+  return hour < 12 ? `${hour} AM` : `${hour - 12} PM`;
+}
 
 export const StatsView: React.FC = () => {
   const totalSeconds = useStatsStore((s) => s.totalSeconds);
@@ -35,212 +63,396 @@ export const StatsView: React.FC = () => {
   const resetStats = useStatsStore((s) => s.resetStats);
 
   const tracks = useLibraryStore((s) => s.tracks);
-  const currentTrackId = usePlayerStore((s) => s.currentTrackId);
-  const isPlaying = usePlayerStore((s) => s.isPlaying);
-  const playOrToggleTrack = usePlayerStore((s) => s.playOrToggleTrack);
-  const [wrappedOpen, setWrappedOpen] = useState(false);
+  const playTrack = usePlayerStore((s) => s.playTrack);
+  const openTrackerWithFilter = useUIStore((s) => s.openTrackerWithFilter);
+  const setActiveView = useUIStore((s) => s.setActiveView);
+  const gameStats = useGamesStore((s) => s.stats);
 
-  const streaks = useMemo(() => computeListeningStreaks(dailyActivity), [dailyActivity]);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [wrappedOpen, setWrappedOpen] = useState(false);
+  const [activityDays, setActivityDays] = useState<14 | 30>(14);
+  const [topTrackSort, setTopTrackSort] = useState<'plays' | 'time'>('plays');
+
+  const trackById = useMemo(() => new Map(tracks.map((t) => [t.id, t])), [tracks]);
 
   const topTracks = useMemo(() => {
-    const byId = new Map(tracks.map((t) => [t.id, t]));
-    return Object.entries(trackPlays)
-      .map(([id, plays]) => ({
-        track: byId.get(id),
-        plays,
+    const ids = new Set<string>([...Object.keys(trackPlays), ...Object.keys(trackSeconds)]);
+    const rows = Array.from(ids)
+      .map((id) => ({
+        track: trackById.get(id),
+        plays: trackPlays[id] ?? 0,
         seconds: trackSeconds[id] ?? 0,
       }))
-      .filter((x): x is { track: (typeof tracks)[number]; plays: number; seconds: number } => Boolean(x.track) && x.plays > 0)
-      .sort((a, b) => b.plays - a.plays || b.seconds - a.seconds)
+      .filter((x): x is { track: AudioTrack; plays: number; seconds: number } => Boolean(x.track && (x.plays > 0 || x.seconds >= 15)));
+
+    return rows
+      .sort((a, b) =>
+        topTrackSort === 'plays'
+          ? b.plays !== a.plays
+            ? b.plays - a.plays
+            : b.seconds - a.seconds
+          : b.seconds !== a.seconds
+            ? b.seconds - a.seconds
+            : b.plays - a.plays
+      )
       .slice(0, 10);
-  }, [trackPlays, trackSeconds, tracks]);
+  }, [trackPlays, trackSeconds, trackById, topTrackSort]);
 
-  const uniqueTracksPlayed = useMemo(() => {
-    const ids = new Set<string>();
-    for (const [id, plays] of Object.entries(trackPlays)) {
-      if (plays > 0) ids.add(id);
-    }
-    for (const [id, secs] of Object.entries(trackSeconds)) {
-      if (secs >= 30) ids.add(id);
-    }
-    return ids.size;
-  }, [trackPlays, trackSeconds]);
-
-  const eraRows = useMemo(() => {
-    const list = ERA_STATIONS.map((era) => ({
-      code: era.eraCode!,
-      name: era.shortName,
-      seconds: eraSeconds[era.eraCode!] ?? 0,
-      count: tracks.filter((t) => t.eraCode === era.eraCode).length,
-      accent: era.accent,
-    })).sort((a, b) => b.seconds - a.seconds || b.count - a.count);
-    const maxSec = Math.max(...list.map((l) => l.seconds), 60);
-    return { list, maxSec, top: list.find((x) => x.seconds > 0) ?? null };
-  }, [eraSeconds, tracks]);
-
-  const topProducers = useMemo(() => {
-    const entries = Object.entries(producerPlays)
-      .filter(([, count]) => count > 0)
+  const topEras = useMemo(() => {
+    return Object.entries(eraSeconds)
+      .filter(([, secs]) => secs > 0)
       .sort((a, b) => b[1] - a[1])
       .slice(0, 8);
-    const max = Math.max(...entries.map((e) => e[1]), 1);
-    return { entries, max };
+  }, [eraSeconds]);
+
+  const topProducers = useMemo(() => {
+    return Object.entries(producerPlays)
+      .filter(([, plays]) => plays > 0)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 8);
   }, [producerPlays]);
 
   const statusBreakdown = useMemo(() => {
-    const released = statusPlays.released ?? 0;
-    const unreleased = (statusPlays.leaked ?? 0) + (statusPlays.unsurfaced ?? 0);
-    const sessions = statusPlays.session ?? 0;
-    const other = (statusPlays.misc ?? 0) + (statusPlays.untagged ?? 0);
-    const sum = released + unreleased + sessions + other;
-    return {
-      released,
-      unreleased,
-      sessions,
-      other,
-      sum,
-      pct: (n: number) => (sum > 0 ? Math.round((n / sum) * 100) : 0),
-    };
+    const entries = Object.entries(statusPlays).filter(([, p]) => p > 0);
+    const sum = entries.reduce((acc, [, p]) => acc + p, 0) || 1;
+    return entries
+      .sort((a, b) => b[1] - a[1])
+      .map(([status, plays]) => ({ status, plays, pct: Math.round((plays / sum) * 100) }));
   }, [statusPlays]);
 
-  const last14Days = useMemo(() => {
-    const out: Array<{ key: string; label: string; seconds: number; plays: number }> = [];
-    const base = new Date();
-    for (let i = 13; i >= 0; i--) {
-      const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() - i);
+  const activityBars = useMemo(() => {
+    const days: Array<{ key: string; label: string; seconds: number; plays: number }> = [];
+    const now = new Date();
+    for (let i = activityDays - 1; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
       const key = getLocalDateKey(d);
-      const act = dailyActivity[key] ?? { seconds: 0, plays: 0 };
-      out.push({
+      const rec = dailyActivity[key] ?? { seconds: 0, plays: 0 };
+      days.push({
         key,
-        label: d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-        seconds: act.seconds,
-        plays: act.plays,
+        label:
+          activityDays === 14
+            ? d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' })
+            : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
+        seconds: rec.seconds,
+        plays: rec.plays,
       });
     }
-    const maxSec = Math.max(...out.map((x) => x.seconds), 60);
-    return { out, maxSec };
-  }, [dailyActivity]);
+    return days;
+  }, [dailyActivity, activityDays]);
 
-  const formatBreakdown = useMemo(() => {
-    const map = new Map<string, number>();
-    let totalBytes = 0;
-    for (const t of tracks) {
-      map.set(t.codec, (map.get(t.codec) ?? 0) + 1);
-      totalBytes += t.fileSize;
+  const maxDailySec = Math.max(60, ...activityBars.map((d) => d.seconds));
+  const maxEraSec = topEras[0]?.[1] ?? 1;
+  const uniqueTracksPlayed = Object.values(trackPlays).filter((p) => p > 0).length;
+
+  const { currentStreak, longestStreak } = useMemo(
+    () => computeListeningStreaks(dailyActivity),
+    [dailyActivity]
+  );
+
+  const activitySummary = useMemo(
+    () => computeActivitySummary(dailyActivity),
+    [dailyActivity]
+  );
+
+  const clockStats = useMemo(
+    () => computeListeningClock(verifiedPlayLog),
+    [verifiedPlayLog]
+  );
+
+  const sonic = useMemo(
+    () => computeSonicAndVaultAnalytics(tracks, trackPlays, trackSeconds),
+    [tracks, trackPlays, trackSeconds]
+  );
+
+  const persona = useMemo(
+    () =>
+      computeListenerPersona({
+        clock: clockStats,
+        statusPlays,
+        totalPlays,
+        losslessPct: sonic.vaultHealth.losslessPct,
+        avgBpm: sonic.avgBpm,
+        exploredPct: sonic.vaultHealth.exploredPct,
+      }),
+    [clockStats, statusPlays, totalPlays, sonic]
+  );
+
+  const vaultleSummary = useMemo(() => {
+    const modes: GameModeId[] = ['audio', 'lyrics', 'era-year', 'unsurfaced'];
+    let played = 0;
+    let won = 0;
+    let bestStreak = 0;
+    let activeStreak = 0;
+    let totalPoints = 0;
+    for (const m of modes) {
+      const st = gameStats[m];
+      if (!st) continue;
+      played += st.gamesPlayed;
+      won += st.gamesWon;
+      if (st.bestStreak > bestStreak) bestStreak = st.bestStreak;
+      if (st.currentStreak > activeStreak) activeStreak = st.currentStreak;
+      totalPoints += st.totalPoints;
     }
-    return { codecs: Array.from(map.entries()).sort((a, b) => b[1] - a[1]), totalBytes };
-  }, [tracks]);
+    return {
+      played,
+      won,
+      winRate: played > 0 ? Math.round((won / played) * 100) : 0,
+      bestStreak,
+      activeStreak,
+      totalPoints,
+    };
+  }, [gameStats]);
+
+  const topEraCode = topEras[0]?.[0] ?? null;
+  const topEraName = topEraCode ? (ERA_BY_CODE.get(topEraCode)?.name ?? topEraCode) : '—';
+  const topProducerName = topProducers[0]?.[0] ?? '—';
+  const maxHourCount = Math.max(1, ...clockStats.hours);
+  const maxWeekdayCount = Math.max(1, ...clockStats.weekdays.map((w) => w.plays));
+  const maxYearTracks = Math.max(1, ...sonic.yearTimeline.map((y) => Math.max(y.plays, y.tracksCount)));
+
+  const avgPlaysPerTrack = uniqueTracksPlayed > 0 ? (totalPlays / uniqueTracksPlayed).toFixed(1) : '0.0';
 
   return (
-    <div className="@container h-full overflow-y-auto px-5 md:px-7 pt-6 pb-10 space-y-6">
+    <div className="px-6 md:px-8 py-6 pb-20 space-y-6 max-w-6xl mx-auto">
       {/* Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 mb-1">
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/25 text-[10px] font-semibold text-emerald-300">
-              <ShieldCheck size={11} /> Anti-Cheat 70% Verified
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-white flex items-center gap-2.5">
+              <BarChart3 size={24} style={{ color: 'var(--accent)' }} />
+              <span>Listening Stats &amp; Wrapped</span>
+            </h1>
+            <span
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10.5px] font-semibold border border-white/10"
+              style={{ background: 'color-mix(in srgb, var(--accent) 18%, transparent)', color: 'var(--accent)' }}
+            >
+              <Award size={12} />
+              <span>{persona.title}</span>
             </span>
           </div>
-          <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-white flex items-center gap-2.5">
-            <BarChart3 size={25} style={{ color: 'var(--accent)' }} />
-            <span>Wrapped &amp; Listening Stats</span>
-          </h1>
-          <p className="mt-1 text-xs md:text-sm text-[var(--text-secondary)]">
-            Plays only count after 70% real accumulated playback — seeking forward never inflates stats.
+          <p className="text-xs md:text-sm text-[var(--text-secondary)] mt-1 flex items-center gap-1.5">
+            <ShieldCheck size={14} className="text-emerald-400 shrink-0" />
+            <span>
+              Anti-Cheat Verified: play counts increment only after listening to 70%+ of a track genuinely.
+            </span>
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => setWrappedOpen(true)}
-            className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition hover:brightness-110"
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition hover:brightness-110"
             style={{ background: 'var(--accent-btn-bg)', color: 'var(--accent-btn-color)' }}
           >
-            <Download size={14} /> Generate Wrapped Card (PNG)
+            <Sparkles size={13} />
+            <span>Export Wrapped Card</span>
           </button>
-          <button
-            type="button"
-            onClick={() => void resetStats()}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-rose-500/20 border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] hover:text-rose-300 transition"
-          >
-            <Trash2 size={13} /> Reset
-          </button>
+
+          {confirmReset ? (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  void resetStats();
+                  setConfirmReset(false);
+                }}
+                className="px-3 py-2 rounded-xl bg-rose-500 text-white text-xs font-semibold"
+              >
+                Confirm Reset
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmReset(false)}
+                className="px-3 py-2 rounded-xl bg-white/[0.08] text-xs text-white"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmReset(true)}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] hover:text-white"
+            >
+              <RotateCcw size={13} />
+              <span>Reset</span>
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Hero 4-KPI Summary */}
-      <div className="grid grid-cols-2 @3xl:grid-cols-4 gap-3.5">
-        <div className="vault-glass rounded-2xl border p-4 md:p-5">
-          <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mb-1.5">
-            <Clock size={13} /> Total Listening Time
+      {/* Primary KPI Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="vault-glass rounded-2xl border p-5">
+          <div className="flex items-center justify-between text-[var(--text-muted)] text-[11px] uppercase tracking-wider">
+            <span>Listening Time</span>
+            <Clock size={14} style={{ color: 'var(--accent)' }} />
           </div>
-          <div className="text-2xl font-bold text-white font-mono">{formatMinutes(totalSeconds)}</div>
-          <div className="text-[10.5px] text-[var(--text-muted)] mt-1">
-            {(totalSeconds / 3600).toFixed(1)} hrs logged
-          </div>
-        </div>
-
-        <div className="vault-glass rounded-2xl border p-4 md:p-5">
-          <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mb-1.5">
-            <CheckCircle2 size={13} className="text-emerald-400" /> Verified Plays (70%+)
-          </div>
-          <div className="text-2xl font-bold text-white font-mono">{totalPlays.toLocaleString()}</div>
-          <div className="text-[10.5px] text-[var(--text-muted)] mt-1">Anti-seek verified</div>
-        </div>
-
-        <div className="vault-glass rounded-2xl border p-4 md:p-5">
-          <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mb-1.5">
-            <Disc3 size={13} className="text-sky-400" /> Unique Tracks Played
-          </div>
-          <div className="text-2xl font-bold text-white font-mono">{uniqueTracksPlayed.toLocaleString()}</div>
-          <div className="text-[10.5px] text-[var(--text-muted)] mt-1">
-            of {tracks.length.toLocaleString()} local files
+          <div className="text-3xl font-bold text-white mt-2 tabular-nums">{formatMinutes(totalSeconds)}</div>
+          <div className="text-[11px] text-[var(--text-muted)] mt-1 tabular-nums">
+            {activitySummary.activeDays > 0
+              ? `Avg ${formatMinutes(activitySummary.avgSecondsPerActiveDay)}/active day (${activitySummary.activeDays}d)`
+              : 'Real accumulated playback'}
           </div>
         </div>
 
-        <div className="vault-glass rounded-2xl border p-4 md:p-5">
-          <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mb-1.5">
-            <Flame size={13} className="text-orange-400" /> Daily Streak
+        <div className="vault-glass rounded-2xl border p-5">
+          <div className="flex items-center justify-between text-[var(--text-muted)] text-[11px] uppercase tracking-wider">
+            <span>Verified Plays</span>
+            <Flame size={14} style={{ color: 'var(--accent)' }} />
           </div>
-          <div className="text-2xl font-bold font-mono" style={{ color: 'var(--accent)' }}>
-            {streaks.currentStreak}d
+          <div className="text-3xl font-bold text-white mt-2 tabular-nums">{totalPlays.toLocaleString()}</div>
+          <div className="text-[11px] text-[var(--text-muted)] mt-1 tabular-nums">
+            {avgPlaysPerTrack} plays/song · ≥70% verified
           </div>
-          <div className="text-[10.5px] text-[var(--text-muted)] mt-1">
-            Longest: {streaks.longestStreak} day{streaks.longestStreak === 1 ? '' : 's'}
+        </div>
+
+        <div className="vault-glass rounded-2xl border p-5">
+          <div className="flex items-center justify-between text-[var(--text-muted)] text-[11px] uppercase tracking-wider">
+            <span>Vault Discovery</span>
+            <Music size={14} style={{ color: 'var(--accent)' }} />
+          </div>
+          <div className="text-3xl font-bold text-white mt-2 tabular-nums">
+            {uniqueTracksPlayed.toLocaleString()}
+            <span className="text-sm font-mono text-[var(--text-muted)] font-normal ml-1.5">
+              / {tracks.length.toLocaleString()}
+            </span>
+          </div>
+          <div className="text-[11px] text-[var(--text-muted)] mt-1 tabular-nums">
+            {sonic.vaultHealth.exploredPct}% of local vault explored
+          </div>
+        </div>
+
+        <div className="vault-glass rounded-2xl border p-5">
+          <div className="flex items-center justify-between text-[var(--text-muted)] text-[11px] uppercase tracking-wider">
+            <span>Daily Streak</span>
+            <Award size={14} style={{ color: 'var(--accent)' }} />
+          </div>
+          <div className="text-3xl font-bold text-white mt-2 tabular-nums">
+            {currentStreak}
+            <span className="text-base font-normal text-[var(--text-muted)] ml-1">day{currentStreak === 1 ? '' : 's'}</span>
+          </div>
+          <div className="text-[11px] text-[var(--text-muted)] mt-1 tabular-nums">
+            All-time best: {longestStreak} day{longestStreak === 1 ? '' : 's'}
           </div>
         </div>
       </div>
 
-      {/* 14-Day Activity Chart */}
-      <section className="vault-glass rounded-2xl border p-5 md:p-6">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-sm font-bold text-white flex items-center gap-2">
-            <Sparkles size={15} style={{ color: 'var(--accent)' }} /> 14-Day Listening Activity
-          </h2>
-          <span className="text-[11px] font-mono text-[var(--text-muted)]">Daily minutes &amp; verified plays</span>
+      {/* Compact Secondary Highlights Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="vault-glass rounded-xl border px-4 py-3 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Peak Listening Day</div>
+            <div className="text-sm font-bold text-white truncate mt-0.5 tabular-nums">
+              {activitySummary.peakDay ? formatMinutes(activitySummary.peakDay.seconds) : '—'}
+            </div>
+            <div className="text-[10.5px] text-[var(--text-muted)] truncate">
+              {activitySummary.peakDay ? `${activitySummary.peakDay.label} · ${activitySummary.peakDay.plays} plays` : 'No active day yet'}
+            </div>
+          </div>
+          <Calendar size={15} className="text-[var(--text-muted)] shrink-0" />
         </div>
-        <div className="h-36 flex items-end gap-1.5 md:gap-2 pt-4">
-          {last14Days.out.map((day) => {
-            const hPct = day.seconds > 0 ? Math.max(8, Math.round((day.seconds / last14Days.maxSec) * 100)) : 3;
+
+        <div className="vault-glass rounded-xl border px-4 py-3 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Sonic Center</div>
+            <div className="text-sm font-bold font-mono text-white truncate mt-0.5 tabular-nums">
+              {sonic.avgBpm ? `${sonic.avgBpm} BPM` : '—'}
+              {sonic.topKeys[0] ? ` · ${sonic.topKeys[0].key}` : ''}
+            </div>
+            <div className="text-[10.5px] text-[var(--text-muted)] truncate">
+              {sonic.bpmSource === 'plays' ? 'Weighted by verified plays' : 'Across tagged vault'}
+            </div>
+          </div>
+          <Sliders size={15} className="text-[var(--text-muted)] shrink-0" />
+        </div>
+
+        <div className="vault-glass rounded-xl border px-4 py-3 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Favorites &amp; Runtime</div>
+            <div className="text-sm font-bold text-white truncate mt-0.5 tabular-nums">
+              {sonic.vaultHealth.favoritesCount.toLocaleString()} Liked
+            </div>
+            <div className="text-[10.5px] text-[var(--text-muted)] truncate tabular-nums">
+              {formatMinutes(sonic.vaultHealth.totalDurationSec)} total vault audio
+            </div>
+          </div>
+          <Heart size={15} className="text-rose-400 shrink-0" />
+        </div>
+
+        <div className="vault-glass rounded-xl border px-4 py-3 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Archive Footprint</div>
+            <div className="text-sm font-bold font-mono text-white truncate mt-0.5 tabular-nums">
+              {formatBytes(sonic.vaultHealth.totalSizeBytes)}
+            </div>
+            <div className="text-[10.5px] text-[var(--text-muted)] truncate tabular-nums">
+              {sonic.vaultHealth.losslessPct}% lossless · {sonic.vaultHealth.avgBitrateKbps ? `${sonic.vaultHealth.avgBitrateKbps} kbps avg` : 'Local files'}
+            </div>
+          </div>
+          <FileAudio size={15} className="text-[var(--text-muted)] shrink-0" />
+        </div>
+      </div>
+
+      {/* Daily Activity Bar Chart (14D / 30D Toggle) */}
+      <section className="vault-glass rounded-2xl border p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white">
+              Last {activityDays} Days Activity
+            </h2>
+            <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+              Hover any day for exact listening time and verified plays.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1 p-0.5 rounded-lg bg-white/[0.05] border border-[var(--border-subtle)]">
+              {([14, 30] as const).map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => setActivityDays(d)}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition ${
+                    activityDays === d ? 'bg-white text-black' : 'text-[var(--text-secondary)] hover:text-white'
+                  }`}
+                >
+                  {d}D
+                </button>
+              ))}
+            </div>
+            <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
+              Peak: {formatMinutes(maxDailySec)}
+            </span>
+          </div>
+        </div>
+        <div className="grid gap-1.5 items-end h-36 pt-2" style={{ gridTemplateColumns: `repeat(${activityDays}, minmax(0, 1fr))` }}>
+          {activityBars.map((d, idx) => {
+            const pct = Math.max(d.seconds > 0 ? 8 : 3, Math.round((d.seconds / maxDailySec) * 100));
+            const isToday = idx === activityBars.length - 1;
+            const showLabel = activityDays === 14 ? idx % 2 === 0 || isToday : idx % 5 === 0 || isToday;
             return (
               <div
-                key={day.key}
-                className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end group"
-                title={`${day.label}: ${formatMinutes(day.seconds)} · ${day.plays} verified play${day.plays === 1 ? '' : 's'}`}
+                key={d.key}
+                className="flex flex-col items-center gap-1.5 h-full justify-end group"
+                title={`${d.label}: ${formatMinutes(d.seconds)} (${d.plays} verified plays)`}
               >
                 <div className="w-full flex-1 flex items-end">
                   <div
                     className="w-full rounded-t-md transition-all duration-300 group-hover:brightness-125"
                     style={{
-                      height: `${hPct}%`,
-                      background: day.seconds > 0 ? 'var(--accent)' : 'rgba(255,255,255,0.06)',
-                      opacity: day.seconds > 0 ? 0.9 : 1,
+                      height: `${pct}%`,
+                      background:
+                        d.seconds > 0
+                          ? isToday
+                            ? 'var(--accent)'
+                            : 'color-mix(in srgb, var(--accent) 72%, rgba(255,255,255,0.22))'
+                          : 'rgba(255,255,255,0.06)',
                     }}
                   />
                 </div>
-                <span className="text-[9px] font-mono text-[var(--text-muted)] hidden @md:block truncate max-w-full">
-                  {day.label.split(' ')[1]}
+                <span className="text-[9px] font-mono text-[var(--text-muted)] truncate max-w-full h-3">
+                  {showLabel ? d.label.split(' ')[1] ?? d.label : ''}
                 </span>
               </div>
             );
@@ -248,56 +460,244 @@ export const StatsView: React.FC = () => {
         </div>
       </section>
 
-      {/* Top Tracks & Top Eras */}
-      <div className="grid grid-cols-1 @3xl:grid-cols-2 gap-5">
-        {/* Top Played Tracks */}
-        <section className="vault-glass rounded-2xl border p-5 md:p-6">
-          <h2 className="text-sm font-bold text-white mb-4 flex items-center gap-2">
-            <Music2 size={15} style={{ color: 'var(--accent)' }} /> Top Verified Tracks
-          </h2>
-          {topTracks.length === 0 ? (
-            <div className="py-10 text-center text-xs text-[var(--text-muted)]">
-              Listen to at least 70% of a track to earn your first verified play.
+      {/* Listening Rhythm: 24-Hour Clock + Day of Week & Persona / Vaultle */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <section className="vault-glass rounded-2xl border p-5 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white">24-Hour Listening Clock</h2>
+              <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                {clockStats.peakHour !== null
+                  ? `Peak hour: ${formatHourLabel(clockStats.peakHour)} · ${persona.subtitle}`
+                  : 'Complete verified plays to map your listening hours.'}
+              </p>
             </div>
+            <span
+              className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold uppercase shrink-0"
+              style={{ background: 'color-mix(in srgb, var(--accent) 18%, transparent)', color: 'var(--accent)' }}
+            >
+              {persona.tag}
+            </span>
+          </div>
+
+          <div className="grid gap-1 items-end h-24 pt-2" style={{ gridTemplateColumns: 'repeat(24, minmax(0, 1fr))' }}>
+            {clockStats.hours.map((count, h) => {
+              const pct = count > 0 ? Math.max(12, Math.round((count / maxHourCount) * 100)) : 5;
+              const isPeak = clockStats.peakHour === h && count > 0;
+              return (
+                <div
+                  key={h}
+                  className="h-full flex items-end group"
+                  title={`${formatHourLabel(h)}: ${count} verified play${count === 1 ? '' : 's'}`}
+                >
+                  <div
+                    className="w-full rounded-t transition-all group-hover:brightness-125"
+                    style={{
+                      height: `${pct}%`,
+                      background: isPeak
+                        ? 'var(--accent)'
+                        : count > 0
+                          ? 'color-mix(in srgb, var(--accent) 62%, rgba(255,255,255,0.2))'
+                          : 'rgba(255,255,255,0.06)',
+                    }}
+                  />
+                </div>
+              );
+            })}
+          </div>
+          <div className="flex items-center justify-between text-[9.5px] font-mono text-[var(--text-muted)]">
+            <span>12 AM</span>
+            <span>6 AM</span>
+            <span>12 PM</span>
+            <span>6 PM</span>
+            <span>11 PM</span>
+          </div>
+
+          <div className="grid grid-cols-4 gap-2 pt-1 border-t border-[var(--border-subtle)] text-center">
+            {[
+              ['Late Night', clockStats.timeBands.lateNight],
+              ['Morning', clockStats.timeBands.morning],
+              ['Afternoon', clockStats.timeBands.afternoon],
+              ['Evening', clockStats.timeBands.evening],
+            ].map(([label, pct]) => (
+              <div key={String(label)} className="p-2 rounded-lg bg-white/[0.03]">
+                <div className="text-[9.5px] text-[var(--text-muted)]">{label}</div>
+                <div className="text-xs font-bold font-mono tabular-nums text-white mt-0.5">{pct}%</div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="vault-glass rounded-2xl border p-5 flex flex-col justify-between gap-4">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white">Day of Week Rhythm</h2>
+              {clockStats.peakWeekday && (
+                <span className="text-[11px] font-mono text-[var(--text-muted)]">
+                  Top: <span className="text-white font-semibold">{clockStats.peakWeekday}</span>
+                </span>
+              )}
+            </div>
+            <div className="space-y-2">
+              {clockStats.weekdays.map((w) => {
+                const pct = w.plays > 0 ? Math.max(6, Math.round((w.plays / maxWeekdayCount) * 100)) : 0;
+                const isPeak = clockStats.peakWeekday === w.day && w.plays > 0;
+                return (
+                  <div key={w.day} className="flex items-center gap-2.5 text-xs">
+                    <span className="w-8 font-mono text-[11px] text-[var(--text-secondary)]">{w.short}</span>
+                    <div className="flex-1 h-2 rounded-full bg-white/[0.06] overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-all"
+                        style={{
+                          width: `${pct}%`,
+                          background: isPeak ? 'var(--accent)' : 'rgba(255,255,255,0.34)',
+                        }}
+                      />
+                    </div>
+                    <span className="w-10 text-right font-mono tabular-nums text-[11px] text-[var(--text-muted)]">
+                      {w.plays}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 999 Vaultle Daily Games Summary */}
+          <div className="pt-3 border-t border-[var(--border-subtle)] flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div
+                className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+                style={{ background: 'color-mix(in srgb, var(--accent) 18%, transparent)', color: 'var(--accent)' }}
+              >
+                <Gamepad2 size={16} />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-white">999 Vaultle Daily Games</div>
+                <div className="text-[11px] text-[var(--text-muted)] tabular-nums truncate">
+                  {vaultleSummary.played > 0
+                    ? `${vaultleSummary.played} played · ${vaultleSummary.winRate}% win rate · Best streak ${vaultleSummary.bestStreak}d`
+                    : '4 daily & endless Juice WRLD guessing modes'}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveView('games')}
+              className="px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] text-xs font-semibold text-white shrink-0 transition"
+            >
+              Play
+            </button>
+          </div>
+        </section>
+      </div>
+
+      {/* Top Tracks + Top Eras */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* Top Tracks */}
+        <section className="vault-glass rounded-2xl border p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white">Top 10 Tracks</h2>
+            <div className="flex items-center gap-1 p-0.5 rounded-lg bg-white/[0.05] border border-[var(--border-subtle)]">
+              <button
+                type="button"
+                onClick={() => setTopTrackSort('plays')}
+                className={`px-2 py-0.5 rounded text-[10.5px] font-semibold transition ${
+                  topTrackSort === 'plays' ? 'bg-white text-black' : 'text-[var(--text-secondary)] hover:text-white'
+                }`}
+              >
+                Plays
+              </button>
+              <button
+                type="button"
+                onClick={() => setTopTrackSort('time')}
+                className={`px-2 py-0.5 rounded text-[10.5px] font-semibold transition ${
+                  topTrackSort === 'time' ? 'bg-white text-black' : 'text-[var(--text-secondary)] hover:text-white'
+                }`}
+              >
+                Time
+              </button>
+            </div>
+          </div>
+          {topTracks.length === 0 ? (
+            <p className="text-xs text-[var(--text-muted)] py-8 text-center">
+              Listen to at least 70% of a song to earn your first verified play!
+            </p>
           ) : (
             <div className="space-y-1.5">
-              {topTracks.map(({ track, plays, seconds }, i) => {
-                const cover = getEffectiveCoverUrl(track);
-                const isCurrent = currentTrackId === track.id;
+              {topTracks.map(({ track, plays, seconds }, idx) => (
+                <div
+                  key={track.id}
+                  onClick={() => void playTrack(track, tracks)}
+                  className="group flex items-center gap-3 p-2 rounded-xl hover:bg-white/[0.06] cursor-pointer transition"
+                >
+                  <span className="w-5 text-center font-mono text-xs font-bold text-[var(--text-muted)] tabular-nums">
+                    {idx + 1}
+                  </span>
+                  <div className="w-10 h-10 rounded-lg overflow-hidden bg-white/[0.06] shrink-0">
+                    <TrackCover track={track} iconSize={16} />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-white truncate">{track.title}</div>
+                    <div className="text-[11px] text-[var(--text-muted)] truncate">
+                      {track.artist} {track.eraCode ? `· ${track.eraCode}` : ''}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="text-xs font-mono font-bold tabular-nums" style={{ color: 'var(--accent)' }}>
+                      {topTrackSort === 'plays' ? `${plays} plays` : formatMinutes(seconds)}
+                    </div>
+                    <div className="text-[10px] font-mono text-[var(--text-muted)] tabular-nums">
+                      {topTrackSort === 'plays' ? formatMinutes(seconds) : `${plays} plays`}
+                    </div>
+                  </div>
+                  <Play size={13} className="opacity-0 group-hover:opacity-100 text-white shrink-0" fill="currentColor" />
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Top Eras (Clickable -> Tracker) */}
+        <section className="vault-glass rounded-2xl border p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white">Top Eras by Listening Time</h2>
+            <span className="text-[10.5px] text-[var(--text-muted)]">Click to filter Tracker</span>
+          </div>
+          {topEras.length === 0 ? (
+            <p className="text-xs text-[var(--text-muted)] py-8 text-center">No era listening data recorded yet.</p>
+          ) : (
+            <div className="space-y-3">
+              {topEras.map(([code, secs]) => {
+                const era = ERA_BY_CODE.get(code);
+                const accent = getEraAccent(code);
+                const pct = Math.max(4, Math.round((secs / maxEraSec) * 100));
+                const clickable = code !== 'UNTAGGED';
                 return (
                   <button
-                    key={track.id}
+                    key={code}
                     type="button"
-                    onClick={() => void playOrToggleTrack(track, tracks)}
-                    className={`group w-full flex items-center gap-3 p-2 rounded-xl hover:bg-white/[0.06] text-left transition ${
-                      isCurrent ? 'bg-white/[0.06]' : ''
-                    }`}
+                    disabled={!clickable}
+                    onClick={() =>
+                      clickable &&
+                      openTrackerWithFilter({
+                        kind: 'era',
+                        label: `Era: ${era?.name ?? code}`,
+                        value: code,
+                        sortMode: 'oldest-recorded',
+                      })
+                    }
+                    className="group w-full text-left space-y-1.5 disabled:cursor-default cursor-pointer"
                   >
-                    <span className="w-5 text-center font-mono text-xs text-[var(--text-muted)]">{i + 1}</span>
-                    <div className="relative w-10 h-10 rounded-lg overflow-hidden bg-white/[0.06] shrink-0 flex items-center justify-center">
-                      {cover ? <img src={cover} alt="" className="w-full h-full object-cover" /> : <Disc3 size={16} className="text-[var(--text-muted)]" />}
-                      <div
-                        className={`absolute inset-0 bg-black/50 flex items-center justify-center text-white transition ${
-                          isCurrent ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-                        }`}
-                      >
-                        {isCurrent && isPlaying ? <Pause size={14} fill="currentColor" /> : <Play size={14} fill="currentColor" className="ml-0.5" />}
-                      </div>
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-white group-hover:text-[var(--accent)] transition inline-flex items-center gap-1">
+                        <span>{era?.name ?? code}</span>
+                        {clickable && <ArrowUpRight size={11} className="opacity-0 group-hover:opacity-100" />}
+                      </span>
+                      <span className="font-mono tabular-nums text-[var(--text-secondary)]">{formatMinutes(secs)}</span>
                     </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-semibold truncate" style={{ color: isCurrent ? 'var(--accent)' : '#ffffff' }}>
-                        {track.title}
-                      </div>
-                      <div className="text-[10.5px] text-[var(--text-muted)] truncate flex items-center gap-2">
-                        <span>{track.artist}</span>
-                        {track.eraCode && (
-                          <span style={{ color: getEraAccent(track.eraCode) }}>{track.eraCode}</span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <div className="font-mono text-xs font-bold" style={{ color: 'var(--accent)' }}>{plays}x</div>
-                      <div className="font-mono text-[9.5px] text-[var(--text-muted)]">{formatMinutes(seconds)}</div>
+                    <div className="h-2 rounded-full bg-white/[0.06] overflow-hidden">
+                      <div className="h-full rounded-full transition-all" style={{ width: `${pct}%`, background: accent }} />
                     </div>
                   </button>
                 );
@@ -305,159 +705,415 @@ export const StatsView: React.FC = () => {
             </div>
           )}
         </section>
-
-        {/* Top Juice WRLD Eras */}
-        <section className="vault-glass rounded-2xl border p-5 md:p-6">
-          <h2 className="text-sm font-bold text-white mb-4">Top Juice WRLD Eras</h2>
-          <div className="space-y-3">
-            {eraRows.list.map((row) => (
-              <div key={row.code}>
-                <div className="flex items-center justify-between text-xs mb-1">
-                  <span className="font-medium text-white flex items-center gap-2 min-w-0">
-                    <span className="w-2 h-2 rounded-full shrink-0" style={{ background: row.accent }} />
-                    <span className="truncate">{row.name}</span>
-                  </span>
-                  <span className="font-mono text-[10.5px] text-[var(--text-muted)] shrink-0 ml-2">
-                    {formatMinutes(row.seconds)} · {row.count}
-                  </span>
-                </div>
-                <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
-                  <div
-                    className="h-full rounded-full transition-all"
-                    style={{
-                      width: `${Math.max(row.seconds > 0 ? 4 : 0, Math.round((row.seconds / eraRows.maxSec) * 100))}%`,
-                      background: row.accent,
-                    }}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
       </div>
 
-      {/* Top Producers + Status & Format Mix */}
-      <div className="grid grid-cols-1 @3xl:grid-cols-2 gap-5">
-        <section className="vault-glass rounded-2xl border p-5 md:p-6">
-          <h2 className="text-sm font-bold text-white mb-4 flex items-center gap-2">
-            <Users size={15} style={{ color: 'var(--accent)' }} /> Top Producers
+      {/* Creators Row: Top Producers, Top Engineers, Top Featured Artists (All Clickable -> Tracker) */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        <section className="vault-glass rounded-2xl border p-5 space-y-3">
+          <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white flex items-center gap-2">
+            <Disc3 size={14} style={{ color: 'var(--accent)' }} />
+            <span>Top Producers</span>
           </h2>
-          {topProducers.entries.length === 0 ? (
-            <div className="py-8 text-center text-xs text-[var(--text-muted)]">
-              Auto-tag tracks and complete verified listens to rank producers.
-            </div>
+          {topProducers.length === 0 ? (
+            <p className="text-xs text-[var(--text-muted)] py-4">Auto-tag tracks to track favorite producers.</p>
           ) : (
-            <div className="space-y-2.5">
-              {topProducers.entries.map(([name, count]) => (
-                <div key={name}>
-                  <div className="flex justify-between text-xs mb-1">
-                    <span className="text-white font-medium truncate">{name}</span>
-                    <span className="font-mono text-[var(--text-muted)]">{count}x</span>
-                  </div>
-                  <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
-                    <div
-                      className="h-full rounded-full"
-                      style={{
-                        width: `${Math.round((count / topProducers.max) * 100)}%`,
-                        background: 'var(--accent)',
-                      }}
-                    />
-                  </div>
-                </div>
+            <div className="space-y-1.5">
+              {topProducers.slice(0, 6).map(([name, plays], i) => (
+                <button
+                  key={name}
+                  type="button"
+                  onClick={() =>
+                    openTrackerWithFilter({
+                      kind: 'producer',
+                      label: `Producer: ${name}`,
+                      value: name,
+                      sortMode: 'oldest-recorded',
+                    })
+                  }
+                  className="group w-full flex items-center justify-between px-3 py-2 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] text-xs transition cursor-pointer"
+                >
+                  <span className="text-white font-medium truncate group-hover:text-[var(--accent)] transition">
+                    <span className="font-mono text-[var(--text-muted)] mr-2">{i + 1}.</span>
+                    {name}
+                  </span>
+                  <span className="font-mono tabular-nums text-[var(--text-secondary)] shrink-0 ml-2">{plays}</span>
+                </button>
               ))}
             </div>
           )}
         </section>
 
-        <section className="vault-glass rounded-2xl border p-5 md:p-6 space-y-5">
-          <div>
-            <h2 className="text-sm font-bold text-white mb-3">Release Status &amp; Format Mix</h2>
-            <div className="h-3 rounded-full bg-white/[0.06] overflow-hidden flex">
-              {statusBreakdown.released > 0 && (
-                <div style={{ width: `${statusBreakdown.pct(statusBreakdown.released)}%` }} className="bg-emerald-400" title="Released" />
-              )}
-              {statusBreakdown.unreleased > 0 && (
-                <div style={{ width: `${statusBreakdown.pct(statusBreakdown.unreleased)}%` }} className="bg-purple-400" title="Unreleased / Leaked" />
-              )}
-              {statusBreakdown.sessions > 0 && (
-                <div style={{ width: `${statusBreakdown.pct(statusBreakdown.sessions)}%` }} className="bg-sky-400" title="Sessions" />
-              )}
-              {statusBreakdown.other > 0 && (
-                <div style={{ width: `${statusBreakdown.pct(statusBreakdown.other)}%` }} className="bg-zinc-500" title="Other / Untagged" />
-              )}
-            </div>
-            <div className="grid grid-cols-2 gap-2 mt-3 text-[11px]">
-              <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-white/[0.03]">
-                <span className="flex items-center gap-1.5 text-[var(--text-secondary)]">
-                  <span className="w-2 h-2 rounded-full bg-emerald-400" /> Released
-                </span>
-                <span className="font-mono text-white">{statusBreakdown.released}</span>
-              </div>
-              <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-white/[0.03]">
-                <span className="flex items-center gap-1.5 text-[var(--text-secondary)]">
-                  <span className="w-2 h-2 rounded-full bg-purple-400" /> Unreleased
-                </span>
-                <span className="font-mono text-white">{statusBreakdown.unreleased}</span>
-              </div>
-              <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-white/[0.03]">
-                <span className="flex items-center gap-1.5 text-[var(--text-secondary)]">
-                  <span className="w-2 h-2 rounded-full bg-sky-400" /> Sessions
-                </span>
-                <span className="font-mono text-white">{statusBreakdown.sessions}</span>
-              </div>
-              <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-white/[0.03]">
-                <span className="flex items-center gap-1.5 text-[var(--text-secondary)]">
-                  <span className="w-2 h-2 rounded-full bg-zinc-500" /> Untagged
-                </span>
-                <span className="font-mono text-white">{statusBreakdown.other}</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap gap-1.5">
-              {formatBreakdown.codecs.map(([codec, count]) => (
-                <span key={codec} className="px-2 py-1 rounded-lg bg-white/[0.05] text-[10.5px] font-mono text-white">
-                  {codec}: {count}
-                </span>
+        <section className="vault-glass rounded-2xl border p-5 space-y-3">
+          <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white flex items-center gap-2">
+            <Headphones size={14} style={{ color: 'var(--accent)' }} />
+            <span>Top Engineers</span>
+          </h2>
+          {sonic.topEngineers.length === 0 ? (
+            <p className="text-xs text-[var(--text-muted)] py-4">Auto-tag tracks to see top studio engineers.</p>
+          ) : (
+            <div className="space-y-1.5">
+              {sonic.topEngineers.map((eng, i) => (
+                <button
+                  key={eng.name}
+                  type="button"
+                  onClick={() =>
+                    openTrackerWithFilter({
+                      kind: 'engineer',
+                      label: `Engineer: ${eng.name}`,
+                      value: eng.name,
+                      sortMode: 'oldest-recorded',
+                    })
+                  }
+                  className="group w-full flex items-center justify-between px-3 py-2 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] text-xs transition cursor-pointer"
+                >
+                  <span className="text-white font-medium truncate group-hover:text-[var(--accent)] transition">
+                    <span className="font-mono text-[var(--text-muted)] mr-2">{i + 1}.</span>
+                    {eng.name}
+                  </span>
+                  <span className="font-mono tabular-nums text-[var(--text-secondary)] shrink-0 ml-2">
+                    {eng.plays > 0 ? `${eng.plays}p` : `${eng.tracksCount}t`}
+                  </span>
+                </button>
               ))}
             </div>
-            <span className="text-[11px] font-mono text-[var(--text-muted)]">
-              Footprint: {formatBytes(formatBreakdown.totalBytes)}
-            </span>
+          )}
+        </section>
+
+        <section className="vault-glass rounded-2xl border p-5 space-y-3">
+          <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white flex items-center gap-2">
+            <Users size={14} style={{ color: 'var(--accent)' }} />
+            <span>Top Collaborators</span>
+          </h2>
+          {sonic.topFeaturedArtists.length === 0 ? (
+            <p className="text-xs text-[var(--text-muted)] py-4">Featured collaborators appear once vault tracks are tagged.</p>
+          ) : (
+            <div className="space-y-1.5">
+              {sonic.topFeaturedArtists.map((fa, i) => (
+                <button
+                  key={fa.name}
+                  type="button"
+                  onClick={() =>
+                    openTrackerWithFilter({
+                      kind: 'artist',
+                      label: `Artist: ${fa.name}`,
+                      value: fa.name,
+                      sortMode: 'oldest-recorded',
+                    })
+                  }
+                  className="group w-full flex items-center justify-between px-3 py-2 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] text-xs transition cursor-pointer"
+                >
+                  <span className="text-white font-medium truncate group-hover:text-[var(--accent)] transition">
+                    <span className="font-mono text-[var(--text-muted)] mr-2">{i + 1}.</span>
+                    {fa.name}
+                  </span>
+                  <span className="font-mono tabular-nums text-[var(--text-secondary)] shrink-0 ml-2">
+                    {fa.plays > 0 ? `${fa.plays}p` : `${fa.tracksCount}t`}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Sonic DNA + Top Studios & Recording Years */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* Tempo (BPM) & Musical Keys */}
+        <section className="vault-glass rounded-2xl border p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white">Sonic DNA · Tempo &amp; Keys</h2>
+            {sonic.avgBpm && (
+              <span className="text-xs font-mono font-bold tabular-nums" style={{ color: 'var(--accent)' }}>
+                Avg {sonic.avgBpm} BPM
+              </span>
+            )}
           </div>
+
+          <div className="space-y-2.5">
+            {sonic.bpmBuckets.map((b) => (
+              <div key={b.label} className="space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-white/90 font-medium">
+                    {b.label} <span className="text-[10.5px] font-mono text-[var(--text-muted)] ml-1">{b.range}</span>
+                  </span>
+                  <span className="font-mono tabular-nums text-[var(--text-secondary)]">{b.pct}%</span>
+                </div>
+                <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
+                  <div
+                    className="h-full rounded-full transition-all"
+                    style={{ width: `${b.pct}%`, background: 'var(--accent)' }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {sonic.topKeys.length > 0 && (
+            <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2">
+              <div className="text-[10.5px] uppercase tracking-wider text-[var(--text-muted)]">
+                Top Musical Keys (Click to Filter Tracker)
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {sonic.topKeys.map((k) => (
+                  <button
+                    key={k.key}
+                    type="button"
+                    onClick={() =>
+                      openTrackerWithFilter({
+                        kind: 'key',
+                        label: `Musical Key: ${k.key}`,
+                        value: k.key,
+                        sortMode: 'oldest-recorded',
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-[var(--accent)] hover:text-black text-xs font-mono font-semibold text-white transition cursor-pointer"
+                  >
+                    <span>{k.key}</span>
+                    <span className="text-[10px] opacity-65 tabular-nums">
+                      {k.weight > 0 ? `${k.weight}p` : `${k.tracksCount}`}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Recording Studios / Places & Recording Year Timeline */}
+        <section className="vault-glass rounded-2xl border p-5 space-y-4">
+          <div className="space-y-2.5">
+            <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white flex items-center gap-2">
+              <MapPin size={14} style={{ color: 'var(--accent)' }} />
+              <span>Top Recording Studios &amp; Places</span>
+            </h2>
+            {sonic.topLocations.length === 0 ? (
+              <p className="text-xs text-[var(--text-muted)] py-2">
+                Auto-tag songs with juicewrld.io metadata to discover Juice WRLD&apos;s recording locations in your vault.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {sonic.topLocations.map((loc) => (
+                  <button
+                    key={loc.location}
+                    type="button"
+                    onClick={() =>
+                      openTrackerWithFilter({
+                        kind: 'location',
+                        label: `Location: ${loc.location}`,
+                        value: loc.location,
+                        sortMode: 'oldest-recorded',
+                      })
+                    }
+                    className="group flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.06] text-left transition cursor-pointer"
+                  >
+                    <span className="text-xs font-medium text-white truncate group-hover:text-[var(--accent)] transition" title={loc.location}>
+                      {loc.location}
+                    </span>
+                    <span className="text-[10.5px] font-mono tabular-nums text-[var(--text-muted)] shrink-0">
+                      {loc.plays > 0 ? `${loc.plays}p · ` : ''}{loc.tracksCount}t
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {sonic.yearTimeline.length > 0 && (
+            <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div className="text-[10.5px] uppercase tracking-wider text-[var(--text-muted)]">
+                  Recording Year Distribution
+                </div>
+                <span className="text-[10px] text-[var(--text-muted)]">Click year to view in Tracker</span>
+              </div>
+              <div className="grid gap-1.5 items-end h-24 pt-1" style={{ gridTemplateColumns: `repeat(${sonic.yearTimeline.length}, minmax(0, 1fr))` }}>
+                {sonic.yearTimeline.map((y) => {
+                  const metric = y.plays > 0 ? y.plays : y.tracksCount;
+                  const pct = Math.max(12, Math.round((metric / maxYearTracks) * 100));
+                  return (
+                    <button
+                      key={y.year}
+                      type="button"
+                      onClick={() =>
+                        openTrackerWithFilter({
+                          kind: 'recordedDate',
+                          label: `Recorded in ${y.year}`,
+                          value: String(y.year),
+                          dateText: String(y.year),
+                          sortMode: 'oldest-recorded',
+                        })
+                      }
+                      className="h-full flex flex-col items-center justify-end gap-1 group cursor-pointer"
+                      title={`${y.year}: ${y.tracksCount} tracks · ${y.plays} plays · ${formatMinutes(y.seconds)}`}
+                    >
+                      <div className="w-full flex-1 flex items-end">
+                        <div
+                          className="w-full rounded-t-md transition-all group-hover:brightness-125"
+                          style={{
+                            height: `${pct}%`,
+                            background:
+                              y.plays > 0
+                                ? 'var(--accent)'
+                                : 'color-mix(in srgb, var(--accent) 45%, rgba(255,255,255,0.22))',
+                          }}
+                        />
+                      </div>
+                      <span className="text-[10px] font-mono text-[var(--text-secondary)] group-hover:text-white">
+                        {y.year}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Vault Health & Status Mix */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <section className="vault-glass rounded-2xl border p-5 space-y-4">
+          <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white">Vault Collection Coverage</h2>
+          <div className="space-y-3">
+            {[
+              {
+                label: 'Vault Explored (Played)',
+                count: `${sonic.vaultHealth.exploredCount.toLocaleString()} / ${sonic.vaultHealth.totalTracks.toLocaleString()}`,
+                pct: sonic.vaultHealth.exploredPct,
+                color: 'var(--accent)',
+              },
+              {
+                label: 'Enriched with juicewrld.io',
+                count: `${sonic.vaultHealth.taggedCount.toLocaleString()} tracks`,
+                pct: sonic.vaultHealth.taggedPct,
+                color: '#38bdf8',
+              },
+              {
+                label: 'Synced .LRC Lyrics Ready',
+                count: `${sonic.vaultHealth.lyricsCount.toLocaleString()} tracks`,
+                pct: sonic.vaultHealth.lyricsPct,
+                color: '#c084fc',
+              },
+              {
+                label: 'Lossless Audio (FLAC / WAV)',
+                count: `${sonic.vaultHealth.losslessCount.toLocaleString()} tracks`,
+                pct: sonic.vaultHealth.losslessPct,
+                color: '#34d399',
+              },
+            ].map((row) => (
+              <div key={row.label} className="space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-white/90 font-medium">{row.label}</span>
+                  <span className="font-mono tabular-nums text-[var(--text-secondary)]">
+                    {row.count} · <span className="text-white font-semibold">{row.pct}%</span>
+                  </span>
+                </div>
+                <div className="h-2 rounded-full bg-white/[0.06] overflow-hidden">
+                  <div className="h-full rounded-full transition-all" style={{ width: `${row.pct}%`, background: row.color }} />
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* Status Mix */}
+        <section className="vault-glass rounded-2xl border p-5 space-y-3">
+          <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white">Release Status Mix</h2>
+          {statusBreakdown.length === 0 ? (
+            <p className="text-xs text-[var(--text-muted)] py-6">
+              Play tagged tracks to see Released vs Leaked vs Session listening ratios.
+            </p>
+          ) : (
+            <div className="space-y-3">
+              {statusBreakdown.map((item) => (
+                <button
+                  key={item.status}
+                  type="button"
+                  disabled={item.status === 'untagged'}
+                  onClick={() =>
+                    item.status !== 'untagged' &&
+                    openTrackerWithFilter({
+                      kind: 'status',
+                      label: `Status: ${item.status}`,
+                      value: item.status,
+                      sortMode: 'oldest-recorded',
+                    })
+                  }
+                  className="group w-full text-left space-y-1 disabled:cursor-default cursor-pointer"
+                >
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="capitalize font-medium text-white group-hover:text-[var(--accent)] transition">
+                      {item.status}
+                    </span>
+                    <span className="font-mono tabular-nums text-[var(--text-secondary)]">
+                      {item.plays} plays · {item.pct}%
+                    </span>
+                  </div>
+                  <div className="h-2 rounded-full bg-white/[0.06] overflow-hidden">
+                    <div
+                      className="h-full rounded-full"
+                      style={{
+                        width: `${item.pct}%`,
+                        background:
+                          item.status === 'released'
+                            ? '#4ade80'
+                            : item.status === 'leaked'
+                              ? '#c084fc'
+                              : 'var(--accent)',
+                      }}
+                    />
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
         </section>
       </div>
 
       {/* Recent Verified Plays Log */}
-      <section className="vault-glass rounded-2xl border p-5 md:p-6">
-        <h2 className="text-sm font-bold text-white mb-3">Recent Verified Plays Log</h2>
+      <section className="vault-glass rounded-2xl border p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white flex items-center gap-2">
+            <CheckCircle2 size={14} className="text-emerald-400" />
+            <span>Recent Verified Plays Log</span>
+          </h2>
+          <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
+            {verifiedPlayLog.length} logged
+          </span>
+        </div>
+
         {verifiedPlayLog.length === 0 ? (
           <p className="text-xs text-[var(--text-muted)] py-6 text-center">
-            No verified 70%+ plays recorded yet.
+            No verified plays yet. Tracks appear here once you listen to 70%+ genuinely.
           </p>
         ) : (
-          <div className="divide-y divide-white/[0.05] max-h-72 overflow-y-auto">
-            {verifiedPlayLog.slice(0, 25).map((entry) => (
-              <div key={entry.id} className="flex items-center justify-between gap-3 py-2.5 text-xs">
-                <div className="min-w-0 flex-1">
-                  <div className="font-medium text-white truncate">{entry.title}</div>
-                  <div className="text-[10.5px] text-[var(--text-muted)] truncate">
-                    {entry.artist}
-                    {entry.eraCode ? ` · ${entry.eraCode}` : ''}
-                    {entry.durationSec > 0 ? ` · ${formatDuration(entry.durationSec)}` : ''}
+          <div className="space-y-1 max-h-72 overflow-y-auto pr-1">
+            {verifiedPlayLog.slice(0, 30).map((entry) => {
+              const t = trackById.get(entry.trackId);
+              return (
+                <div
+                  key={entry.id}
+                  onClick={() => t && void playTrack(t, tracks)}
+                  className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.05] text-xs cursor-pointer transition"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-white font-medium truncate">{entry.title}</div>
+                    <div className="text-[10.5px] text-[var(--text-muted)] truncate">
+                      {entry.artist}
+                      {entry.eraCode ? ` · ${entry.eraCode}` : ''}
+                    </div>
                   </div>
+                  <span className="text-[10.5px] font-mono text-[var(--text-muted)] shrink-0 tabular-nums">
+                    {new Date(entry.playedAt).toLocaleString(undefined, {
+                      month: 'short',
+                      day: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
                 </div>
-                <span className="text-[10.5px] font-mono text-[var(--text-muted)] shrink-0">
-                  {new Date(entry.playedAt).toLocaleString('en-US', {
-                    month: 'short',
-                    day: 'numeric',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
-                </span>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>
@@ -468,12 +1124,18 @@ export const StatsView: React.FC = () => {
         totalSeconds={totalSeconds}
         verifiedPlays={totalPlays}
         uniqueTracks={uniqueTracksPlayed}
-        currentStreak={streaks.currentStreak}
-        longestStreak={streaks.longestStreak}
+        currentStreak={currentStreak}
+        longestStreak={longestStreak}
         topTrack={topTracks[0]?.track ?? null}
         topTrackPlays={topTracks[0]?.plays ?? 0}
-        topEraName={eraRows.top?.name ?? ''}
-        topProducerName={topProducers.entries[0]?.[0] ?? ''}
+        topEraName={topEraName}
+        topProducerName={topProducerName}
+        personaTitle={persona.title}
+        peakDayLabel={activitySummary.peakDay ? `${activitySummary.peakDay.label} (${formatMinutes(activitySummary.peakDay.seconds)})` : null}
+        vaultCoveragePct={sonic.vaultHealth.exploredPct}
+        avgBpm={sonic.avgBpm}
+        topKey={sonic.topKeys[0]?.key ?? null}
+        topLocation={sonic.topLocations[0]?.location ?? null}
       />
     </div>
   );
