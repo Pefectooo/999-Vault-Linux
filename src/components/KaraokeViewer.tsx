@@ -58,6 +58,7 @@ import { formatDuration, getEffectiveCoverUrl } from '../utils/format';
 import { vaultApi } from '../utils/vaultBridge';
 import { TrackCover } from './TrackCover';
 import { SlowedReverbControl } from './SlowedReverbControl';
+import { VocalIsolatorControl } from './VocalIsolatorControl';
 import { WaveformSeekbar } from './WaveformSeekbar';
 import { KaraokeStudioControls } from './KaraokeStudioControls';
 import { AudioReactiveBackground } from './AudioReactiveBackground';
@@ -577,6 +578,7 @@ export const KaraokeViewer: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
+          <VocalIsolatorControl compact popoverAlign="right" popoverPlacement="down" />
           <SlowedReverbControl compact popoverAlign="right" popoverPlacement="down" />
 
           {/* Per-Song Persistent Timing Offset Popover */}

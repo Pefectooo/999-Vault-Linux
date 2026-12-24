@@ -86,7 +86,7 @@ export interface OfflineMixExportOptions {
 
 /**
  * Renders the source track through the active 999 Vault DSP chain (speed/pitch,
- * 10-band EQ, bass boost, bass-safe Mid/Side Vocal Cut, Vinyl Lo-Fi, Convolver Reverb,
+ * 10-band EQ, bass boost, Vinyl Lo-Fi, Convolver Reverb,
  * 8D Spatial Orbit, and soft limiter) via OfflineAudioContext into a lossless 16-bit WAV.
  */
 export async function renderTrackMixToWav(options: OfflineMixExportOptions): Promise<Uint8Array> {
@@ -154,51 +154,6 @@ export async function renderTrackMixToWav(options: OfflineMixExportOptions): Pro
   bassBoost.gain.value = eqConfig.enabled ? eqConfig.bassBoostDb : 0;
   tail.connect(bassBoost);
   tail = bassBoost;
-
-  // Bass-safe Mid/Side Vocal Cut (>160 Hz center removal, <160 Hz bass preserved)
-  if (studioFx.vocalCutEnabled && studioFx.vocalCutAmount > 0.01) {
-    const amt = Math.max(0, Math.min(1, studioFx.vocalCutAmount));
-    const sum = offline.createGain();
-
-    const dry = offline.createGain();
-    dry.gain.value = 1 - amt;
-    tail.connect(dry);
-    dry.connect(sum);
-
-    const low = offline.createBiquadFilter();
-    low.type = 'lowpass';
-    low.frequency.value = 160;
-    const lowGain = offline.createGain();
-    lowGain.gain.value = amt;
-    tail.connect(low);
-    low.connect(lowGain);
-    lowGain.connect(sum);
-
-    const high = offline.createBiquadFilter();
-    high.type = 'highpass';
-    high.frequency.value = 160;
-    const splitter = offline.createChannelSplitter(2);
-    const merger = offline.createChannelMerger(2);
-    const invR = offline.createGain();
-    invR.gain.value = -1;
-    const invL = offline.createGain();
-    invL.gain.value = -1;
-    const sideGain = offline.createGain();
-    sideGain.gain.value = amt * 0.92;
-
-    tail.connect(high);
-    high.connect(splitter);
-    splitter.connect(merger, 0, 0);
-    splitter.connect(invR, 1);
-    invR.connect(merger, 0, 0);
-    splitter.connect(merger, 1, 1);
-    splitter.connect(invL, 0);
-    invL.connect(merger, 0, 1);
-    merger.connect(sideGain);
-    sideGain.connect(sum);
-
-    tail = sum;
-  }
 
   // Vinyl / Cassette Lo-Fi filter + warm tape saturation
   if (studioFx.lofiEnabled) {

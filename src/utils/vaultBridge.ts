@@ -1,4 +1,13 @@
-import type { AudioTrack, MemoryStats, ScanProgress, SweepResult } from '../types';
+import type {
+  AudioTrack,
+  CachedStemsResult,
+  MemoryStats,
+  ScanProgress,
+  StemsEngineStatus,
+  StemsJobProgress,
+  StemsSetupProgress,
+  SweepResult,
+} from '../types';
 
 interface ApiProxyRequest {
   url: string;
@@ -125,6 +134,30 @@ export interface VaultBridgeApi {
     onState: (cb: (state: unknown) => void) => () => void;
     onCommand: (cb: (cmd: unknown) => void) => () => void;
     onClosed: (cb: () => void) => () => void;
+  };
+  stems: {
+    getStatus: () => Promise<StemsEngineStatus>;
+    installEngine: () => Promise<{ ok: boolean; error?: string; status: StemsEngineStatus }>;
+    downloadModel: (modelFilename?: string) => Promise<{ ok: boolean; error?: string; status: StemsEngineStatus }>;
+    setConfig: (patch: { selectedModel?: string; cacheLimitGb?: number }) => Promise<StemsEngineStatus>;
+    clearCache: () => Promise<{ freedBytes: number; status: StemsEngineStatus }>;
+    checkCached: (
+      filePath: string,
+      fileSize: number,
+      mtimeMs: number,
+      modelFilename?: string
+    ) => Promise<CachedStemsResult>;
+    separate: (payload: {
+      trackId: string;
+      filePath: string;
+      fileSize: number;
+      mtimeMs: number;
+      modelFilename?: string;
+    }) => Promise<StemsJobProgress>;
+    cancel: (trackId?: string) => Promise<boolean>;
+    exportStem: (sourceStemPath: string, defaultName: string) => Promise<string | null>;
+    onSetupProgress: (cb: (progress: StemsSetupProgress) => void) => () => void;
+    onJobProgress: (cb: (progress: StemsJobProgress) => void) => () => void;
   };
 }
 
@@ -404,6 +437,78 @@ const browserFallbackApi: VaultBridgeApi = {
     onState: () => () => {},
     onCommand: () => () => {},
     onClosed: () => () => {},
+  },
+  stems: {
+    getStatus: async (): Promise<StemsEngineStatus> => ({
+      installed: false,
+      installing: false,
+      downloadingModel: false,
+      gpuBackend: 'cpu',
+      gpuName: 'Browser Preview (Requires Linux Electron Desktop)',
+      pythonVersion: null,
+      audioSeparatorVersion: null,
+      ffmpegFound: false,
+      venvDir: '~/.config/999-vault-linux/venv',
+      modelsDir: '~/.config/999-vault-linux/models',
+      cacheDir: '~/.cache/999-vault/stems',
+      selectedModel: 'model_bs_roformer_ep_317_sdr_12.9755.ckpt',
+      downloadedModels: [],
+      availableModels: [
+        {
+          id: 'bs-roformer-viperx-1297',
+          filename: 'model_bs_roformer_ep_317_sdr_12.9755.ckpt',
+          name: 'BS-RoFormer ViperX 1297',
+          architecture: 'BS-RoFormer',
+          description: 'Studio-grade 2-stem vocal/instrumental separation (SDR 12.98 dB).',
+          approxSizeMB: 640,
+          recommended: true,
+        },
+        {
+          id: 'mel-band-roformer-karaoke',
+          filename: 'mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt',
+          name: 'Mel-Band RoFormer Karaoke',
+          architecture: 'Mel-Band RoFormer',
+          description: 'Mel-Band RoFormer tuned for crisp lead vocal isolation.',
+          approxSizeMB: 450,
+        },
+        {
+          id: 'mel-band-roformer-kimberley',
+          filename: 'model_mel_band_roformer_ep_3005_sdr_11.4360.ckpt',
+          name: 'Mel-Band RoFormer Kimberley',
+          architecture: 'Mel-Band RoFormer',
+          description: 'Fast, lightweight Mel-Band RoFormer model ideal for CPU systems.',
+          approxSizeMB: 435,
+        },
+      ],
+      cacheBytes: 0,
+      cacheCount: 0,
+      cacheLimitGb: 5,
+      error: null,
+    }),
+    installEngine: async () => ({
+      ok: false,
+      error: 'Lokalny silnik AI Stems (Python venv + audio-separator) działa w natywnej aplikacji Linux Electron.',
+      status: await browserFallbackApi.stems.getStatus(),
+    }),
+    downloadModel: async () => ({
+      ok: false,
+      error: 'Pobieranie wag modelu RoFormer wymaga natywnej aplikacji Linux Electron.',
+      status: await browserFallbackApi.stems.getStatus(),
+    }),
+    setConfig: async () => browserFallbackApi.stems.getStatus(),
+    clearCache: async () => ({ freedBytes: 0, status: await browserFallbackApi.stems.getStatus() }),
+    checkCached: async () => ({ cached: false, trackHash: '' }),
+    separate: async (payload) => ({
+      trackId: payload.trackId,
+      status: 'error',
+      pct: 0,
+      stage: 'Requires Linux desktop app',
+      error: 'Separacja AI Stems (Mel-Band / BS-RoFormer) wymaga natywnej aplikacji Linux Electron.',
+    }),
+    cancel: async () => false,
+    exportStem: async () => null,
+    onSetupProgress: () => () => {},
+    onJobProgress: () => () => {},
   },
 };
 

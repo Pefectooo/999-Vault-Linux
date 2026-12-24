@@ -9,6 +9,7 @@ import { useKaraokeStore } from './stores/useKaraokeStore';
 import { useSettingsStore } from './stores/useSettingsStore';
 import { useStatsStore } from './stores/useStatsStore';
 import { useGamesStore } from './stores/useGamesStore';
+import { useStemsStore } from './stores/useStemsStore';
 import { useUIStore } from './stores/useUIStore';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useAdaptiveTheme } from './hooks/useAdaptiveTheme';
@@ -161,6 +162,7 @@ const MainWorkspace: React.FC = () => {
   const sidebarWidth = useThemeStore((s) => s.layout.sidebarWidth);
   const topBarStyle = useThemeStore((s) => s.layout.topBarStyle);
   const setLayoutConfig = useThemeStore((s) => s.setLayoutConfig);
+  const currentTrackId = usePlayerStore((s) => s.currentTrackId);
 
   useKeyboardShortcuts();
   useAdaptiveTheme();
@@ -183,8 +185,13 @@ const MainWorkspace: React.FC = () => {
       useSettingsStore.getState().hydrate(),
       usePlayerStore.getState().hydrateAudioPrefs(),
       useEqStore.getState().hydrate(),
+      useStemsStore.getState().hydrate(),
     ]);
   }, []);
+
+  useEffect(() => {
+    useStemsStore.getState().deactivateStemsForTrackChange(currentTrackId);
+  }, [currentTrackId]);
 
   useEffect(() => {
     configurePeriodicGc(gcIntervalMinutes, (aggressive) => {

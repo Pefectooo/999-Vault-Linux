@@ -28,6 +28,7 @@ import { getEraAccent } from '../constants/eras';
 import { TrackCover } from './TrackCover';
 import { WaveformSeekbar } from './WaveformSeekbar';
 import { SlowedReverbControl } from './SlowedReverbControl';
+import { VocalIsolatorControl } from './VocalIsolatorControl';
 import { SleepTimerControl } from './SleepTimerControl';
 import { VersionSwitcher } from './VersionSwitcher';
 import { getPlayerDockAppearance } from '../utils/dockStyles';
@@ -73,8 +74,7 @@ export const PlayerBar: React.FC = () => {
   const studioFxActive =
     studioFx.spatial8DEnabled ||
     studioFx.nightcoreEnabled ||
-    studioFx.lofiEnabled ||
-    studioFx.vocalCutEnabled;
+    studioFx.lofiEnabled;
 
   const eraAccent = getEraAccent(track?.eraCode);
   const dock = getPlayerDockAppearance(playerDockStyle, false);
@@ -253,8 +253,9 @@ export const PlayerBar: React.FC = () => {
         <WaveformSeekbar variant={ultraSlim ? 'slim' : 'default'} />
       </div>
 
-      {/* Right Zone (30%): S+R pill, Sleep Timer, EQ, Queue, Mini-Player, Fullscreen, Volume */}
+      {/* Right Zone (30%): AI Vocals, S+R pill, Sleep Timer, FX Lab, EQ, Queue, Mini-Player, Fullscreen, Volume */}
       <div className="flex items-center justify-end gap-1 min-w-0">
+        <VocalIsolatorControl compact popoverPlacement="up" popoverAlign="right" />
         <SlowedReverbControl compact popoverAlign="right" />
         <SleepTimerControl popoverAlign="right" />
 
@@ -263,7 +264,7 @@ export const PlayerBar: React.FC = () => {
           onClick={() => setStudioFxOpen(true)}
           className="p-1.5 rounded-lg hover:bg-white/[0.08] transition shrink-0"
           style={{ color: studioFxActive ? 'var(--accent)' : 'var(--text-muted)' }}
-          title="Studio FX Lab (8D, Lo-Fi, Nightcore, Vocal Cut & WAV Export)"
+          title="Studio FX Lab (8D, Lo-Fi, Nightcore, AI Vocals & WAV Export)"
         >
           <SlidersHorizontal size={14.5} />
         </button>

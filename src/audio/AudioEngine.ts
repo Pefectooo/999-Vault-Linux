@@ -74,10 +74,21 @@ class AudioEngineImpl {
   private preampNode: GainNode | null = null;
   private eqNodes: BiquadFilterNode[] = [];
   private bassBoostNode: BiquadFilterNode | null = null;
+  // Synchronized AI Stems dual-track playback (Vocals + Instrumental -> Preamp)
+  private stemVocalsAudio: HTMLAudioElement;
+  private stemInstAudio: HTMLAudioElement;
+  private stemVocalsSource: MediaElementAudioSourceNode | null = null;
+  private stemInstSource: MediaElementAudioSourceNode | null = null;
+  private stemVocalsGain: GainNode | null = null;
+  private stemInstGain: GainNode | null = null;
+  private stemBusGain: GainNode | null = null;
+  private stemsActive = false;
+  private stemTrackId: string | null = null;
+  private stemVocalLevel = 1.0;
+  private stemInstLevel = 1.0;
+  private stemSyncTimer: number | null = null;
+  private stemSwapToken = 0;
   // Studio FX Lab DSP nodes
-  private vocalDryGain: GainNode | null = null;
-  private vocalLowGain: GainNode | null = null;
-  private vocalSideGain: GainNode | null = null;
   private lofiHighPass: BiquadFilterNode | null = null;
   private lofiLowPass: BiquadFilterNode | null = null;
   private lofiShaper: WaveShaperNode | null = null;
@@ -147,14 +158,77 @@ class AudioEngineImpl {
     lofiEnabled: false,
     lofiWarmth: 0.55,
     lofiCrackle: 0.18,
-    vocalCutEnabled: false,
-    vocalCutAmount: 0.85,
   };
 
   constructor() {
     this.deckA = this.createDeck('A');
     this.deckB = this.createDeck('B');
+    this.stemVocalsAudio = this.createStemAudioElement(false);
+    this.stemInstAudio = this.createStemAudioElement(true);
     registerCleanupHook(() => this.cleanupInactiveDeck());
+  }
+
+  private createStemAudioElement(isMasterClock: boolean): HTMLAudioElement {
+    const audio = new Audio();
+    audio.crossOrigin = 'anonymous';
+    audio.preload = 'auto';
+    audio.preservesPitch = true;
+
+    if (isMasterClock) {
+      audio.addEventListener('timeupdate', () => {
+        if (!this.stemsActive) return;
+        const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
+        this.callbacks.onTimeUpdate?.(audio.currentTime, dur);
+
+        if (
+          this.transitionStyle !== 'gapless' &&
+          this.transitionLengthSec > 0 &&
+          !this.isTransitioning &&
+          dur > this.transitionLengthSec + 4 &&
+          dur - audio.currentTime <= this.transitionLengthSec &&
+          !audio.paused
+        ) {
+          this.callbacks.onTransitionStart?.();
+        }
+      });
+
+      audio.addEventListener('ended', () => {
+        if (!this.stemsActive) return;
+        this.stemVocalsAudio.pause();
+        this.stopStemSyncGuard();
+        if (!this.isTransitioning) {
+          this.callbacks.onEnded?.();
+        }
+      });
+
+      audio.addEventListener('play', () => {
+        if (!this.stemsActive) return;
+        this.emitClock('play', audio.currentTime || 0, audio.playbackRate || 1);
+        this.startStemSyncGuard();
+        this.applyStudioFxToNodes();
+        this.callbacks.onPlayStateChange?.(true);
+      });
+
+      audio.addEventListener('pause', () => {
+        if (!this.stemsActive || this.isTransitioning) return;
+        this.emitClock('pause', audio.currentTime || 0, audio.playbackRate || 1);
+        this.stopStemSyncGuard();
+        this.applyStudioFxToNodes();
+        this.callbacks.onPlayStateChange?.(false);
+      });
+
+      audio.addEventListener('seeked', () => {
+        if (!this.stemsActive) return;
+        this.emitClock('seeked', audio.currentTime || 0, audio.playbackRate || 1);
+      });
+
+      audio.addEventListener('ratechange', () => {
+        if (!this.stemsActive) return;
+        this.emitClock('ratechange', audio.currentTime || 0, audio.playbackRate || 1);
+      });
+    }
+
+    return audio;
   }
 
   private createDeck(id: 'A' | 'B'): DeckSlot {
@@ -164,7 +238,7 @@ class AudioEngineImpl {
     audio.preservesPitch = true;
 
     audio.addEventListener('timeupdate', () => {
-      if (this.activeDeck !== id) return;
+      if (this.stemsActive || this.activeDeck !== id) return;
       const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
       this.callbacks.onTimeUpdate?.(audio.currentTime, dur);
 
@@ -181,14 +255,14 @@ class AudioEngineImpl {
     });
 
     audio.addEventListener('ended', () => {
-      if (this.activeDeck !== id) return;
+      if (this.stemsActive || this.activeDeck !== id) return;
       if (!this.isTransitioning) {
         this.callbacks.onEnded?.();
       }
     });
 
     audio.addEventListener('play', () => {
-      if (this.activeDeck === id) {
+      if (!this.stemsActive && this.activeDeck === id) {
         this.emitClock('play', audio.currentTime || 0, audio.playbackRate || 1);
         this.startSilenceMonitorIfNeeded();
         this.applyStudioFxToNodes();
@@ -197,7 +271,7 @@ class AudioEngineImpl {
     });
 
     audio.addEventListener('pause', () => {
-      if (this.activeDeck === id && !this.isTransitioning) {
+      if (!this.stemsActive && this.activeDeck === id && !this.isTransitioning) {
         this.emitClock('pause', audio.currentTime || 0, audio.playbackRate || 1);
         this.stopSilenceMonitor();
         this.applyStudioFxToNodes();
@@ -206,19 +280,19 @@ class AudioEngineImpl {
     });
 
     audio.addEventListener('seeked', () => {
-      if (this.activeDeck === id) {
+      if (!this.stemsActive && this.activeDeck === id) {
         this.emitClock('seeked', audio.currentTime || 0, audio.playbackRate || 1);
       }
     });
 
     audio.addEventListener('ratechange', () => {
-      if (this.activeDeck === id) {
+      if (!this.stemsActive && this.activeDeck === id) {
         this.emitClock('ratechange', audio.currentTime || 0, audio.playbackRate || 1);
       }
     });
 
     audio.addEventListener('error', () => {
-      if (this.activeDeck === id && audio.getAttribute('src')) {
+      if (!this.stemsActive && this.activeDeck === id && audio.getAttribute('src')) {
         this.callbacks.onError?.('Failed to decode or stream local audio file.');
       }
     });
@@ -250,7 +324,7 @@ class AudioEngineImpl {
   }
 
   public getCurrentRmsDb(): number {
-    if (!this.analyser || this.getActiveDeck().audio.paused) return -100;
+    if (!this.analyser || this.getMasterAudio().paused) return -100;
     this.analyser.getFloatTimeDomainData(this.timeDomainData);
     let sumSq = 0;
     for (let i = 0; i < this.timeDomainData.length; i++) {
@@ -339,6 +413,22 @@ class AudioEngineImpl {
     this.deckA.gain!.connect(this.preampNode);
     this.deckB.gain!.connect(this.preampNode);
 
+    // Synchronized AI Stems bus (Vocals GainNode + Instrumental GainNode -> Stem Bus -> Preamp)
+    this.stemVocalsSource = ctx.createMediaElementSource(this.stemVocalsAudio);
+    this.stemInstSource = ctx.createMediaElementSource(this.stemInstAudio);
+    this.stemVocalsGain = ctx.createGain();
+    this.stemInstGain = ctx.createGain();
+    this.stemBusGain = ctx.createGain();
+    this.stemVocalsGain.gain.value = this.stemVocalLevel;
+    this.stemInstGain.gain.value = this.stemInstLevel;
+    this.stemBusGain.gain.value = 0;
+
+    this.stemVocalsSource.connect(this.stemVocalsGain);
+    this.stemInstSource.connect(this.stemInstGain);
+    this.stemVocalsGain.connect(this.stemBusGain);
+    this.stemInstGain.connect(this.stemBusGain);
+    this.stemBusGain.connect(this.preampNode);
+
     // 10-Band Equalizer
     let chainNode: AudioNode = this.preampNode;
     this.eqNodes = EQ_FREQUENCIES.map((freq, idx) => {
@@ -361,45 +451,6 @@ class AudioEngineImpl {
     this.bassBoostNode.gain.value = 0;
     chainNode.connect(this.bassBoostNode);
 
-    // Bass-safe Mid/Side Vocal Cut matrix (>160 Hz side extraction, <160 Hz bass preserved)
-    const vocalSum = ctx.createGain();
-    this.vocalDryGain = ctx.createGain();
-    this.vocalDryGain.gain.value = 1;
-    this.bassBoostNode.connect(this.vocalDryGain);
-    this.vocalDryGain.connect(vocalSum);
-
-    const vocalLowPass = ctx.createBiquadFilter();
-    vocalLowPass.type = 'lowpass';
-    vocalLowPass.frequency.value = 160;
-    this.vocalLowGain = ctx.createGain();
-    this.vocalLowGain.gain.value = 0;
-    this.bassBoostNode.connect(vocalLowPass);
-    vocalLowPass.connect(this.vocalLowGain);
-    this.vocalLowGain.connect(vocalSum);
-
-    const vocalHighPass = ctx.createBiquadFilter();
-    vocalHighPass.type = 'highpass';
-    vocalHighPass.frequency.value = 160;
-    const msSplit = ctx.createChannelSplitter(2);
-    const msMerge = ctx.createChannelMerger(2);
-    const invR = ctx.createGain();
-    invR.gain.value = -1;
-    const invL = ctx.createGain();
-    invL.gain.value = -1;
-    this.vocalSideGain = ctx.createGain();
-    this.vocalSideGain.gain.value = 0;
-
-    this.bassBoostNode.connect(vocalHighPass);
-    vocalHighPass.connect(msSplit);
-    msSplit.connect(msMerge, 0, 0);
-    msSplit.connect(invR, 1);
-    invR.connect(msMerge, 0, 0);
-    msSplit.connect(msMerge, 1, 1);
-    msSplit.connect(invL, 0);
-    invL.connect(msMerge, 0, 1);
-    msMerge.connect(this.vocalSideGain);
-    this.vocalSideGain.connect(vocalSum);
-
     // Vinyl / Cassette Lo-Fi rack (band-limit + warm tape saturation + procedural crackle)
     this.lofiHighPass = ctx.createBiquadFilter();
     this.lofiHighPass.type = 'highpass';
@@ -412,7 +463,7 @@ class AudioEngineImpl {
     this.lofiShaper.curve = null;
     this.lofiShaper.oversample = '2x';
 
-    vocalSum.connect(this.lofiHighPass);
+    this.bassBoostNode.connect(this.lofiHighPass);
     this.lofiHighPass.connect(this.lofiLowPass);
     this.lofiLowPass.connect(this.lofiShaper);
 
@@ -515,6 +566,250 @@ class AudioEngineImpl {
     return this.activeDeck === 'A' ? this.deckB : this.deckA;
   }
 
+  private getMasterAudio(): HTMLAudioElement {
+    return this.stemsActive ? this.stemInstAudio : this.getActiveDeck().audio;
+  }
+
+  private startStemSyncGuard(): void {
+    if (this.stemSyncTimer !== null) return;
+    this.stemSyncTimer = window.setInterval(() => {
+      if (!this.stemsActive) return;
+      const inst = this.stemInstAudio;
+      const vox = this.stemVocalsAudio;
+      if (inst.paused) return;
+      if (vox.paused && inst.readyState >= 2 && vox.readyState >= 2) {
+        vox.currentTime = inst.currentTime;
+        void vox.play().catch(() => {});
+        return;
+      }
+      const drift = Math.abs(vox.currentTime - inst.currentTime);
+      if (drift > 0.024) {
+        vox.currentTime = inst.currentTime;
+      }
+    }, 350);
+  }
+
+  private stopStemSyncGuard(): void {
+    if (this.stemSyncTimer !== null) {
+      window.clearInterval(this.stemSyncTimer);
+      this.stemSyncTimer = null;
+    }
+  }
+
+  private waitForMediaReady(audio: HTMLAudioElement, timeoutMs = 15000): Promise<void> {
+    if (audio.readyState >= 2) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const cleanup = () => {
+        audio.removeEventListener('canplay', onReady);
+        audio.removeEventListener('loadeddata', onReady);
+        audio.removeEventListener('error', onErr);
+        window.clearTimeout(timer);
+      };
+      const onReady = () => {
+        if (done) return;
+        done = true;
+        cleanup();
+        resolve();
+      };
+      const onErr = () => {
+        if (done) return;
+        done = true;
+        cleanup();
+        reject(new Error('Failed to load isolated stem audio file.'));
+      };
+      const timer = window.setTimeout(() => {
+        if (done) return;
+        done = true;
+        cleanup();
+        reject(new Error('Timed out loading isolated stem audio.'));
+      }, timeoutMs);
+      audio.addEventListener('canplay', onReady, { once: true });
+      audio.addEventListener('loadeddata', onReady, { once: true });
+      audio.addEventListener('error', onErr, { once: true });
+    });
+  }
+
+  private seekMediaExact(audio: HTMLAudioElement, targetSec: number): Promise<void> {
+    const dur = Number.isFinite(audio.duration) ? audio.duration : targetSec;
+    const clamped = Math.max(0, Math.min(dur > 0.05 ? dur - 0.02 : targetSec, targetSec));
+    if (Math.abs(audio.currentTime - clamped) < 0.008) return Promise.resolve();
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        audio.removeEventListener('seeked', finish);
+        window.clearTimeout(timer);
+        resolve();
+      };
+      const timer = window.setTimeout(finish, 1200);
+      audio.addEventListener('seeked', finish, { once: true });
+      audio.currentTime = clamped;
+    });
+  }
+
+  /**
+   * Seamlessly hot-swaps the currently playing track onto the millisecond-synchronized
+   * dual-stem Web Audio graph (Vocals GainNode + Instrumental GainNode) without stutter.
+   */
+  public async enableStemsForCurrentTrack(
+    trackId: string,
+    vocalsUrl: string,
+    instrumentalUrl: string,
+    vocalLevel = 1.0,
+    instLevel = 1.0
+  ): Promise<boolean> {
+    const ctx = this.ensureGraph();
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => {});
+    }
+
+    const token = ++this.stemSwapToken;
+    this.stemVocalLevel = Math.max(0, Math.min(1, vocalLevel));
+    this.stemInstLevel = Math.max(0, Math.min(1, instLevel));
+
+    // If already active for this exact track, just update stem gains
+    if (this.stemsActive && this.stemTrackId === trackId) {
+      this.setStemMix(this.stemVocalLevel, this.stemInstLevel);
+      return true;
+    }
+
+    // Prepare both stem elements in the background while original track keeps playing uninterrupted
+    this.stopStemSyncGuard();
+    this.stemVocalsAudio.pause();
+    this.stemInstAudio.pause();
+    this.stemVocalsAudio.src = vocalsUrl;
+    this.stemInstAudio.src = instrumentalUrl;
+    this.applyDeckPlaybackRate(this.stemVocalsAudio);
+    this.applyDeckPlaybackRate(this.stemInstAudio);
+    this.stemVocalsAudio.load();
+    this.stemInstAudio.load();
+
+    await Promise.all([
+      this.waitForMediaReady(this.stemVocalsAudio),
+      this.waitForMediaReady(this.stemInstAudio),
+    ]);
+
+    if (token !== this.stemSwapToken) return false;
+
+    const activeDeck = this.getActiveDeck();
+    const wasPlaying = !activeDeck.audio.paused;
+    const rate = this.getTargetPlaybackRate();
+    const initialPos = activeDeck.audio.currentTime || 0;
+    const perfBeforeSeek = performance.now();
+
+    await Promise.all([
+      this.seekMediaExact(this.stemVocalsAudio, initialPos),
+      this.seekMediaExact(this.stemInstAudio, initialPos),
+    ]);
+
+    if (token !== this.stemSwapToken) return false;
+
+    // Set requested stem mix levels before bringing stem bus up
+    const now = ctx.currentTime;
+    if (this.stemVocalsGain && this.stemInstGain && this.stemBusGain) {
+      this.stemVocalsGain.gain.cancelScheduledValues(now);
+      this.stemInstGain.gain.cancelScheduledValues(now);
+      this.stemBusGain.gain.cancelScheduledValues(now);
+      this.stemVocalsGain.gain.setValueAtTime(this.stemVocalLevel, now);
+      this.stemInstGain.gain.setValueAtTime(this.stemInstLevel, now);
+      this.stemBusGain.gain.setValueAtTime(wasPlaying ? 0.0001 : 1, now);
+    }
+
+    if (wasPlaying) {
+      // Compensate for exact milliseconds elapsed during stem seek
+      const elapsedSec = ((performance.now() - perfBeforeSeek) / 1000) * rate;
+      const livePos = activeDeck.audio.currentTime || initialPos + elapsedSec;
+      this.stemInstAudio.currentTime = livePos;
+      this.stemVocalsAudio.currentTime = livePos;
+
+      await Promise.all([
+        this.stemInstAudio.play().catch(() => {}),
+        this.stemVocalsAudio.play().catch(() => {}),
+      ]);
+
+      if (token !== this.stemSwapToken) {
+        this.stemInstAudio.pause();
+        this.stemVocalsAudio.pause();
+        return false;
+      }
+
+      // Micro-align vocals to instrumental immediately after playback lock
+      if (Math.abs(this.stemVocalsAudio.currentTime - this.stemInstAudio.currentTime) > 0.012) {
+        this.stemVocalsAudio.currentTime = this.stemInstAudio.currentTime;
+      }
+
+      const swapNow = ctx.currentTime;
+      this.stemsActive = true;
+      this.stemTrackId = trackId;
+      this.startStemSyncGuard();
+
+      // 25ms click-free equal-power handoff from single deck to dual-stem bus
+      if (activeDeck.gain) {
+        activeDeck.gain.gain.cancelScheduledValues(swapNow);
+        activeDeck.gain.gain.setValueAtTime(1, swapNow);
+        activeDeck.gain.gain.linearRampToValueAtTime(0.0001, swapNow + 0.025);
+      }
+      if (this.stemBusGain) {
+        this.stemBusGain.gain.cancelScheduledValues(swapNow);
+        this.stemBusGain.gain.setValueAtTime(0.0001, swapNow);
+        this.stemBusGain.gain.linearRampToValueAtTime(1, swapNow + 0.025);
+      }
+
+      window.setTimeout(() => {
+        if (this.stemsActive && this.stemTrackId === trackId) {
+          activeDeck.audio.pause();
+        }
+      }, 36);
+
+      this.emitClock('play', this.stemInstAudio.currentTime || livePos, rate);
+    } else {
+      this.stemsActive = true;
+      this.stemTrackId = trackId;
+      if (activeDeck.gain) {
+        activeDeck.gain.gain.setValueAtTime(0, now);
+      }
+      this.emitClock('pause', this.stemInstAudio.currentTime || initialPos, rate);
+    }
+
+    return true;
+  }
+
+  public setStemMix(vocalLevel: number, instLevel: number): void {
+    this.stemVocalLevel = Math.max(0, Math.min(1, vocalLevel));
+    this.stemInstLevel = Math.max(0, Math.min(1, instLevel));
+    if (!this.ctx || !this.stemVocalsGain || !this.stemInstGain) return;
+    const now = this.ctx.currentTime;
+    this.stemVocalsGain.gain.setTargetAtTime(this.stemVocalLevel, now, 0.015);
+    this.stemInstGain.gain.setTargetAtTime(this.stemInstLevel, now, 0.015);
+  }
+
+  public isStemsActive(): boolean {
+    return this.stemsActive;
+  }
+
+  public disableStems(): void {
+    this.stemSwapToken++;
+    this.stopStemSyncGuard();
+    this.stemsActive = false;
+    this.stemTrackId = null;
+    this.stemVocalsAudio.pause();
+    this.stemInstAudio.pause();
+    if (this.stemVocalsAudio.getAttribute('src')) {
+      this.stemVocalsAudio.removeAttribute('src');
+      this.stemVocalsAudio.load();
+    }
+    if (this.stemInstAudio.getAttribute('src')) {
+      this.stemInstAudio.removeAttribute('src');
+      this.stemInstAudio.load();
+    }
+    if (this.ctx && this.stemBusGain) {
+      this.stemBusGain.gain.cancelScheduledValues(this.ctx.currentTime);
+      this.stemBusGain.gain.setValueAtTime(0, this.ctx.currentTime);
+    }
+  }
+
   private getTargetPlaybackRate(): number {
     if (this.studioFx.nightcoreEnabled) {
       return Math.max(1.05, Math.min(1.35, this.studioFx.nightcoreSpeed));
@@ -576,6 +871,8 @@ class AudioEngineImpl {
   private applyReverbToNodes(boostWet?: number): void {
     this.applyDeckPlaybackRate(this.deckA.audio);
     this.applyDeckPlaybackRate(this.deckB.audio);
+    this.applyDeckPlaybackRate(this.stemVocalsAudio);
+    this.applyDeckPlaybackRate(this.stemInstAudio);
 
     if (!this.ctx || !this.dryGain || !this.wetGain || !this.convolverNode) return;
     const now = this.ctx.currentTime;
@@ -602,18 +899,12 @@ class AudioEngineImpl {
   private applyStudioFxToNodes(): void {
     this.applyDeckPlaybackRate(this.deckA.audio);
     this.applyDeckPlaybackRate(this.deckB.audio);
+    this.applyDeckPlaybackRate(this.stemVocalsAudio);
+    this.applyDeckPlaybackRate(this.stemInstAudio);
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
 
-    // 1. Bass-safe Mid/Side Vocal Cut
-    if (this.vocalDryGain && this.vocalLowGain && this.vocalSideGain) {
-      const amt = this.studioFx.vocalCutEnabled ? Math.max(0, Math.min(1, this.studioFx.vocalCutAmount)) : 0;
-      this.vocalDryGain.gain.setTargetAtTime(1 - amt, now, 0.025);
-      this.vocalLowGain.gain.setTargetAtTime(amt, now, 0.025);
-      this.vocalSideGain.gain.setTargetAtTime(amt * 0.92, now, 0.025);
-    }
-
-    // 2. Vinyl / Cassette Lo-Fi
+    // 1. Vinyl / Cassette Lo-Fi
     if (this.lofiHighPass && this.lofiLowPass && this.lofiShaper && this.lofiNoiseGain) {
       if (this.studioFx.lofiEnabled) {
         const w = Math.max(0, Math.min(1, this.studioFx.lofiWarmth));
@@ -621,7 +912,7 @@ class AudioEngineImpl {
         this.lofiLowPass.frequency.setTargetAtTime(14000 - w * 10200, now, 0.03);
         this.lofiLowPass.Q.setTargetAtTime(0.85, now, 0.03);
         this.lofiShaper.curve = createTapeSaturationCurve(w * 0.65);
-        const playingNow = !this.getActiveDeck().audio.paused;
+        const playingNow = !this.getMasterAudio().paused;
         const crackleTarget = playingNow ? Math.max(0, Math.min(0.45, this.studioFx.lofiCrackle)) * 0.35 : 0;
         this.lofiNoiseGain.gain.setTargetAtTime(crackleTarget, now, 0.06);
       } else {
@@ -633,7 +924,7 @@ class AudioEngineImpl {
       }
     }
 
-    // 3. 8D Spatial Orbit LFO
+    // 2. 8D Spatial Orbit LFO
     if (this.spatialLfo && this.spatialLfoGain && this.pannerNode) {
       if (this.studioFx.spatial8DEnabled) {
         this.pannerNode.pan.setTargetAtTime(0, now, 0.04);
@@ -668,7 +959,13 @@ class AudioEngineImpl {
       await ctx.resume().catch(() => {});
     }
 
+    const wasStems = this.stemsActive;
+    if (wasStems) {
+      this.disableStems();
+    }
+
     const canTransition =
+      !wasStems &&
       allowTransition &&
       this.transitionStyle !== 'gapless' &&
       this.transitionLengthSec > 0 &&
@@ -859,13 +1156,24 @@ class AudioEngineImpl {
   }
 
   public hasLoadedAudio(): boolean {
-    return Boolean(this.getActiveDeck().loadedUrl);
+    return this.stemsActive || Boolean(this.getActiveDeck().loadedUrl);
   }
 
   public async play(): Promise<void> {
     const ctx = this.ensureGraph();
     if (ctx.state === 'suspended') {
       await ctx.resume().catch(() => {});
+    }
+    if (this.stemsActive) {
+      const pos = this.stemInstAudio.currentTime || 0;
+      this.stemVocalsAudio.currentTime = pos;
+      await Promise.all([
+        this.stemInstAudio.play().catch((err) => {
+          this.callbacks.onError?.(err instanceof Error ? err.message : 'Play failed');
+        }),
+        this.stemVocalsAudio.play().catch(() => {}),
+      ]);
+      return;
     }
     const active = this.getActiveDeck();
     if (!active.loadedUrl) return;
@@ -875,6 +1183,11 @@ class AudioEngineImpl {
   }
 
   public pause(): void {
+    if (this.stemsActive) {
+      this.stemInstAudio.pause();
+      this.stemVocalsAudio.pause();
+      return;
+    }
     this.getActiveDeck().audio.pause();
     if (this.isTransitioning) {
       this.getInactiveDeck().audio.pause();
@@ -882,6 +1195,7 @@ class AudioEngineImpl {
   }
 
   public stop(): void {
+    this.disableStems();
     this.cancelTransition();
     this.stopSilenceMonitor();
     this.silenceMachine.reset();
@@ -898,8 +1212,17 @@ class AudioEngineImpl {
     if (this.ctx && this.ctx.state === 'suspended') {
       void this.ctx.resume().catch(() => {});
     }
-    const audio = this.getActiveDeck().audio;
     if (!Number.isFinite(seconds)) return;
+    if (this.stemsActive) {
+      const dur = Number.isFinite(this.stemInstAudio.duration) ? this.stemInstAudio.duration : seconds;
+      const clamped = Math.max(0, Math.min(dur, seconds));
+      this.stemInstAudio.currentTime = clamped;
+      this.stemVocalsAudio.currentTime = clamped;
+      this.emitClock('seeked', clamped, this.stemInstAudio.playbackRate || 1);
+      this.callbacks.onTimeUpdate?.(clamped, Number.isFinite(this.stemInstAudio.duration) ? this.stemInstAudio.duration : 0);
+      return;
+    }
+    const audio = this.getActiveDeck().audio;
     const dur = Number.isFinite(audio.duration) ? audio.duration : seconds;
     const clamped = Math.max(0, Math.min(dur, seconds));
     audio.currentTime = clamped;
@@ -978,7 +1301,7 @@ class AudioEngineImpl {
   }
 
   public getStereoLevels(): { left: number; right: number } {
-    if (!this.analyserL || !this.analyserR || this.getActiveDeck().audio.paused) {
+    if (!this.analyserL || !this.analyserR || this.getMasterAudio().paused) {
       return { left: 0, right: 0 };
     }
     this.analyserL.getFloatTimeDomainData(this.vuBufL);
@@ -1001,7 +1324,7 @@ class AudioEngineImpl {
 
   public getTimeDomainWave(sampleCount = 128): number[] {
     const out = new Array<number>(sampleCount).fill(0);
-    if (!this.analyser || this.getActiveDeck().audio.paused) return out;
+    if (!this.analyser || this.getMasterAudio().paused) return out;
     this.analyser.getFloatTimeDomainData(this.timeDomainData);
     const step = Math.max(1, Math.floor(this.timeDomainData.length / sampleCount));
     for (let i = 0; i < sampleCount; i++) {
@@ -1016,6 +1339,8 @@ class AudioEngineImpl {
     const targets: Array<HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }> = [
       this.deckA.audio,
       this.deckB.audio,
+      this.stemVocalsAudio,
+      this.stemInstAudio,
     ];
     for (const el of targets) {
       if (typeof el.setSinkId === 'function') {
@@ -1038,25 +1363,25 @@ class AudioEngineImpl {
   }
 
   public getPreciseCurrentTime(): number {
-    return this.getActiveDeck().audio.currentTime || 0;
+    return this.getMasterAudio().currentTime || 0;
   }
 
   public getDuration(): number {
-    const d = this.getActiveDeck().audio.duration;
+    const d = this.getMasterAudio().duration;
     return Number.isFinite(d) ? d : 0;
   }
 
   public isPaused(): boolean {
-    return this.getActiveDeck().audio.paused;
+    return this.getMasterAudio().paused;
   }
 
   public getPlaybackRate(): number {
-    return this.getActiveDeck().audio.playbackRate || 1;
+    return this.getMasterAudio().playbackRate || 1;
   }
 
   public getSpectrumBars(barCount = 28): number[] {
     const out = new Array<number>(barCount);
-    if (!this.analyser || this.getActiveDeck().audio.paused) {
+    if (!this.analyser || this.getMasterAudio().paused) {
       const t = performance.now() * 0.0018;
       for (let i = 0; i < barCount; i++) {
         out[i] = 0.08 + 0.06 * Math.sin(t + i * 0.45);
@@ -1081,7 +1406,7 @@ class AudioEngineImpl {
   }
 
   public getAudioBands(): AudioBands {
-    if (!this.analyser || this.getActiveDeck().audio.paused) {
+    if (!this.analyser || this.getMasterAudio().paused) {
       return { bass: 0, mid: 0, high: 0, energy: 0 };
     }
     this.analyser.getByteFrequencyData(this.freqData);

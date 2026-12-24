@@ -1,6 +1,7 @@
 import { protocol } from 'electron';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { parseFile } from 'music-metadata';
@@ -54,6 +55,7 @@ const AUDIO_MIME: Record<string, string> = {
 
 const allowedRoots = new Set<string>();
 const allowedExtraFiles = new Set<string>();
+const STEMS_CACHE_ROOT = path.resolve(path.join(os.homedir(), '.cache', '999-vault', 'stems'));
 
 export function setAllowedLibraryRoots(roots: string[]): void {
   allowedRoots.clear();
@@ -69,6 +71,9 @@ export function allowExtraAudioFile(filePath: string): void {
 export function isPathAllowed(targetPath: string): boolean {
   const resolved = path.resolve(targetPath);
   if (allowedExtraFiles.has(resolved)) return true;
+  if (resolved === STEMS_CACHE_ROOT || resolved.startsWith(STEMS_CACHE_ROOT + path.sep)) {
+    return true;
+  }
   if (allowedRoots.size === 0) return false;
   for (const root of allowedRoots) {
     if (resolved === root || resolved.startsWith(root + path.sep)) {

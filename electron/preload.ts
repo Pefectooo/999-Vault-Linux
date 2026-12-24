@@ -2,10 +2,14 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type {
   AudioTrack,
   ApiProxyRequest,
+  CachedStemsResult,
   DiscordStatePayload,
   M3u8ExportInput,
   MprisStatePayload,
   ScanProgress,
+  StemsEngineStatus,
+  StemsJobProgress,
+  StemsSetupProgress,
 } from './types.js';
 
 const vaultApi = {
@@ -149,6 +153,45 @@ const vaultApi = {
       const listener = () => cb();
       ipcRenderer.on('mini:closed', listener);
       return () => ipcRenderer.removeListener('mini:closed', listener);
+    },
+  },
+
+  stems: {
+    getStatus: (): Promise<StemsEngineStatus> => ipcRenderer.invoke('stems:getStatus'),
+    installEngine: (): Promise<{ ok: boolean; error?: string; status: StemsEngineStatus }> =>
+      ipcRenderer.invoke('stems:installEngine'),
+    downloadModel: (modelFilename?: string): Promise<{ ok: boolean; error?: string; status: StemsEngineStatus }> =>
+      ipcRenderer.invoke('stems:downloadModel', modelFilename),
+    setConfig: (patch: { selectedModel?: string; cacheLimitGb?: number }): Promise<StemsEngineStatus> =>
+      ipcRenderer.invoke('stems:setConfig', patch),
+    clearCache: (): Promise<{ freedBytes: number; status: StemsEngineStatus }> =>
+      ipcRenderer.invoke('stems:clearCache'),
+    checkCached: (
+      filePath: string,
+      fileSize: number,
+      mtimeMs: number,
+      modelFilename?: string
+    ): Promise<CachedStemsResult> =>
+      ipcRenderer.invoke('stems:checkCached', filePath, fileSize, mtimeMs, modelFilename),
+    separate: (payload: {
+      trackId: string;
+      filePath: string;
+      fileSize: number;
+      mtimeMs: number;
+      modelFilename?: string;
+    }): Promise<StemsJobProgress> => ipcRenderer.invoke('stems:separate', payload),
+    cancel: (trackId?: string): Promise<boolean> => ipcRenderer.invoke('stems:cancel', trackId),
+    exportStem: (sourceStemPath: string, defaultName: string): Promise<string | null> =>
+      ipcRenderer.invoke('stems:exportStem', sourceStemPath, defaultName),
+    onSetupProgress: (cb: (progress: StemsSetupProgress) => void): (() => void) => {
+      const listener = (_e: unknown, progress: StemsSetupProgress) => cb(progress);
+      ipcRenderer.on('stems:setupProgress', listener);
+      return () => ipcRenderer.removeListener('stems:setupProgress', listener);
+    },
+    onJobProgress: (cb: (progress: StemsJobProgress) => void): (() => void) => {
+      const listener = (_e: unknown, progress: StemsJobProgress) => cb(progress);
+      ipcRenderer.on('stems:jobProgress', listener);
+      return () => ipcRenderer.removeListener('stems:jobProgress', listener);
     },
   },
 };

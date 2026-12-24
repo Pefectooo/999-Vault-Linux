@@ -18,18 +18,22 @@ import {
   CalendarClock,
   Copy,
   Radio,
+  Mic2,
+  Music2,
+  Download,
 } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { usePlaylistStore } from '../stores/usePlaylistStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { useRadioStore } from '../stores/useRadioStore';
+import { useStemsStore } from '../stores/useStemsStore';
 import { ERA_STATIONS } from '../constants/eras';
 import { autoTagSingleTrack } from '../api/autoTagger';
 import { parseLrc, serializeLrc } from '../utils/lrcParser';
 import { vaultApi } from '../utils/vaultBridge';
 
-type SubmenuId = 'none' | 'playlist' | 'lrc';
+type SubmenuId = 'none' | 'playlist' | 'lrc' | 'stems';
 
 async function copyToClipboard(text: string): Promise<boolean> {
   try {
@@ -784,6 +788,73 @@ export const ContextMenu: React.FC = () => {
               </button>
               <button type="button" onClick={() => void handleExportLrc()} className="w-full text-left px-3 py-2 rounded-xl text-white hover:bg-white/[0.09]">
                 Export .LRC File
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* AI Stems Export & Isolation Submenu */}
+      <div
+        className="relative"
+        onMouseEnter={() => enterSubmenu('stems')}
+        onMouseLeave={scheduleClose}
+      >
+        <button
+          type="button"
+          onClick={() => toggleLockedSubmenu('stems')}
+          className={`w-full flex items-center justify-between px-3 py-2 rounded-xl transition ${
+            submenu === 'stems' ? 'bg-white/[0.12] text-white' : 'text-[var(--text-primary)] hover:bg-white/[0.09]'
+          }`}
+        >
+          <span className="flex items-center gap-2.5"><Mic2 size={14} /> AI Stems (Wokal / Bit)</span>
+          <ChevronRight size={13} className="text-[var(--text-muted)]" />
+        </button>
+
+        {submenu === 'stems' && (
+          <div
+            className={`absolute z-10 ${submenuPositionClass}`}
+            onMouseEnter={() => enterSubmenu('stems')}
+            onMouseLeave={scheduleClose}
+          >
+            <div className="animate-pop-in w-60 rounded-2xl border border-white/14 bg-[#12141c]/98 backdrop-blur-2xl shadow-2xl p-1.5">
+              {isCurrent && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      close();
+                      void useStemsStore.getState().separateAndActivateTrack(track, 'instrumental');
+                    }}
+                    className="w-full flex items-center gap-2 text-left px-3 py-2 rounded-xl text-[var(--accent)] hover:bg-white/[0.09] font-medium"
+                  >
+                    <Mic2 size={13} />
+                    <span>Izoluj na żywo (RoFormer)</span>
+                  </button>
+                  <div className="my-1 border-t border-white/[0.08]" />
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  close();
+                  void useStemsStore.getState().exportTrackStem(track, 'vocals');
+                }}
+                className="w-full flex items-center gap-2 text-left px-3 py-2 rounded-xl text-white hover:bg-white/[0.09]"
+              >
+                <Download size={13} className="text-white/70" />
+                <span>Eksportuj Wokal (Acapella)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  close();
+                  void useStemsStore.getState().exportTrackStem(track, 'instrumental');
+                }}
+                className="w-full flex items-center gap-2 text-left px-3 py-2 rounded-xl text-white hover:bg-white/[0.09]"
+              >
+                <Music2 size={13} className="text-white/70" />
+                <span>Eksportuj Instrumental (Bit)</span>
               </button>
             </div>
           </div>

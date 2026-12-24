@@ -46,6 +46,7 @@ import { formatBytes } from '../utils/format';
 import { vaultApi } from '../utils/vaultBridge';
 import { KaraokeStudioControls } from './KaraokeStudioControls';
 import { VaultHealthPanel } from './VaultHealthPanel';
+import { AiStemsSettingsPanel } from './AiStemsSettingsPanel';
 import type {
   AppLayoutConfig,
   TransitionStyle,
@@ -58,6 +59,7 @@ const TABS = [
   { id: 'background', label: 'Animated Background', icon: <Sparkles size={15} /> },
   { id: 'karaoke', label: 'Karaoke Styles', icon: <Mic2 size={15} /> },
   { id: 'audio', label: 'Audio & Output', icon: <Volume2 size={15} /> },
+  { id: 'ai-stems', label: 'AI Stems', icon: <Mic2 size={15} /> },
   { id: 'integrations', label: 'Integrations', icon: <Plug size={15} /> },
   { id: 'memory', label: 'Performance & Memory', icon: <Cpu size={15} /> },
 ] as const;
@@ -1668,6 +1670,9 @@ export const SettingsView: React.FC = () => {
           </section>
           </>
         )}
+
+        {/* TAB 5B: AI STEMS (ROFORMER VOCAL ISOLATOR) */}
+        {settingsTab === 'ai-stems' && <AiStemsSettingsPanel />}
 
         {/* TAB 6: INTEGRATIONS */}
         {settingsTab === 'integrations' && (

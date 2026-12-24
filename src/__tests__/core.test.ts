@@ -58,6 +58,13 @@ import {
   computeVaultCompletion,
   computeCollectorBadges,
 } from '../utils/vaultExplorer';
+import {
+  AVAILABLE_STEM_MODELS,
+  DEFAULT_STEM_MODEL,
+  computeStemTrackHash,
+  parseWorkerProgressLine,
+  resolveValidModelFilename,
+} from '../../electron/aiStems';
 import type { AudioTrack, GameSongRecord, TrackerCatalogSong } from '../types';
 
 function makeTrack(overrides: Partial<AudioTrack>): AudioTrack {
@@ -2111,5 +2118,36 @@ describe('Creative Studio & Cinema Upgrade', () => {
     expect(badges.find((b) => b.id === 'vault-veteran')?.unlocked).toBe(true);
     expect(badges.find((b) => b.id === 'vault-archivist')?.unlocked).toBe(false);
   });
+
+  it('computes deterministic AI Stems cache hashes, validates RoFormer allowlist, and parses worker progress lines', () => {
+    const h1 = computeStemTrackHash('/music/Juice WRLD - Rental.flac', 32_000_000, 1700000000000, DEFAULT_STEM_MODEL);
+    const h2 = computeStemTrackHash('/music/Juice WRLD - Rental.flac', 32_000_000, 1700000000000, DEFAULT_STEM_MODEL);
+    const h3 = computeStemTrackHash('/music/Juice WRLD - Rental.flac', 32_000_000, 1700000000000, AVAILABLE_STEM_MODELS[1]!.filename);
+    expect(h1).toBe(h2);
+    expect(h1).toHaveLength(20);
+    expect(h1).not.toBe(h3);
+
+    expect(resolveValidModelFilename('bs-roformer-viperx-1297')).toBe(DEFAULT_STEM_MODEL);
+    expect(resolveValidModelFilename('mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt')).toBe(
+      'mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt'
+    );
+    expect(resolveValidModelFilename('../../etc/passwd')).toBe(DEFAULT_STEM_MODEL);
+    expect(resolveValidModelFilename(null)).toBe(DEFAULT_STEM_MODEL);
+
+    expect(parseWorkerProgressLine(' 64%|██████▍   | 32/50 [00:12<00:07]')).toEqual({ pct: 64 });
+    expect(parseWorkerProgressLine('INFO: Loading model model_bs_roformer_ep_317_sdr_12.9755.ckpt')).toEqual({
+      pct: 12,
+      stage: 'Loading RoFormer neural network...',
+    });
+    expect(parseWorkerProgressLine('Downloading: 42%')).toEqual({
+      pct: 42,
+      stage: 'Downloading RoFormer model weights...',
+    });
+    expect(parseWorkerProgressLine('Saving vocals to FLAC...')).toEqual({
+      pct: 94,
+      stage: 'Encoding isolated stems...',
+    });
+  });
 });
+
 

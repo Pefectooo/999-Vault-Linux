@@ -29,6 +29,7 @@ import { MprisService } from './mpris.js';
 import { DiscordRpcClient } from './discordRpc.js';
 import { collectMemoryStats, performMemorySweep } from './memorySweeper.js';
 import { getWaveformSample, saveComputedWaveformPeaks } from './waveformHelper.js';
+import { aiStemsManager, getAiStemsPaths } from './aiStems.js';
 import type {
   AudioTrack,
   ApiProxyRequest,
@@ -566,6 +567,62 @@ function registerIpcHandlers(): void {
       mainWindow.webContents.send('mini:command', cmd);
     }
   });
+
+  // AI Vocal Isolator (Mel-Band RoFormer / BS-RoFormer)
+  ipcMain.handle('stems:getStatus', () => aiStemsManager.getStatus());
+
+  ipcMain.handle('stems:installEngine', (event) => aiStemsManager.installEngine(event.sender));
+
+  ipcMain.handle('stems:downloadModel', (event, modelFilename?: string) =>
+    aiStemsManager.downloadModel(event.sender, modelFilename)
+  );
+
+  ipcMain.handle('stems:setConfig', (_e, patch: { selectedModel?: string; cacheLimitGb?: number }) =>
+    aiStemsManager.setConfig(patch)
+  );
+
+  ipcMain.handle('stems:clearCache', () => aiStemsManager.clearCache());
+
+  ipcMain.handle(
+    'stems:checkCached',
+    (_e, filePath: string, fileSize: number, mtimeMs: number, modelFilename?: string) =>
+      aiStemsManager.checkCachedStems(filePath, fileSize, mtimeMs, modelFilename)
+  );
+
+  ipcMain.handle(
+    'stems:separate',
+    (
+      event,
+      payload: {
+        trackId: string;
+        filePath: string;
+        fileSize: number;
+        mtimeMs: number;
+        modelFilename?: string;
+      }
+    ) => aiStemsManager.separateTrack(event.sender, payload)
+  );
+
+  ipcMain.handle('stems:cancel', (_e, trackId?: string) => aiStemsManager.cancelSeparation(trackId));
+
+  ipcMain.handle('stems:exportStem', async (_e, sourceStemPath: string, defaultName: string) => {
+    const resolvedSrc = path.resolve(sourceStemPath);
+    const cacheRoot = path.resolve(getAiStemsPaths().cacheDir);
+    if (!resolvedSrc.startsWith(cacheRoot + path.sep)) {
+      throw new Error('Forbidden stem export path');
+    }
+    const ext = path.extname(resolvedSrc).replace('.', '').toLowerCase() || 'flac';
+    const safeName = defaultName.replace(/[/\\?%*:|"<>]/g, '_') || '999-vault-stem';
+    const targetName = safeName.toLowerCase().endsWith(`.${ext}`) ? safeName : `${safeName}.${ext}`;
+    const res = await dialog.showSaveDialog({
+      title: 'Export Isolated AI Stem',
+      defaultPath: targetName,
+      filters: [{ name: `${ext.toUpperCase()} Audio`, extensions: [ext] }],
+    });
+    if (res.canceled || !res.filePath) return null;
+    await fs.copyFile(resolvedSrc, res.filePath);
+    return res.filePath;
+  });
 }
 
 // Single-instance lock
@@ -609,6 +666,7 @@ if (!gotLock) {
 
   app.on('before-quit', () => {
     isQuitting = true;
+    aiStemsManager.stopAllWorkers();
     mprisService.stop();
     discordRpc.disconnect();
   });

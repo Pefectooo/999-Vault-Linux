@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
-import { X, RotateCcw, Download, Sliders, Radio, Zap, Disc3, MicOff, Waves } from 'lucide-react';
+import { X, RotateCcw, Download, Sliders, Radio, Zap, Disc3, Waves } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { useEqStore } from '../stores/useEqStore';
+import { useStemsStore } from '../stores/useStemsStore';
 import { renderTrackMixToWav } from '../audio/wavExporter';
 import { vaultApi } from '../utils/vaultBridge';
+import { VocalIsolatorControl } from './VocalIsolatorControl';
 
 interface FxQuickPreset {
   id: string;
@@ -33,6 +35,10 @@ export const StudioFxModal: React.FC = () => {
   const [exportPct, setExportPct] = useState(0);
   const [exportStage, setExportStage] = useState('');
 
+  const stemsActive = useStemsStore((s) => s.stemsActive);
+  const stemsMode = useStemsStore((s) => s.mode);
+  const stemsVocalLevel = useStemsStore((s) => s.vocalLevel);
+
   if (!open) return null;
 
   const activeCount = [
@@ -40,7 +46,7 @@ export const StudioFxModal: React.FC = () => {
     studioFx.nightcoreEnabled,
     studioFx.spatial8DEnabled,
     studioFx.lofiEnabled,
-    studioFx.vocalCutEnabled,
+    stemsActive && (stemsMode !== 'full' || stemsVocalLevel < 0.99),
   ].filter(Boolean).length;
 
   const presets: FxQuickPreset[] = [
@@ -86,15 +92,6 @@ export const StudioFxModal: React.FC = () => {
         setStudioFx({ lofiEnabled: true, lofiWarmth: 0.6, lofiCrackle: 0.22 });
       },
     },
-    {
-      id: 'beat-cut',
-      label: 'Instrumental Cut',
-      subtitle: 'Bass-Safe Vocal Cut',
-      apply: () => {
-        resetStudioFx();
-        setStudioFx({ vocalCutEnabled: true, vocalCutAmount: 0.9 });
-      },
-    },
   ];
 
   const handleExportWav = async () => {
@@ -108,7 +105,6 @@ export const StudioFxModal: React.FC = () => {
       if (studioFx.nightcoreEnabled) fxTags.push(`Nightcore ${Math.round(studioFx.nightcoreSpeed * 100)}%`);
       if (studioFx.spatial8DEnabled) fxTags.push('8D');
       if (studioFx.lofiEnabled) fxTags.push('LoFi');
-      if (studioFx.vocalCutEnabled) fxTags.push('VocalCut');
       const suffix = fxTags.length > 0 ? ` (${fxTags.join(' + ')})` : ' (Studio Mix)';
 
       const wavBytes = await renderTrackMixToWav({
@@ -153,7 +149,7 @@ export const StudioFxModal: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-[72] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-[82] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget && !exporting) close();
       }}
@@ -373,48 +369,8 @@ export const StudioFxModal: React.FC = () => {
               </div>
             </div>
 
-            {/* 4. Bass-Safe Vocal Cut */}
-            <div className="rounded-xl p-4 bg-white/[0.025] border border-white/[0.07] space-y-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <MicOff size={15} style={{ color: studioFx.vocalCutEnabled ? 'var(--accent)' : 'var(--text-muted)' }} />
-                  <div>
-                    <div className="text-sm font-semibold text-white">Bass-Safe Vocal Cut</div>
-                    <div className="text-[11px] text-[var(--text-muted)]">Mid/Side center reduction keeping 808s &lt;160 Hz</div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setStudioFx({ vocalCutEnabled: !studioFx.vocalCutEnabled })}
-                  className={`px-3 py-1 rounded-lg text-xs font-semibold transition whitespace-nowrap ${
-                    studioFx.vocalCutEnabled ? 'text-[#0a0b0f]' : 'bg-white/[0.08] text-white/70 hover:text-white'
-                  }`}
-                  style={studioFx.vocalCutEnabled ? { background: 'var(--accent)' } : undefined}
-                >
-                  {studioFx.vocalCutEnabled ? 'On' : 'Off'}
-                </button>
-              </div>
-              <div className="space-y-2.5">
-                <div>
-                  <div className="flex justify-between text-[11px] text-[var(--text-secondary)] mb-1 tabular-nums">
-                    <span>Vocal Reduction Intensity</span>
-                    <span className="font-mono text-white">{Math.round(studioFx.vocalCutAmount * 100)}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.1}
-                    max={1}
-                    step={0.02}
-                    value={studioFx.vocalCutAmount}
-                    onChange={(e) => setStudioFx({ vocalCutAmount: Number(e.target.value), vocalCutEnabled: true })}
-                    className="w-full accent-[var(--accent)]"
-                  />
-                </div>
-                <div className="text-[11px] text-[var(--text-muted)]">
-                  Best for stereo studio mixes where lead vocals sit center-panned.
-                </div>
-              </div>
-            </div>
+            {/* 4. AI Vocal Isolator (Mel-Band / BS-RoFormer) */}
+            <VocalIsolatorControl variant="inline" />
           </div>
 
           {/* Slowed + Reverb inline quick strip */}
@@ -471,7 +427,7 @@ export const StudioFxModal: React.FC = () => {
               </div>
             ) : (
               <div className="text-xs text-[var(--text-secondary)]">
-                Render the active track offline with all enabled EQ, Reverb, Nightcore, Lo-Fi, 8D, and Vocal Cut effects to a lossless 16-bit WAV file.
+                Render the active track offline with all enabled EQ, Reverb, Nightcore, Lo-Fi, and 8D effects to a lossless 16-bit WAV file.
               </div>
             )}
           </div>

@@ -522,8 +522,6 @@ export interface StudioFxConfig {
   lofiEnabled: boolean;
   lofiWarmth: number; // 0 to 1 (default 0.55)
   lofiCrackle: number; // 0 to 0.45 (default 0.18)
-  vocalCutEnabled: boolean;
-  vocalCutAmount: number; // 0 to 1 (default 0.85)
 }
 
 export type CinemaSceneId = 'vinyl' | 'cassette' | 'spectrum' | 'lyrics';
@@ -885,4 +883,72 @@ export interface LyricsCacheEntry {
   sizeBytes: number;
   empty: boolean;
 }
+
+export type StemPlaybackMode = 'full' | 'acapella' | 'instrumental' | 'custom';
+
+export interface StemModelOption {
+  id: string;
+  filename: string;
+  name: string;
+  architecture: 'BS-RoFormer' | 'Mel-Band RoFormer';
+  description: string;
+  approxSizeMB: number;
+  recommended?: boolean;
+}
+
+export interface StemsEngineStatus {
+  installed: boolean;
+  installing: boolean;
+  downloadingModel: boolean;
+  gpuBackend: 'cuda' | 'rocm' | 'cpu';
+  gpuName: string | null;
+  pythonVersion: string | null;
+  audioSeparatorVersion: string | null;
+  ffmpegFound: boolean;
+  venvDir: string;
+  modelsDir: string;
+  cacheDir: string;
+  selectedModel: string;
+  downloadedModels: string[];
+  availableModels: StemModelOption[];
+  cacheBytes: number;
+  cacheCount: number;
+  cacheLimitGb: number;
+  error?: string | null;
+}
+
+export interface StemsSetupProgress {
+  active: boolean;
+  kind: 'install' | 'model' | 'idle';
+  pct: number;
+  step: string;
+  detail?: string;
+  error?: string | null;
+}
+
+export interface StemsJobProgress {
+  trackId: string;
+  status: 'idle' | 'queued' | 'loading-model' | 'separating' | 'saving' | 'ready' | 'error' | 'cancelled';
+  pct: number;
+  stage: string;
+  cached?: boolean;
+  trackHash?: string;
+  vocalsPath?: string | null;
+  instrumentalPath?: string | null;
+  vocalsUrl?: string | null;
+  instrumentalUrl?: string | null;
+  modelFilename?: string;
+  error?: string | null;
+}
+
+export interface CachedStemsResult {
+  cached: boolean;
+  trackHash: string;
+  vocalsPath?: string;
+  instrumentalPath?: string;
+  vocalsUrl?: string;
+  instrumentalUrl?: string;
+  modelFilename?: string;
+}
+
 

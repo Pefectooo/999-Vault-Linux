@@ -111,8 +111,7 @@ export const CinemaVisualizer: React.FC = () => {
     slowedReverb.enabled ||
     studioFx.spatial8DEnabled ||
     studioFx.nightcoreEnabled ||
-    studioFx.lofiEnabled ||
-    studioFx.vocalCutEnabled;
+    studioFx.lofiEnabled;
 
   // Prepare synced lyrics timeline for Stage & subtitle bar
   const timeline = useMemo(() => {
@@ -203,6 +202,17 @@ export const CinemaVisualizer: React.FC = () => {
         return;
       }
       if (e.key === 'Escape') {
+        const ui = useUIStore.getState();
+        if (ui.eqModalOpen) {
+          e.preventDefault();
+          ui.setEqModalOpen(false);
+          return;
+        }
+        if (ui.studioFxOpen) {
+          e.preventDefault();
+          ui.setStudioFxOpen(false);
+          return;
+        }
         e.preventDefault();
         if (document.fullscreenElement) {
           void document.exitFullscreen().catch(() => {});
@@ -223,7 +233,7 @@ export const CinemaVisualizer: React.FC = () => {
         if (document.fullscreenElement) {
           void document.exitFullscreen().catch(() => {});
         } else {
-          void containerRef.current?.requestFullscreen?.().catch(() => {});
+          void document.documentElement.requestFullscreen?.().catch(() => {});
         }
       }
     };
@@ -1013,7 +1023,7 @@ export const CinemaVisualizer: React.FC = () => {
     if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => {});
     } else {
-      void containerRef.current?.requestFullscreen?.().catch(() => {});
+      void document.documentElement.requestFullscreen?.().catch(() => {});
     }
   };
 

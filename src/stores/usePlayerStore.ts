@@ -217,8 +217,6 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     lofiEnabled: false,
     lofiWarmth: 0.55,
     lofiCrackle: 0.18,
-    vocalCutEnabled: false,
-    vocalCutAmount: 0.85,
   },
   currentLyrics: null,
   lyricsLoading: false,
@@ -876,8 +874,6 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       lofiEnabled: false,
       lofiWarmth: 0.55,
       lofiCrackle: 0.18,
-      vocalCutEnabled: false,
-      vocalCutAmount: 0.85,
     };
     const cleanSr = { ...get().slowedReverb, enabled: false };
     audioEngine.setSlowedReverb(cleanSr);

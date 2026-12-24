@@ -37,7 +37,7 @@ export const EqualizerModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+    <div className="fixed inset-0 z-[84] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
       <div className="animate-pop-in w-full max-w-4xl max-h-[90vh] flex flex-col vault-panel bg-[#0f1118] border border-white/12 shadow-2xl overflow-hidden">
         <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--border-subtle)]">
           <div className="flex items-center gap-3">
