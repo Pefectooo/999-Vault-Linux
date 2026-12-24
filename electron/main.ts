@@ -1,0 +1,606 @@
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, Notification, shell } from 'electron';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  registerVaultScheme,
+  registerVaultProtocolHandlers,
+  setAllowedLibraryRoots,
+  allowExtraAudioFile,
+  encodeVaultAudioUrl,
+} from './protocol.js';
+import {
+  setStorageRootDir,
+  getVaultDbPath,
+  ensureAppDirs,
+  readJsonStore,
+  writeJsonStore,
+  exportFullBackup,
+  restoreFullBackup,
+  readLyricsFile,
+  writeLyricsFile,
+  deleteLyricsFile,
+  listLyricsEntries,
+} from './storage.js';
+import { scanLibraryFolders, cancelActiveScan } from './scanner.js';
+import { saveCoverBuffer, resolveCoverFilePath } from './diskCache.js';
+import { proxyApiRequest, downloadRemoteCover } from './apiProxy.js';
+import { MprisService } from './mpris.js';
+import { DiscordRpcClient } from './discordRpc.js';
+import { collectMemoryStats, performMemorySweep } from './memorySweeper.js';
+import { getWaveformSample, saveComputedWaveformPeaks } from './waveformHelper.js';
+import type {
+  AudioTrack,
+  ApiProxyRequest,
+  DiscordStatePayload,
+  M3u8ExportInput,
+  MprisStatePayload,
+} from './types.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const APP_ROOT = path.resolve(__dirname, '..');
+
+// Configure Linux Wayland/X11 compatibility, audio playback & active GC
+app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
+app.commandLine.appendSwitch('enable-features', 'WaylandWindowDecorations');
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+app.commandLine.appendSwitch('js-flags', '--expose-gc');
+
+registerVaultScheme();
+
+let mainWindow: BrowserWindow | null = null;
+let miniWindow: BrowserWindow | null = null;
+let latestMiniState: unknown = null;
+let isQuitting = false;
+
+const discordRpc = new DiscordRpcClient();
+const mprisService = new MprisService((cmd) => {
+  if (cmd.type === 'raise') {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+    return;
+  }
+  if (cmd.type === 'quit') {
+    isQuitting = true;
+    app.quit();
+    return;
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('mpris:command', cmd);
+  }
+});
+
+function getAppIconPath(): string {
+  return path.join(APP_ROOT, 'assets', 'icon.png');
+}
+
+function getPreloadPath(): string {
+  return path.join(__dirname, 'preload.cjs');
+}
+
+function getRendererUrl(query?: Record<string, string>): { isDev: boolean; url?: string; filePath?: string } {
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devUrl) {
+    const u = new URL(devUrl);
+    if (query) {
+      for (const [k, v] of Object.entries(query)) u.searchParams.set(k, v);
+    }
+    return { isDev: true, url: u.toString() };
+  }
+  return { isDev: false, filePath: path.join(APP_ROOT, 'dist', 'index.html') };
+}
+
+function createMainWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 1420,
+    height: 890,
+    minWidth: 1024,
+    minHeight: 680,
+    show: false,
+    backgroundColor: '#08090c',
+    title: '999 Vault',
+    icon: getAppIconPath(),
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: getPreloadPath(),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webviewTag: true,
+      backgroundThrottling: false,
+    },
+  });
+
+  const target = getRendererUrl();
+  if (target.isDev && target.url) {
+    void mainWindow.loadURL(target.url);
+  } else if (target.filePath) {
+    void mainWindow.loadFile(target.filePath);
+  }
+
+  mainWindow.once('ready-to-show', () => {
+    mainWindow?.show();
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('https://') || url.startsWith('http://')) {
+      void shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+    if (miniWindow && !miniWindow.isDestroyed()) {
+      miniWindow.close();
+      miniWindow = null;
+    }
+  });
+}
+
+function openMiniPlayerWindow(): void {
+  if (miniWindow && !miniWindow.isDestroyed()) {
+    miniWindow.focus();
+    return;
+  }
+
+  miniWindow = new BrowserWindow({
+    width: 392,
+    height: 152,
+    minWidth: 320,
+    minHeight: 132,
+    frame: false,
+    resizable: false,
+    alwaysOnTop: true,
+    skipTaskbar: false,
+    backgroundColor: '#0c0d12',
+    title: '999 Vault Mini Player',
+    icon: getAppIconPath(),
+    webPreferences: {
+      preload: getPreloadPath(),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  const target = getRendererUrl({ mode: 'mini' });
+  if (target.isDev && target.url) {
+    void miniWindow.loadURL(target.url);
+  } else if (target.filePath) {
+    void miniWindow.loadFile(target.filePath, { query: { mode: 'mini' } });
+  }
+
+  miniWindow.webContents.once('did-finish-load', () => {
+    if (latestMiniState && miniWindow && !miniWindow.isDestroyed()) {
+      miniWindow.webContents.send('mini:state', latestMiniState);
+    }
+  });
+
+  miniWindow.on('closed', () => {
+    miniWindow = null;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('mini:closed');
+    }
+  });
+}
+
+function registerIpcHandlers(): void {
+  // Dialogs
+  ipcMain.handle('dialog:pickFolders', async () => {
+    const win = mainWindow ?? BrowserWindow.getFocusedWindow();
+    const res = win
+      ? await dialog.showOpenDialog(win, {
+          title: 'Select Music Library Folder(s)',
+          properties: ['openDirectory', 'multiSelections'],
+        })
+      : await dialog.showOpenDialog({
+          title: 'Select Music Library Folder(s)',
+          properties: ['openDirectory', 'multiSelections'],
+        });
+    return res.canceled ? [] : res.filePaths;
+  });
+
+  ipcMain.handle('dialog:pickImageFile', async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'Choose Cover Art Image',
+      properties: ['openFile'],
+      filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }],
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    const srcPath = res.filePaths[0];
+    const buf = await fs.readFile(srcPath);
+    const ext = path.extname(srcPath).replace('.', '').toLowerCase() || 'jpg';
+    const cacheKey = await saveCoverBuffer(buf, ext);
+    const savedPath = (await resolveCoverFilePath(cacheKey)) ?? srcPath;
+    return { cacheKey, mediaUrl: `vault-media://art/${cacheKey}`, filePath: savedPath };
+  });
+
+  ipcMain.handle('dialog:pickAudioFile', async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'Select Local Snippet Audio',
+      properties: ['openFile'],
+      filters: [{ name: 'Audio', extensions: ['mp3', 'wav', 'flac', 'm4a', 'ogg', 'aac', 'opus'] }],
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    const filePath = path.resolve(res.filePaths[0]);
+    allowExtraAudioFile(filePath);
+    return {
+      filePath,
+      fileName: path.basename(filePath),
+      mediaUrl: encodeVaultAudioUrl(filePath),
+    };
+  });
+
+  ipcMain.handle('dialog:pickLrcFile', async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'Import .LRC Lyrics File',
+      properties: ['openFile'],
+      filters: [{ name: 'Lyrics (.lrc / .txt)', extensions: ['lrc', 'txt'] }],
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    const content = await fs.readFile(res.filePaths[0], 'utf8');
+    return { filePath: res.filePaths[0], content };
+  });
+
+  ipcMain.handle('dialog:saveLrcFile', async (_e, defaultName: string, content: string) => {
+    const safeName = defaultName.replace(/[/\\?%*:|"<>]/g, '_');
+    const res = await dialog.showSaveDialog({
+      title: 'Export .LRC Lyrics File',
+      defaultPath: safeName.endsWith('.lrc') ? safeName : `${safeName}.lrc`,
+      filters: [{ name: 'LRC Lyrics', extensions: ['lrc'] }],
+    });
+    if (res.canceled || !res.filePath) return null;
+    await fs.writeFile(res.filePath, content, 'utf8');
+    return res.filePath;
+  });
+
+  ipcMain.handle('dialog:pickM3u8File', async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'Import .M3U8 Playlist',
+      properties: ['openFile'],
+      filters: [{ name: 'M3U8 Playlist', extensions: ['m3u8', 'm3u'] }],
+    });
+    if (res.canceled || !res.filePaths[0]) {
+      return { name: '', paths: [], cancelled: true };
+    }
+    const filePath = res.filePaths[0];
+    const dir = path.dirname(filePath);
+    const raw = await fs.readFile(filePath, 'utf8');
+    const lines = raw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0 && !l.startsWith('#'));
+    const paths = lines.map((line) => {
+      let cleaned = line;
+      if (cleaned.startsWith('file://')) {
+        try {
+          cleaned = decodeURIComponent(new URL(cleaned).pathname);
+        } catch {
+          cleaned = cleaned.replace(/^file:\/\//, '');
+        }
+      }
+      return path.isAbsolute(cleaned) ? cleaned : path.resolve(dir, cleaned);
+    });
+    return { name: path.basename(filePath, path.extname(filePath)), paths, cancelled: false };
+  });
+
+  ipcMain.handle('dialog:saveM3u8File', async (_e, payload: M3u8ExportInput) => {
+    const safe = payload.name.replace(/[/\\?%*:|"<>]/g, '_') || 'playlist';
+    const res = await dialog.showSaveDialog({
+      title: 'Export .M3U8 Playlist',
+      defaultPath: `${safe}.m3u8`,
+      filters: [{ name: 'M3U8 Playlist', extensions: ['m3u8'] }],
+    });
+    if (res.canceled || !res.filePath) return null;
+    const lines = ['#EXTM3U', `#PLAYLIST:${payload.name}`];
+    for (const t of payload.tracks) {
+      lines.push(`#EXTINF:${Math.round(t.duration || -1)},${t.artist} - ${t.title}`);
+      lines.push(t.filePath);
+    }
+    await fs.writeFile(res.filePath, `${lines.join('\n')}\n`, 'utf8');
+    return res.filePath;
+  });
+
+  // Storage & Library
+  ipcMain.handle('storage:read', async (_e, name: string, fallback: unknown) => {
+    return readJsonStore(name, fallback);
+  });
+
+  ipcMain.handle('storage:write', async (_e, name: string, data: unknown) => {
+    if (name === 'library' && data && typeof data === 'object' && 'folders' in data) {
+      const folders = (data as { folders?: string[] }).folders;
+      if (Array.isArray(folders)) setAllowedLibraryRoots(folders);
+    }
+    await writeJsonStore(name, data);
+    return true;
+  });
+
+  ipcMain.handle('storage:getDbPath', () => getVaultDbPath());
+
+  ipcMain.handle('backup:export', async () => {
+    try {
+      const stamp = new Date().toISOString().slice(0, 10);
+      const res = await dialog.showSaveDialog({
+        title: 'Export 999 Vault Backup',
+        defaultPath: `999-vault-backup-${stamp}.json`,
+        filters: [{ name: 'JSON Backup', extensions: ['json'] }],
+      });
+      if (res.canceled || !res.filePath) return { ok: false, cancelled: true };
+      const bundle = await exportFullBackup();
+      await fs.writeFile(res.filePath, JSON.stringify(bundle, null, 2), 'utf8');
+      return { ok: true, filePath: res.filePath };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle('backup:restore', async () => {
+    try {
+      const res = await dialog.showOpenDialog({
+        title: 'Restore 999 Vault Backup',
+        properties: ['openFile'],
+        filters: [{ name: 'JSON Backup', extensions: ['json'] }],
+      });
+      if (res.canceled || !res.filePaths[0]) return { ok: false, cancelled: true };
+      const raw = await fs.readFile(res.filePaths[0], 'utf8');
+      const parsed = JSON.parse(raw) as unknown;
+      const result = await restoreFullBackup(parsed);
+      if (result.ok && result.folders.length > 0) {
+        setAllowedLibraryRoots(result.folders);
+      }
+      return {
+        ok: result.ok,
+        storesRestored: result.storesRestored,
+        lyricsRestored: result.lyricsRestored,
+        error: result.error,
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle(
+    'notifications:trackChange',
+    async (
+      _e,
+      payload: { title: string; artist: string; era?: string | null; artCacheKey?: string | null }
+    ) => {
+      if (!Notification.isSupported()) return false;
+      if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused() && !mainWindow.isMinimized()) {
+        return false;
+      }
+      try {
+        let iconPath = getAppIconPath();
+        if (payload.artCacheKey) {
+          const resolved = await resolveCoverFilePath(payload.artCacheKey);
+          if (resolved) iconPath = resolved;
+        }
+        const icon = nativeImage.createFromPath(iconPath);
+        const body = payload.era ? `${payload.artist} · ${payload.era}` : payload.artist;
+        const notif = new Notification({
+          title: payload.title,
+          body,
+          silent: true,
+          icon: icon.isEmpty() ? undefined : icon,
+        });
+        notif.on('click', () => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            if (mainWindow.isMinimized()) mainWindow.restore();
+            mainWindow.show();
+            mainWindow.focus();
+          }
+        });
+        notif.show();
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  );
+
+  ipcMain.handle('library:setFolders', async (_e, folders: string[]) => {
+    setAllowedLibraryRoots(folders);
+    return true;
+  });
+
+  ipcMain.handle('library:allowExtraAudio', async (_e, filePath: string) => {
+    allowExtraAudioFile(filePath);
+    return encodeVaultAudioUrl(path.resolve(filePath));
+  });
+
+  ipcMain.handle('scanner:scan', async (event, roots: string[], existingTracks: AudioTrack[]) => {
+    setAllowedLibraryRoots(roots);
+    return scanLibraryFolders(roots, existingTracks, event.sender);
+  });
+
+  ipcMain.handle('scanner:cancel', () => {
+    cancelActiveScan();
+  });
+
+  // Lyrics persistence
+  ipcMain.handle('lyrics:read', async (_e, trackId: string, sidecarPath?: string | null) => {
+    return readLyricsFile(trackId, sidecarPath);
+  });
+
+  ipcMain.handle(
+    'lyrics:write',
+    async (_e, trackId: string, content: string, sidecarTargetPath?: string | null) => {
+      return writeLyricsFile(trackId, content, sidecarTargetPath);
+    }
+  );
+
+  ipcMain.handle('lyrics:delete', async (_e, trackId: string) => {
+    await deleteLyricsFile(trackId);
+    return true;
+  });
+
+  ipcMain.handle('lyrics:list', async () => {
+    return listLyricsEntries();
+  });
+
+  // Shell helpers
+  ipcMain.handle('shell:showInFolder', (_e, filePath: string) => {
+    shell.showItemInFolder(path.resolve(filePath));
+  });
+
+  ipcMain.handle('shell:trashItem', async (_e, filePath: string) => {
+    await shell.trashItem(path.resolve(filePath));
+    return true;
+  });
+
+  ipcMain.handle('shell:openExternal', async (_e, url: string) => {
+    if (url.startsWith('https://') || url.startsWith('http://')) {
+      await shell.openExternal(url);
+    }
+  });
+
+  // Network proxy & covers
+  ipcMain.handle('api:proxy', async (_e, req: ApiProxyRequest) => {
+    return proxyApiRequest(req);
+  });
+
+  ipcMain.handle('cover:download', async (_e, url: string) => {
+    return downloadRemoteCover(url);
+  });
+
+  // Waveform peak helper
+  ipcMain.handle('waveform:sample', async (_e, trackId: string, filePath: string, mtimeMs: number) => {
+    return getWaveformSample(trackId, filePath, mtimeMs);
+  });
+
+  ipcMain.handle('waveform:savePeaks', async (_e, trackId: string, mtimeMs: number, peaks: number[]) => {
+    await saveComputedWaveformPeaks(trackId, mtimeMs, peaks);
+    return true;
+  });
+
+  // MPRIS2
+  ipcMain.handle('mpris:update', async (_e, state: MprisStatePayload) => {
+    await mprisService.updateState(state);
+    return mprisService.getStatus();
+  });
+
+  ipcMain.handle('mpris:setEnabled', async (_e, enabled: boolean) => {
+    await mprisService.setEnabled(enabled);
+    return mprisService.getStatus();
+  });
+
+  ipcMain.handle('mpris:status', () => mprisService.getStatus());
+
+  // Discord Rich Presence
+  ipcMain.handle('discord:update', (_e, state: DiscordStatePayload) => {
+    discordRpc.updateActivity(state);
+    return discordRpc.getStatus();
+  });
+
+  ipcMain.handle('discord:status', () => discordRpc.getStatus());
+
+  // Memory telemetry & GC sweep
+  ipcMain.handle('memory:stats', () => collectMemoryStats());
+  ipcMain.handle('memory:sweep', () => performMemorySweep());
+
+  // Mini-player window
+  ipcMain.handle('mini:open', () => {
+    openMiniPlayerWindow();
+    return true;
+  });
+
+  ipcMain.handle('mini:close', () => {
+    if (miniWindow && !miniWindow.isDestroyed()) {
+      miniWindow.close();
+      miniWindow = null;
+    }
+    return true;
+  });
+
+  ipcMain.handle('mini:toggle', () => {
+    if (miniWindow && !miniWindow.isDestroyed()) {
+      miniWindow.close();
+      miniWindow = null;
+      return false;
+    }
+    openMiniPlayerWindow();
+    return true;
+  });
+
+  ipcMain.handle('mini:restoreMain', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+    if (miniWindow && !miniWindow.isDestroyed()) {
+      miniWindow.close();
+      miniWindow = null;
+    }
+  });
+
+  ipcMain.on('mini:syncState', (_e, state: unknown) => {
+    latestMiniState = state;
+    if (miniWindow && !miniWindow.isDestroyed()) {
+      miniWindow.webContents.send('mini:state', state);
+    }
+  });
+
+  ipcMain.on('mini:command', (_e, cmd: unknown) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('mini:command', cmd);
+    }
+  });
+}
+
+// Single-instance lock
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  void app.whenReady().then(async () => {
+    setStorageRootDir(app.getPath('userData'));
+    await ensureAppDirs();
+
+    // Hydrate allowed library folders from persisted store before protocol requests
+    const lib = await readJsonStore<{ folders?: string[]; tracks?: AudioTrack[] }>('library', {});
+    if (Array.isArray(lib.folders)) setAllowedLibraryRoots(lib.folders);
+    if (Array.isArray(lib.tracks)) {
+      for (const t of lib.tracks) {
+        if (Array.isArray(t.customSnippets)) {
+          for (const s of t.customSnippets) {
+            if (s.localPath) allowExtraAudioFile(s.localPath);
+          }
+        }
+      }
+    }
+
+    registerVaultProtocolHandlers();
+    registerIpcHandlers();
+    createMainWindow();
+    void mprisService.start();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
+    });
+  });
+
+  app.on('before-quit', () => {
+    isQuitting = true;
+    mprisService.stop();
+    discordRpc.disconnect();
+  });
+
+  app.on('window-all-closed', () => {
+    if (isQuitting || process.platform !== 'darwin') {
+      app.quit();
+    }
+  });
+}

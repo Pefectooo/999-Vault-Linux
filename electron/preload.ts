@@ -1,0 +1,151 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type {
+  AudioTrack,
+  ApiProxyRequest,
+  DiscordStatePayload,
+  M3u8ExportInput,
+  MprisStatePayload,
+  ScanProgress,
+} from './types.js';
+
+const vaultApi = {
+  isElectron: true,
+  platform: process.platform,
+  toAudioUrl: (filePath: string): string => `vault-audio://stream?path=${encodeURIComponent(filePath)}`,
+  toArtUrl: (cacheKey: string): string => `vault-media://art/${encodeURIComponent(cacheKey)}`,
+
+  dialogs: {
+    pickFolders: (): Promise<string[]> => ipcRenderer.invoke('dialog:pickFolders'),
+    pickImageFile: (): Promise<{ cacheKey: string; mediaUrl: string; filePath: string } | null> =>
+      ipcRenderer.invoke('dialog:pickImageFile'),
+    pickAudioFile: (): Promise<{ filePath: string; fileName: string; mediaUrl: string } | null> =>
+      ipcRenderer.invoke('dialog:pickAudioFile'),
+    pickLrcFile: (): Promise<{ filePath: string; content: string } | null> =>
+      ipcRenderer.invoke('dialog:pickLrcFile'),
+    saveLrcFile: (defaultName: string, content: string): Promise<string | null> =>
+      ipcRenderer.invoke('dialog:saveLrcFile', defaultName, content),
+    pickM3u8File: (): Promise<{ name: string; paths: string[]; cancelled?: boolean }> =>
+      ipcRenderer.invoke('dialog:pickM3u8File'),
+    saveM3u8File: (payload: M3u8ExportInput): Promise<string | null> =>
+      ipcRenderer.invoke('dialog:saveM3u8File', payload),
+  },
+
+  storage: {
+    read: <T>(name: string, fallback: T): Promise<T> =>
+      ipcRenderer.invoke('storage:read', name, fallback),
+    write: <T>(name: string, data: T): Promise<boolean> =>
+      ipcRenderer.invoke('storage:write', name, data),
+    getDbPath: (): Promise<string> => ipcRenderer.invoke('storage:getDbPath'),
+  },
+
+  backup: {
+    export: (): Promise<{ ok: boolean; filePath?: string; cancelled?: boolean; error?: string }> =>
+      ipcRenderer.invoke('backup:export'),
+    restore: (): Promise<{
+      ok: boolean;
+      cancelled?: boolean;
+      storesRestored?: number;
+      lyricsRestored?: number;
+      error?: string;
+    }> => ipcRenderer.invoke('backup:restore'),
+  },
+
+  notifications: {
+    showTrackChange: (payload: {
+      title: string;
+      artist: string;
+      era?: string | null;
+      artCacheKey?: string | null;
+    }): Promise<boolean> => ipcRenderer.invoke('notifications:trackChange', payload),
+  },
+
+  library: {
+    setFolders: (folders: string[]): Promise<boolean> =>
+      ipcRenderer.invoke('library:setFolders', folders),
+    allowExtraAudio: (filePath: string): Promise<string> =>
+      ipcRenderer.invoke('library:allowExtraAudio', filePath),
+    scan: (roots: string[], existingTracks: AudioTrack[]): Promise<AudioTrack[]> =>
+      ipcRenderer.invoke('scanner:scan', roots, existingTracks),
+    cancelScan: (): Promise<void> => ipcRenderer.invoke('scanner:cancel'),
+    onScanProgress: (cb: (progress: ScanProgress) => void): (() => void) => {
+      const listener = (_e: unknown, progress: ScanProgress) => cb(progress);
+      ipcRenderer.on('scanner:progress', listener);
+      return () => ipcRenderer.removeListener('scanner:progress', listener);
+    },
+  },
+
+  lyrics: {
+    read: (trackId: string, sidecarPath?: string | null): Promise<{ content: string; source: 'sidecar' | 'vault' } | null> =>
+      ipcRenderer.invoke('lyrics:read', trackId, sidecarPath),
+    write: (trackId: string, content: string, sidecarTargetPath?: string | null): Promise<string> =>
+      ipcRenderer.invoke('lyrics:write', trackId, content, sidecarTargetPath),
+    delete: (trackId: string): Promise<boolean> => ipcRenderer.invoke('lyrics:delete', trackId),
+    list: (): Promise<Array<{ key: string; fileName: string; sizeBytes: number; empty: boolean }>> =>
+      ipcRenderer.invoke('lyrics:list'),
+  },
+
+  shell: {
+    showInFolder: (filePath: string): Promise<void> => ipcRenderer.invoke('shell:showInFolder', filePath),
+    trashItem: (filePath: string): Promise<boolean> => ipcRenderer.invoke('shell:trashItem', filePath),
+    openExternal: (url: string): Promise<void> => ipcRenderer.invoke('shell:openExternal', url),
+  },
+
+  api: {
+    proxy: (req: ApiProxyRequest) => ipcRenderer.invoke('api:proxy', req),
+    downloadCover: (url: string) => ipcRenderer.invoke('cover:download', url),
+  },
+
+  waveform: {
+    sample: (trackId: string, filePath: string, mtimeMs: number) =>
+      ipcRenderer.invoke('waveform:sample', trackId, filePath, mtimeMs),
+    savePeaks: (trackId: string, mtimeMs: number, peaks: number[]) =>
+      ipcRenderer.invoke('waveform:savePeaks', trackId, mtimeMs, peaks),
+  },
+
+  mpris: {
+    update: (state: MprisStatePayload) => ipcRenderer.invoke('mpris:update', state),
+    setEnabled: (enabled: boolean) => ipcRenderer.invoke('mpris:setEnabled', enabled),
+    status: () => ipcRenderer.invoke('mpris:status'),
+    onCommand: (cb: (cmd: unknown) => void): (() => void) => {
+      const listener = (_e: unknown, cmd: unknown) => cb(cmd);
+      ipcRenderer.on('mpris:command', listener);
+      return () => ipcRenderer.removeListener('mpris:command', listener);
+    },
+  },
+
+  discord: {
+    update: (state: DiscordStatePayload) => ipcRenderer.invoke('discord:update', state),
+    status: () => ipcRenderer.invoke('discord:status'),
+  },
+
+  memory: {
+    stats: () => ipcRenderer.invoke('memory:stats'),
+    sweep: () => ipcRenderer.invoke('memory:sweep'),
+  },
+
+  mini: {
+    open: (): Promise<boolean> => ipcRenderer.invoke('mini:open'),
+    close: (): Promise<boolean> => ipcRenderer.invoke('mini:close'),
+    toggle: (): Promise<boolean> => ipcRenderer.invoke('mini:toggle'),
+    restoreMain: (): Promise<void> => ipcRenderer.invoke('mini:restoreMain'),
+    syncState: (state: unknown): void => ipcRenderer.send('mini:syncState', state),
+    sendCommand: (cmd: unknown): void => ipcRenderer.send('mini:command', cmd),
+    onState: (cb: (state: unknown) => void): (() => void) => {
+      const listener = (_e: unknown, state: unknown) => cb(state);
+      ipcRenderer.on('mini:state', listener);
+      return () => ipcRenderer.removeListener('mini:state', listener);
+    },
+    onCommand: (cb: (cmd: unknown) => void): (() => void) => {
+      const listener = (_e: unknown, cmd: unknown) => cb(cmd);
+      ipcRenderer.on('mini:command', listener);
+      return () => ipcRenderer.removeListener('mini:command', listener);
+    },
+    onClosed: (cb: () => void): (() => void) => {
+      const listener = () => cb();
+      ipcRenderer.on('mini:closed', listener);
+      return () => ipcRenderer.removeListener('mini:closed', listener);
+    },
+  },
+};
+
+contextBridge.exposeInMainWorld('vaultApi', vaultApi);

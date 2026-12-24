@@ -1,0 +1,342 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Home,
+  Library,
+  Heart,
+  CalendarClock,
+  Film,
+  Radio,
+  BarChart3,
+  Settings,
+  FolderPlus,
+  Plus,
+  ListMusic,
+  Search,
+  Sliders,
+  Trash2,
+  ChevronDown,
+  ChevronRight,
+  Upload,
+} from 'lucide-react';
+import { useUIStore } from '../stores/useUIStore';
+import { useLibraryStore } from '../stores/useLibraryStore';
+import { usePlaylistStore } from '../stores/usePlaylistStore';
+import { useThemeStore } from '../stores/useThemeStore';
+import { ERA_STATIONS } from '../constants/eras';
+import type { ActiveView } from '../types';
+
+export const Sidebar: React.FC = () => {
+  const activeView = useUIStore((s) => s.activeView);
+  const activePlaylistId = useUIStore((s) => s.activePlaylistId);
+  const setActiveView = useUIStore((s) => s.setActiveView);
+  const openPlaylist = useUIStore((s) => s.openPlaylist);
+  const setCommandSearchOpen = useUIStore((s) => s.setCommandSearchOpen);
+  const setEqModalOpen = useUIStore((s) => s.setEqModalOpen);
+  const pushToast = useUIStore((s) => s.pushToast);
+
+  const tracks = useLibraryStore((s) => s.tracks);
+  const eraFilter = useLibraryStore((s) => s.eraFilter);
+  const setEraFilter = useLibraryStore((s) => s.setEraFilter);
+  const scanning = useLibraryStore((s) => s.scanning);
+  const addFoldersAndScan = useLibraryStore((s) => s.addFoldersAndScan);
+
+  const playlists = usePlaylistStore((s) => s.playlists);
+  const createPlaylist = usePlaylistStore((s) => s.createPlaylist);
+  const deletePlaylist = usePlaylistStore((s) => s.deletePlaylist);
+  const importPlaylistM3u8 = usePlaylistStore((s) => s.importPlaylistM3u8);
+
+  const sidebarWidth = useThemeStore((s) => s.layout.sidebarWidth);
+  const sidebarLayout = useThemeStore((s) => s.sidebarLayout);
+  const [erasOpen, setErasOpen] = useState(true);
+  const [newPlOpen, setNewPlOpen] = useState(false);
+  const [newPlName, setNewPlName] = useState('');
+
+  const compact = sidebarWidth === 'compact' || sidebarLayout === 'compact';
+  const floating = sidebarLayout === 'floating';
+
+  useEffect(() => {
+    if (compact) setErasOpen(false);
+  }, [compact]);
+
+  if (sidebarWidth === 'hidden') return null;
+  const favCount = tracks.filter((t) => t.isFavorite).length;
+
+  const collectionItems: Array<{ id: ActiveView; label: string; icon: React.ReactNode; badge?: number }> = [
+    { id: 'home', label: 'Home Hub', icon: <Home size={16} /> },
+    { id: 'library', label: 'All Local Tracks', icon: <Library size={16} />, badge: tracks.length || undefined },
+    { id: 'favorites', label: 'Favorites', icon: <Heart size={16} />, badge: favCount || undefined },
+    { id: 'tracker', label: 'Tracker & Timeline', icon: <CalendarClock size={16} /> },
+    { id: 'snippets', label: 'Snippets Vault', icon: <Film size={16} /> },
+    { id: 'radio', label: 'Smart Radio', icon: <Radio size={16} /> },
+    { id: 'stats', label: 'Listening Stats', icon: <BarChart3 size={16} /> },
+  ];
+
+  const handleCreatePlaylist = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newPlName.trim()) return;
+    const pl = createPlaylist(newPlName.trim());
+    setNewPlName('');
+    setNewPlOpen(false);
+    openPlaylist(pl.id);
+    pushToast('Playlist created', pl.name, 'success');
+  };
+
+  const handleScanFolder = async () => {
+    const added = await addFoldersAndScan();
+    if (added > 0) pushToast('Library scanned', `Added ${added} folder(s)`, 'success');
+  };
+
+  const handleImportM3u8 = async () => {
+    const res = await importPlaylistM3u8();
+    if (!res.cancelled && res.playlist) {
+      openPlaylist(res.playlist.id);
+      pushToast('Imported .M3U8 playlist', `${res.matchedCount} track(s) matched`, 'success');
+    }
+  };
+
+  return (
+    <aside
+      className={`theme-surface shrink-0 flex flex-col z-10 select-none py-4 overflow-hidden ${
+        compact ? 'px-2' : 'px-3'
+      } ${
+        floating
+          ? 'my-2.5 ml-2.5 rounded-2xl border border-white/[0.08] shadow-2xl'
+          : 'border-r border-white/[0.06]'
+      }`}
+      style={{
+        width: compact ? '68px' : sidebarWidth === 'wide' ? '296px' : 'var(--sidebar-w, 236px)',
+        background: floating ? 'rgba(13, 15, 22, 0.72)' : 'rgba(9, 10, 14, 0.44)',
+        backdropFilter: 'blur(24px) saturate(1.25)',
+        WebkitBackdropFilter: 'blur(24px) saturate(1.25)',
+      }}
+    >
+      <div className="flex-1 min-h-0 overflow-y-auto pr-0.5 space-y-5">
+        {/* Collection */}
+        <section>
+          {!compact && (
+            <div className="px-2.5 mb-2 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[var(--text-muted)]">
+              Collection
+            </div>
+          )}
+          <nav className="flex flex-col gap-0.5">
+            {collectionItems.map((item) => {
+              const active = activeView === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  title={item.label}
+                  onClick={() => {
+                    if (item.id === 'library') setEraFilter('ALL');
+                    setActiveView(item.id);
+                  }}
+                  className={`flex items-center ${
+                    compact ? 'justify-center px-0' : 'justify-between px-3'
+                  } py-2 rounded-[var(--radius-ui)] text-[13px] font-medium transition ${
+                    active
+                      ? 'bg-white/[0.1] text-white'
+                      : 'text-[var(--text-secondary)] hover:bg-white/[0.05] hover:text-white'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <span style={active ? { color: 'var(--accent)' } : undefined}>{item.icon}</span>
+                    {!compact && <span className="truncate">{item.label}</span>}
+                  </span>
+                  {!compact && item.badge !== undefined && (
+                    <span className="text-[10.5px] font-mono px-1.5 py-0.5 rounded-full bg-white/[0.07] text-[var(--text-muted)]">
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </section>
+
+        {/* Library Eras Tag Grid (Clean tags only; full name on hover tooltip) */}
+        {!compact && (
+          <section>
+            <button
+              type="button"
+              onClick={() => setErasOpen((v) => !v)}
+              className="w-full flex items-center justify-between px-2.5 mb-2 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[var(--text-muted)] hover:text-white transition"
+            >
+              <span>Library Eras (12)</span>
+              {erasOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            </button>
+            {erasOpen && (
+              <div className="grid grid-cols-3 gap-1.5 px-1">
+                {ERA_STATIONS.map((era) => {
+                  const code = era.eraCode!;
+                  const tagLabel = code === 'WIL' ? 'WIL' : era.shortName;
+                  const active = activeView === 'library' && eraFilter === code;
+                  return (
+                    <button
+                      key={era.id}
+                      type="button"
+                      title={`${era.name}${era.dateSpan ? ` (${era.dateSpan})` : ''}`}
+                      onClick={() => {
+                        setEraFilter(active ? 'ALL' : code);
+                        setActiveView('library');
+                      }}
+                      className={`px-1.5 py-1.5 rounded-lg text-[9.5px] font-bold font-mono text-center truncate border transition ${
+                        active
+                          ? 'ring-1 ring-white/40 brightness-125'
+                          : 'hover:brightness-125'
+                      }`}
+                      style={{
+                        background: active ? `${era.accent}36` : `${era.accent}18`,
+                        color: era.accent,
+                        borderColor: active ? `${era.accent}88` : `${era.accent}30`,
+                      }}
+                    >
+                      {tagLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Playlists */}
+        <section>
+          {!compact && (
+            <div className="flex items-center justify-between px-2.5 mb-1.5">
+              <span className="text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[var(--text-muted)]">
+                Playlists
+              </span>
+              <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => void handleImportM3u8()}
+                  className="p-1 rounded hover:bg-white/[0.08] text-[var(--text-muted)] hover:text-white"
+                  title="Import .M3U / .M3U8 Playlist"
+                >
+                  <Upload size={13} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewPlOpen((v) => !v)}
+                  className="p-1 rounded hover:bg-white/[0.08] text-[var(--text-muted)] hover:text-white"
+                  title="Create Playlist"
+                >
+                  <Plus size={14} />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {newPlOpen && !compact && (
+            <form onSubmit={handleCreatePlaylist} className="mb-2 px-1.5">
+              <input
+                autoFocus
+                type="text"
+                value={newPlName}
+                onChange={(e) => setNewPlName(e.target.value)}
+                onKeyDown={(e) => e.key === 'Escape' && setNewPlOpen(false)}
+                placeholder="Playlist name..."
+                className="w-full px-3 py-1.5 rounded-lg bg-white/[0.07] border border-[var(--border-subtle)] text-xs text-white placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
+              />
+            </form>
+          )}
+
+          <div className="space-y-0.5">
+            {playlists.length === 0 && !compact && (
+              <div className="px-2.5 py-2 text-[11px] text-[var(--text-muted)]">
+                No playlists yet. Click + to create one.
+              </div>
+            )}
+            {playlists.map((pl) => {
+              const active = activeView === 'playlist' && activePlaylistId === pl.id;
+              return (
+                <div
+                  key={pl.id}
+                  onClick={() => openPlaylist(pl.id)}
+                  className={`group flex items-center ${
+                    compact ? 'justify-center px-0' : 'justify-between px-2.5'
+                  } py-1.5 rounded-lg cursor-pointer transition ${
+                    active ? 'bg-white/[0.09] text-white' : 'text-[var(--text-secondary)] hover:bg-white/[0.04] hover:text-white'
+                  }`}
+                  title={pl.name}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    {pl.coverUrl ? (
+                      <img src={pl.coverUrl} alt="" className="w-6 h-6 rounded object-cover shrink-0" />
+                    ) : (
+                      <ListMusic size={14} className="shrink-0 text-[var(--text-muted)]" />
+                    )}
+                    {!compact && <span className="text-xs truncate">{pl.name}</span>}
+                  </div>
+                  {!compact && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        deletePlaylist(pl.id);
+                        if (active) setActiveView('library');
+                      }}
+                      className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-rose-500/20 text-[var(--text-muted)] hover:text-rose-400"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      </div>
+
+      {/* Studio Tools pinned bottom */}
+      <div className="pt-3 mt-3 border-t border-[var(--border-subtle)] space-y-1">
+        {!compact && (
+          <div className="px-2.5 mb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--text-muted)]">
+            Studio Tools
+          </div>
+        )}
+        <button
+          type="button"
+          onClick={() => void handleScanFolder()}
+          disabled={scanning}
+          className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
+          title="Scan Music Folder"
+        >
+          <FolderPlus size={15} style={{ color: 'var(--accent)' }} />
+          {!compact && <span>{scanning ? 'Scanning...' : 'Scan Music Folder'}</span>}
+        </button>
+        <button
+          type="button"
+          onClick={() => setCommandSearchOpen(true)}
+          className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
+          title="Command Palette (Ctrl+K)"
+        >
+          <Search size={15} />
+          {!compact && <span>Command Palette</span>}
+        </button>
+        <button
+          type="button"
+          onClick={() => setEqModalOpen(true)}
+          className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
+          title="Equalizer & DSP"
+        >
+          <Sliders size={15} />
+          {!compact && <span>Equalizer &amp; DSP</span>}
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveView('settings')}
+          className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-2 rounded-xl text-xs font-medium transition ${
+            activeView === 'settings'
+              ? 'bg-white/[0.1] text-white'
+              : 'text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06]'
+          }`}
+          title="Settings"
+        >
+          <Settings size={15} style={activeView === 'settings' ? { color: 'var(--accent)' } : undefined} />
+          {!compact && <span>Settings</span>}
+        </button>
+      </div>
+    </aside>
+  );
+};

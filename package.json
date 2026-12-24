@@ -1,0 +1,69 @@
+{
+  "name": "999-vault-linux",
+  "version": "1.0.0",
+  "description": "Native Linux local audio player for massive Juice WRLD libraries",
+  "author": "999 Vault",
+  "license": "MIT",
+  "type": "module",
+  "main": "dist-electron/main.mjs",
+  "scripts": {
+    "dev": "vite",
+    "dev:electron": "concurrently -k \"npm:dev:renderer\" \"wait-on http://localhost:3000 && npm:build:electron && electron --ozone-platform-hint=auto --js-flags=--expose-gc .\"",
+    "dev:renderer": "vite --host 0.0.0.0 --port 3000",
+    "build:electron": "node scripts/build-electron.mjs",
+    "build:renderer": "vite build",
+    "build": "vite build",
+    "build:linux": "npm run build:electron && npm run build:renderer && electron-builder --linux dir",
+    "start": "npm run build && electron --ozone-platform-hint=auto --js-flags=--expose-gc .",
+    "lint": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.electron.json",
+    "test": "vitest run",
+    "generate:icon": "node scripts/generate-icon.mjs"
+  },
+  "dependencies": {
+    "@particle/dbus-next": "^0.11.4",
+    "@tanstack/react-virtual": "^3.15.4",
+    "lucide-react": "^1.96.0",
+    "music-metadata": "^13.6.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zustand": "^5.1.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "concurrently": "^9.0.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.8.0",
+    "vite": "^8.4.5",
+    "vitest": "^3.0.0",
+    "wait-on": "^8.0.0"
+  },
+  "build": {
+    "appId": "io.vault999.linux",
+    "productName": "999 Vault",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "linux": {
+      "target": [
+        "dir"
+      ],
+      "category": "AudioVideo",
+      "icon": "assets/icon.png",
+      "executableName": "999-vault-linux"
+    }
+  }
+}

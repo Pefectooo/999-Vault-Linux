@@ -1,0 +1,638 @@
+import { vaultApi } from '../utils/vaultBridge';
+import { LRUCache } from '../utils/lruCache';
+import { registerCache } from '../utils/memoryManager';
+import { parseJuiceWrldLyrics, parseLrc, type JuiceWrldLyricsPayload } from '../utils/lrcParser';
+import {
+  buildSearchQueryFromTrack,
+  cleanTrackTitle,
+  extractAlternateTitles,
+  extractVersionHint,
+  normalizeText,
+  scoreTitleMatch,
+} from '../utils/fuzzyMatch';
+import type {
+  AlternateCover,
+  AudioTrack,
+  DailySongEntry,
+  JuiceWrldSongDetail,
+  OnThisDayItem,
+  ParsedLyrics,
+  TrackerCatalogSong,
+  TrackSnippet,
+  TrackStatus,
+} from '../types';
+
+const BASE_URL = 'https://juicewrld.io/api/v1';
+
+const apiMemCache = new LRUCache<string, unknown>({
+  maxEntries: 200,
+  ttlMs: 10 * 60 * 1000,
+});
+
+registerCache({
+  name: 'juicewrld-api',
+  size: () => apiMemCache.size,
+  bytes: () => apiMemCache.size * 4096,
+  prune: (aggressive) => apiMemCache.pruneExpired() + (aggressive ? apiMemCache.trimToRatio(0.4) : 0),
+});
+
+async function fetchJson<T>(pathWithQuery: string, ttlMs = 10 * 60 * 1000, bypassCache = false): Promise<T | null> {
+  const url = `${BASE_URL}${pathWithQuery}`;
+  if (!bypassCache) {
+    const cached = apiMemCache.get(url);
+    if (cached !== undefined) return cached as T;
+  }
+
+  const res = await vaultApi.api.proxy({
+    url,
+    ttlMs,
+    bypassCache,
+    provider: 'juicewrld',
+  });
+
+  if (!res.ok) return null;
+  try {
+    const json = JSON.parse(res.body) as T;
+    apiMemCache.set(url, json, ttlMs);
+    return json;
+  } catch {
+    return null;
+  }
+}
+
+export type SearchSongHit = TrackerCatalogSong;
+
+export async function searchJuiceWrldSongs(query: string, limit = 15): Promise<SearchSongHit[]> {
+  const q = query.trim();
+  if (q.length < 2) return [];
+  const data = await fetchJson<{ data?: { songs?: SearchSongHit[] } }>(
+    `/search?q=${encodeURIComponent(q)}&limit=${Math.min(50, limit)}`
+  );
+  if (data?.data?.songs && data.data.songs.length > 0) {
+    return data.data.songs;
+  }
+  const list = await fetchJson<{ data?: SearchSongHit[] }>(
+    `/songs?q=${encodeURIComponent(q)}&limit=${Math.min(50, limit)}`
+  );
+  return list?.data ?? [];
+}
+
+export async function getJuiceWrldSongDetail(songId: string): Promise<JuiceWrldSongDetail | null> {
+  if (!songId) return null;
+  const res = await fetchJson<{ data?: JuiceWrldSongDetail }>(`/songs/${encodeURIComponent(songId)}`);
+  return res?.data ?? null;
+}
+
+export async function searchJuiceWrldSongsWithAlts(
+  query: string,
+  limit = 15
+): Promise<SearchSongHit[]> {
+  const hits = await searchJuiceWrldSongs(query, limit);
+  if (hits.length === 0) return [];
+  const topIds = hits.slice(0, 6).map((h) => h.id);
+  const details = await Promise.all(
+    topIds.map((id) => getJuiceWrldSongDetail(id).catch(() => null))
+  );
+  const byId = new Map<string, string[]>();
+  for (const d of details) {
+    if (d) byId.set(d.id, extractAlternateTitles(d));
+  }
+  return hits.map((h) => ({
+    ...h,
+    altTitles: byId.get(h.id) ?? extractAlternateTitles(h),
+  }));
+}
+
+export async function matchLocalTrackToJuiceWrld(
+  track: Pick<AudioTrack, 'title' | 'fileName' | 'duration' | 'juicewrldId'>,
+  opts?: { forceSearch?: boolean }
+): Promise<{ hit: SearchSongHit; detail: JuiceWrldSongDetail; confidence: number } | null> {
+  if (!opts?.forceSearch && track.juicewrldId) {
+    const detail = await getJuiceWrldSongDetail(track.juicewrldId);
+    if (detail) {
+      return {
+        hit: {
+          id: detail.id,
+          title: detail.title,
+          url: detail.url,
+          status: detail.status,
+          era: detail.era,
+          project: detail.project,
+          family: detail.family,
+          versionLabel: detail.versionLabel,
+          dates: detail.dates,
+          duration: detail.duration,
+          cover: detail.cover,
+          hasAudio: detail.hasAudio,
+          hasLyrics: detail.hasLyrics,
+          altTitles: extractAlternateTitles(detail),
+        },
+        detail,
+        confidence: 1,
+      };
+    }
+  }
+
+  const q1 = buildSearchQueryFromTrack(track.title, track.fileName);
+  const q2 = cleanTrackTitle(track.fileName);
+  const queries: string[] = [];
+  if (q1.length >= 2) queries.push(q1);
+  if (q2.length >= 2 && normalizeText(q2) !== normalizeText(q1)) queries.push(q2);
+  if (queries.length === 0) return null;
+
+  const seenHits = new Map<string, SearchSongHit>();
+  const apiOrder: SearchSongHit[] = [];
+
+  for (const q of queries) {
+    const batch = await searchJuiceWrldSongs(q, 15);
+    for (const h of batch) {
+      if (!seenHits.has(h.id)) {
+        seenHits.set(h.id, h);
+        apiOrder.push(h);
+      }
+    }
+    if (apiOrder.length >= 3) break;
+  }
+
+  // Prefix fallback (e.g. "NLMB What I Claim" -> "What I Claim")
+  if (apiOrder.length === 0 && q1.split(' ').length >= 3) {
+    const dropped = q1.split(' ').slice(1).join(' ');
+    if (dropped.length >= 2) {
+      const batch = await searchJuiceWrldSongs(dropped, 15);
+      for (const h of batch) {
+        if (!seenHits.has(h.id)) {
+          seenHits.set(h.id, h);
+          apiOrder.push(h);
+        }
+      }
+    }
+  }
+
+  if (apiOrder.length === 0) return null;
+
+  const versionHint = extractVersionHint(`${track.title} ${track.fileName}`);
+
+  // NEVER discard hits before inspecting altTitles: take top 3 raw API rank + top 2 title-scored (max 4 unique)
+  const titleScored = apiOrder
+    .map((hit) => ({
+      hit,
+      roughScore: Math.max(
+        ...queries.map((q) =>
+          scoreTitleMatch(q, hit.title, extractAlternateTitles(hit), track.duration || null, hit.duration?.seconds ?? null)
+        )
+      ),
+    }))
+    .sort((a, b) => b.roughScore - a.roughScore);
+
+  const candidateIds: string[] = [];
+  const pushId = (id: string) => {
+    if (!candidateIds.includes(id) && candidateIds.length < 4) candidateIds.push(id);
+  };
+  for (const h of apiOrder.slice(0, 3)) pushId(h.id);
+  for (const s of titleScored.slice(0, 2)) pushId(s.hit.id);
+
+  const details = await Promise.all(
+    candidateIds.map((id) => getJuiceWrldSongDetail(id).catch(() => null))
+  );
+
+  let bestResult: { hit: SearchSongHit; detail: JuiceWrldSongDetail; confidence: number } | null = null;
+  for (const detail of details) {
+    if (!detail) continue;
+    const alts = extractAlternateTitles(detail);
+    let score = 0;
+    for (const q of queries) {
+      const sc = scoreTitleMatch(q, detail.title, alts, track.duration || null, detail.duration?.seconds ?? null);
+      if (sc > score) score = sc;
+    }
+    if (versionHint) {
+      const hitText = `${detail.title} ${detail.versionLabel ?? ''}`.toLowerCase();
+      if (hitText.includes(versionHint)) score = Math.min(1, score + 0.08);
+    }
+    const hit = seenHits.get(detail.id) ?? {
+      id: detail.id,
+      title: detail.title,
+      url: detail.url,
+      status: detail.status,
+      era: detail.era,
+      project: detail.project,
+      family: detail.family,
+      versionLabel: detail.versionLabel,
+      dates: detail.dates,
+      duration: detail.duration,
+      cover: detail.cover,
+      hasAudio: detail.hasAudio,
+      hasLyrics: detail.hasLyrics,
+      altTitles: alts,
+    };
+    if (!bestResult || score > bestResult.confidence) {
+      bestResult = { hit: { ...hit, altTitles: alts }, detail: { ...detail, altTitles: alts }, confidence: score };
+    }
+  }
+
+  if (!bestResult || bestResult.confidence < 0.5) return null;
+  return bestResult;
+}
+
+export async function fetchJuiceWrldLyrics(songId: string): Promise<ParsedLyrics | null> {
+  if (!songId) return null;
+  const jsonRes = await fetchJson<{ data?: JuiceWrldLyricsPayload }>(
+    `/songs/${encodeURIComponent(songId)}/lyrics`,
+    30 * 60 * 1000
+  );
+  if (jsonRes?.data && (jsonRes.data.lines?.length || jsonRes.data.plain)) {
+    return parseJuiceWrldLyrics(jsonRes.data);
+  }
+  const lrcRes = await vaultApi.api.proxy({
+    url: `${BASE_URL}/songs/${encodeURIComponent(songId)}/lyrics?format=lrc`,
+    ttlMs: 30 * 60 * 1000,
+    provider: 'juicewrld',
+  });
+  if (lrcRes.ok && lrcRes.body.trim().length > 0) {
+    return parseLrc(lrcRes.body, 'juicewrld');
+  }
+  return null;
+}
+
+/**
+ * Strictly song-specific cover fetcher: verifies every returned cover's songId matches songId
+ * so covers from unrelated tracks can never bleed into the Cover Picker.
+ */
+export async function fetchJuiceWrldCovers(songId: string): Promise<AlternateCover[]> {
+  if (!songId) return [];
+  interface RawCover {
+    id: number;
+    songId: string;
+    artist?: string;
+    credit?: string;
+    official?: boolean;
+    image: string;
+    width?: number;
+    height?: number;
+    tags?: string[];
+  }
+  const res = await fetchJson<{ data?: RawCover[] }>(
+    `/covers?song=${encodeURIComponent(songId)}&limit=50`,
+    30 * 60 * 1000
+  );
+  if (!res?.data) return [];
+  const seen = new Set<string>();
+  const covers: AlternateCover[] = [];
+  for (const c of res.data) {
+    // STRICT song-ID validation
+    if (c.songId && c.songId !== songId) continue;
+    if (!c.image || seen.has(c.image)) continue;
+    seen.add(c.image);
+    covers.push({
+      id: `jw-cover-${songId}-${c.id}`,
+      songId: c.songId || songId,
+      url: c.image,
+      artist: c.artist,
+      credit: c.credit,
+      official: Boolean(c.official),
+      tags: c.tags ?? [],
+      width: c.width,
+      height: c.height,
+      source: 'juicewrld',
+    });
+  }
+  return covers;
+}
+
+export async function fetchJuiceWrldEraCover(eraCode: string): Promise<AlternateCover | null> {
+  if (!eraCode) return null;
+  const res = await fetchJson<{ data?: { code: string; name: string; cover: string | null } }>(
+    `/eras/${encodeURIComponent(eraCode.toLowerCase())}`,
+    60 * 60 * 1000
+  );
+  if (!res?.data?.cover) return null;
+  return {
+    id: `era-fallback-${res.data.code}`,
+    url: res.data.cover,
+    credit: `Era Cover · ${res.data.name}`,
+    official: false,
+    tags: ['Era Fallback'],
+    source: 'era-fallback',
+  };
+}
+
+export async function fetchJuiceWrldSnippets(songId: string): Promise<TrackSnippet[]> {
+  if (!songId) return [];
+  interface RawSnippet {
+    id: string;
+    title: string;
+    url: string;
+    tags?: string[];
+    tagLabels?: string[];
+    category?: string;
+    kind?: 'audio' | 'video';
+    uploaded?: boolean;
+    date?: { text?: string } | null;
+    poster?: string | null;
+    songs?: string[];
+  }
+  const res = await fetchJson<{ data?: RawSnippet[] }>(
+    `/snippets?song=${encodeURIComponent(songId)}&limit=50`,
+    20 * 60 * 1000
+  );
+  if (!res?.data) return [];
+  return res.data.map((s) => ({
+    id: s.id,
+    title: s.title,
+    url: s.url,
+    tags: s.tags ?? [],
+    tagLabels: s.tagLabels ?? [],
+    category: s.category ?? 'Snippet',
+    kind: s.kind === 'audio' ? 'audio' : 'video',
+    uploaded: Boolean(s.uploaded),
+    dateText: s.date?.text ?? null,
+    poster: s.poster ?? null,
+    songs: s.songs ?? [],
+  }));
+}
+
+export async function fetchAllSnippets(params: {
+  kind?: 'audio' | 'video';
+  q?: string;
+  limit?: number;
+  offset?: number;
+  bypassCache?: boolean;
+}): Promise<{ snippets: TrackSnippet[]; total: number; hasMore: boolean }> {
+  const qs = new URLSearchParams();
+  if (params.kind) qs.set('kind', params.kind);
+  if (params.q && params.q.trim().length >= 2) qs.set('q', params.q.trim());
+  qs.set('limit', String(Math.min(100, params.limit ?? 36)));
+  qs.set('offset', String(Math.max(0, params.offset ?? 0)));
+
+  interface RawSnippet {
+    id: string;
+    title: string;
+    url: string;
+    tags?: string[];
+    tagLabels?: string[];
+    category?: string;
+    kind?: 'audio' | 'video';
+    uploaded?: boolean;
+    date?: { text?: string } | null;
+    poster?: string | null;
+    songs?: string[];
+  }
+
+  const res = await fetchJson<{
+    data?: RawSnippet[];
+    meta?: { total: number; next: string | null };
+  }>(`/snippets?${qs.toString()}`, 10 * 60 * 1000, params.bypassCache);
+
+  const list = res?.data ?? [];
+  return {
+    snippets: list.map((s) => ({
+      id: s.id,
+      title: s.title,
+      url: s.url,
+      tags: s.tags ?? [],
+      tagLabels: s.tagLabels ?? [],
+      category: s.category ?? 'Snippet',
+      kind: s.kind === 'audio' ? 'audio' : 'video',
+      uploaded: Boolean(s.uploaded),
+      dateText: s.date?.text ?? null,
+      poster: s.poster ?? null,
+      songs: s.songs ?? [],
+    })),
+    total: res?.meta?.total ?? list.length,
+    hasMore: Boolean(res?.meta?.next),
+  };
+}
+
+export async function fetchTrackerSongsPage(params: {
+  q?: string;
+  status?: TrackStatus | 'ALL';
+  era?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<{ songs: TrackerCatalogSong[]; total: number; hasMore: boolean }> {
+  const qs = new URLSearchParams();
+  if (params.q && params.q.trim().length >= 2) qs.set('q', params.q.trim());
+  if (params.status && params.status !== 'ALL') qs.set('status', params.status);
+  if (params.era && params.era !== 'ALL') qs.set('era', params.era);
+  qs.set('limit', String(Math.min(200, params.limit ?? 100)));
+  qs.set('offset', String(Math.max(0, params.offset ?? 0)));
+
+  const res = await fetchJson<{
+    data?: TrackerCatalogSong[];
+    meta?: { total: number; next: string | null };
+  }>(`/songs?${qs.toString()}`, 10 * 60 * 1000);
+
+  return {
+    songs: res?.data ?? [],
+    total: res?.meta?.total ?? (res?.data?.length ?? 0),
+    hasMore: Boolean(res?.meta?.next),
+  };
+}
+
+export async function fetchDailySong(): Promise<DailySongEntry | null> {
+  const res = await fetchJson<{ data?: DailySongEntry[] }>('/daily?limit=3', 15 * 60 * 1000);
+  return res?.data?.[0] ?? null;
+}
+
+export function filterStrictOnThisDaySongs(
+  songs: TrackerCatalogSong[],
+  date = new Date()
+): OnThisDayItem[] {
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const dd = String(date.getDate()).padStart(2, '0');
+  const targetMmDd = `${mm}-${dd}`;
+  const currentYear = date.getFullYear();
+
+  const matches: OnThisDayItem[] = [];
+  const seenKeys = new Map<string, number>();
+
+  for (const song of songs) {
+    // STRICT: Only Recorded or Released dates. Never Leaked/Surfaced-only. Zero ±day fuzziness.
+    const candidates: Array<{ kind: 'Recorded' | 'Released'; raw: { date: string | null; text: string } | null }> = [
+      { kind: 'Released', raw: song.dates?.released ?? null },
+      { kind: 'Recorded', raw: song.dates?.recorded ?? null },
+    ];
+    for (const ev of candidates) {
+      const iso = ev.raw?.date;
+      if (!iso || iso.length < 10) continue;
+      const year = parseInt(iso.slice(0, 4), 10);
+      if (Number.isNaN(year) || year >= currentYear) continue;
+      if (iso.slice(5, 10) !== targetMmDd) continue;
+
+      const dedupeKey = `${(song.family || normalizeText(song.title) || song.id).toLowerCase()}:${year}`;
+      const isSession = song.status === 'session' || /\bsessions?\b/i.test(song.id);
+      const existingIdx = seenKeys.get(dedupeKey);
+
+      const entry: OnThisDayItem = {
+        song,
+        eventKind: ev.kind,
+        year,
+        dateText: ev.raw!.text,
+        exactMatch: true,
+      };
+
+      if (existingIdx === undefined) {
+        seenKeys.set(dedupeKey, matches.length);
+        matches.push(entry);
+      } else if (!isSession && /\bsessions?\b/i.test(matches[existingIdx]!.song.id)) {
+        // Prefer main song entry over linked session duplicate
+        matches[existingIdx] = entry;
+      }
+      break;
+    }
+  }
+
+  return matches.sort((a, b) => a.year - b.year || a.song.title.localeCompare(b.song.title)).slice(0, 12);
+}
+
+export async function fetchAllCatalogSongsCached(): Promise<TrackerCatalogSong[]> {
+  const cacheKey = 'catalog-all-songs';
+  const ttl24h = 24 * 60 * 60 * 1000;
+  const cached = apiMemCache.get(cacheKey);
+  if (cached) return cached as TrackerCatalogSong[];
+
+  const pool: TrackerCatalogSong[] = [];
+  const first = await fetchJson<{ data?: TrackerCatalogSong[]; meta?: { total: number; next: string | null } }>(
+    '/songs?limit=200&offset=0',
+    ttl24h
+  );
+  if (!first?.data) return [];
+  pool.push(...first.data);
+
+  const total = first.meta?.total ?? first.data.length;
+  const remainingOffsets: number[] = [];
+  for (let off = 200; off < total && off < 4000; off += 200) {
+    remainingOffsets.push(off);
+  }
+
+  // Polite batches of 4 concurrent cached pages
+  for (let i = 0; i < remainingOffsets.length; i += 4) {
+    const batch = remainingOffsets.slice(i, i + 4);
+    const pages = await Promise.all(
+      batch.map((off) =>
+        fetchJson<{ data?: TrackerCatalogSong[] }>(`/songs?limit=200&offset=${off}`, ttl24h)
+      )
+    );
+    for (const p of pages) {
+      if (p?.data) pool.push(...p.data);
+    }
+  }
+
+  apiMemCache.set(cacheKey, pool, ttl24h);
+  return pool;
+}
+
+export async function fetchOnThisDaySongs(date = new Date()): Promise<OnThisDayItem[]> {
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const dd = String(date.getDate()).padStart(2, '0');
+  const targetMmDd = `${mm}-${dd}`;
+  const cacheKey = `otd-strict:${targetMmDd}`;
+  const ttl24h = 24 * 60 * 60 * 1000;
+  const cached = apiMemCache.get(cacheKey);
+  if (cached) return cached as OnThisDayItem[];
+
+  const pool = await fetchAllCatalogSongsCached();
+  if (pool.length === 0) return [];
+
+  const final = filterStrictOnThisDaySongs(pool, date);
+  apiMemCache.set(cacheKey, final, ttl24h);
+  return final;
+}
+
+function slugifyPerson(name: string): string {
+  return name
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+export async function fetchJuiceWrldPersonCredits(
+  name: string,
+  slug?: string,
+  role?: 'producer' | 'engineer'
+): Promise<TrackerCatalogSong[]> {
+  const targetName = name.trim();
+  if (!targetName) return [];
+
+  const trySlugs: string[] = [];
+  if (slug) trySlugs.push(slug);
+
+  // Resolve exact slug via /search?q= people results when slug not explicitly known
+  if (trySlugs.length === 0) {
+    const searchRes = await fetchJson<{
+      data?: { people?: Array<{ slug: string; name: string }> };
+    }>(`/search?q=${encodeURIComponent(targetName)}&limit=10`, 30 * 60 * 1000);
+    const people = searchRes?.data?.people ?? [];
+    const exact = people.find((p) => p.name.toLowerCase() === targetName.toLowerCase());
+    if (exact?.slug) trySlugs.push(exact.slug);
+    else if (people[0]?.slug) trySlugs.push(people[0].slug);
+  }
+
+  const fallbackSlug = slugifyPerson(targetName);
+  if (fallbackSlug && !trySlugs.includes(fallbackSlug)) trySlugs.push(fallbackSlug);
+
+  interface RawCreditSong extends TrackerCatalogSong {
+    roles?: string[];
+  }
+
+  for (const s of trySlugs) {
+    const personRes = await fetchJson<{
+      data?: { credits?: RawCreditSong[] };
+    }>(`/people/${encodeURIComponent(s)}`, 30 * 60 * 1000);
+    const credits = personRes?.data?.credits;
+    if (Array.isArray(credits) && credits.length > 0) {
+      if (role) {
+        const filtered = credits.filter(
+          (c) => !Array.isArray(c.roles) || c.roles.some((r) => r.toLowerCase().includes(role))
+        );
+        if (filtered.length > 0) return filtered;
+      }
+      return credits;
+    }
+  }
+
+  // Fallback query against /songs?q=
+  const fallback = await fetchTrackerSongsPage({ q: targetName, limit: 200, offset: 0 });
+  return fallback.songs;
+}
+
+export function filterCatalogByDate(
+  songs: TrackerCatalogSong[],
+  dateValue: string,
+  kind: 'recordedDate' | 'releaseDate'
+): TrackerCatalogSong[] {
+  const needle = dateValue.trim().toLowerCase();
+  if (!needle) return [];
+  const isoMatch = /^\d{4}-\d{2}(-\d{2})?/.exec(needle)?.[0] ?? null;
+
+  return songs.filter((s) => {
+    const candidates =
+      kind === 'recordedDate'
+        ? [s.dates?.recorded]
+        : [s.dates?.released, s.dates?.surfaced];
+    for (const c of candidates) {
+      if (!c) continue;
+      if (isoMatch && c.date && c.date.toLowerCase().startsWith(isoMatch)) return true;
+      if (c.text && c.text.toLowerCase() === needle) return true;
+      if (c.text && needle.length >= 5 && c.text.toLowerCase().includes(needle)) return true;
+      if (c.date && needle.length >= 4 && c.date.toLowerCase() === needle) return true;
+    }
+    return false;
+  });
+}
+
+export async function fetchJuiceWrldExternalLinks(
+  songId: string
+): Promise<Array<{ platform: string; url: string; title: string; plays?: number }>> {
+  if (!songId) return [];
+  const res = await fetchJson<{
+    data?: Array<{ platform: string; url: string; title: string; plays?: number }>;
+  }>(`/songs/${encodeURIComponent(songId)}/links`, 30 * 60 * 1000);
+  return res?.data ?? [];
+}
+
+export async function checkJuiceWrldHealth(): Promise<{ ok: boolean; updatedAt?: string }> {
+  const res = await fetchJson<{ data?: { updatedAt?: string } }>('', 60 * 1000, true);
+  return { ok: Boolean(res?.data), updatedAt: res?.data?.updatedAt };
+}

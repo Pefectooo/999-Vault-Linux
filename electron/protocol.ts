@@ -1,0 +1,391 @@
+import { protocol } from 'electron';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import { parseFile } from 'music-metadata';
+import { resolveCoverFilePath, saveCoverBuffer } from './diskCache.js';
+
+export const AUDIO_EXTENSIONS = new Set(['.mp3', '.wav', '.flac', '.m4a', '.ogg', '.aac', '.opus']);
+const IMAGE_MIME: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+};
+
+function detectImageMime(buffer: Buffer, fallbackExt: string): string {
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    buffer.length >= 4 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47
+  ) {
+    return 'image/png';
+  }
+  if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  if (buffer.length >= 3 && buffer.subarray(0, 3).toString('ascii') === 'GIF') {
+    return 'image/gif';
+  }
+  return IMAGE_MIME[fallbackExt.toLowerCase()] ?? 'image/jpeg';
+}
+
+const AUDIO_MIME: Record<string, string> = {
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.flac': 'audio/flac',
+  '.m4a': 'audio/mp4',
+  '.ogg': 'audio/ogg',
+  '.aac': 'audio/aac',
+  '.opus': 'audio/opus',
+};
+
+const allowedRoots = new Set<string>();
+const allowedExtraFiles = new Set<string>();
+
+export function setAllowedLibraryRoots(roots: string[]): void {
+  allowedRoots.clear();
+  for (const r of roots) {
+    if (r) allowedRoots.add(path.resolve(r));
+  }
+}
+
+export function allowExtraAudioFile(filePath: string): void {
+  allowedExtraFiles.add(path.resolve(filePath));
+}
+
+export function isPathAllowed(targetPath: string): boolean {
+  const resolved = path.resolve(targetPath);
+  if (allowedExtraFiles.has(resolved)) return true;
+  if (allowedRoots.size === 0) return false;
+  for (const root of allowedRoots) {
+    if (resolved === root || resolved.startsWith(root + path.sep)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function decodeBase64UrlPath(encoded: string): string {
+  const base64 = encoded.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+  return Buffer.from(padded, 'base64').toString('utf8');
+}
+
+export function encodeBase64UrlPath(filePath: string): string {
+  return Buffer.from(filePath, 'utf8')
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+}
+
+export function encodeVaultAudioUrl(filePath: string): string {
+  return `vault-audio://stream?path=${encodeURIComponent(filePath)}`;
+}
+
+export function getAudioMimeType(filePath: string): string {
+  return AUDIO_MIME[path.extname(filePath).toLowerCase()] ?? 'application/octet-stream';
+}
+
+export function registerVaultScheme(): void {
+  protocol.registerSchemesAsPrivileged([
+    {
+      scheme: 'vault-audio',
+      privileges: {
+        standard: true,
+        secure: true,
+        supportFetchAPI: true,
+        stream: true,
+        corsEnabled: true,
+      },
+    },
+    {
+      scheme: 'vault-media',
+      privileges: {
+        standard: true,
+        secure: true,
+        supportFetchAPI: true,
+        stream: true,
+        corsEnabled: true,
+      },
+    },
+  ]);
+}
+
+function createAbortableWebStream(
+  filePath: string,
+  options: { start?: number; end?: number },
+  signal?: AbortSignal
+): ReadableStream<Uint8Array> {
+  const nodeStream = fs.createReadStream(filePath, {
+    ...options,
+    highWaterMark: 128 * 1024,
+  });
+
+  const cleanup = () => {
+    if (!nodeStream.destroyed) nodeStream.destroy();
+  };
+
+  if (signal) {
+    if (signal.aborted) {
+      cleanup();
+    } else {
+      signal.addEventListener('abort', cleanup, { once: true });
+      nodeStream.once('close', () => signal.removeEventListener('abort', cleanup));
+    }
+  }
+
+  const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
+  const reader = webStream.getReader();
+
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          controller.close();
+          cleanup();
+          return;
+        }
+        controller.enqueue(value);
+      } catch (err) {
+        cleanup();
+        controller.error(err);
+      }
+    },
+    cancel() {
+      cleanup();
+      void reader.cancel().catch(() => {});
+    },
+  });
+}
+
+async function handleAudioFileStream(
+  filePath: string,
+  request: Request,
+  corsHeaders: Record<string, string>
+): Promise<Response> {
+  const ext = path.extname(filePath).toLowerCase();
+  if (!AUDIO_EXTENSIONS.has(ext) || !isPathAllowed(filePath)) {
+    return new Response('Forbidden audio path', { status: 403, headers: corsHeaders });
+  }
+
+  let stat: fs.Stats;
+  try {
+    stat = await fsp.stat(filePath);
+  } catch {
+    return new Response('Audio file not found', { status: 404, headers: corsHeaders });
+  }
+  if (!stat.isFile()) {
+    return new Response('Audio file not found', { status: 404, headers: corsHeaders });
+  }
+
+  const totalSize = stat.size;
+  const mimeType = getAudioMimeType(filePath);
+  const rangeHeader = request.headers.get('range');
+
+  if (request.method === 'HEAD') {
+    return new Response(null, {
+      status: 200,
+      headers: {
+        ...corsHeaders,
+        'Content-Type': mimeType,
+        'Content-Length': String(totalSize),
+        'Accept-Ranges': 'bytes',
+      },
+    });
+  }
+
+  if (rangeHeader) {
+    const match = /bytes=(\d*)-(\d*)/.exec(rangeHeader);
+    if (match) {
+      const start = match[1] ? parseInt(match[1], 10) : 0;
+      const requestedEnd = match[2] ? parseInt(match[2], 10) : totalSize - 1;
+      const end = Math.min(requestedEnd, totalSize - 1);
+
+      if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= totalSize) {
+        return new Response(null, {
+          status: 416,
+          headers: {
+            ...corsHeaders,
+            'Content-Range': `bytes */${totalSize}`,
+          },
+        });
+      }
+
+      const chunkSize = end - start + 1;
+      const stream = createAbortableWebStream(filePath, { start, end }, request.signal);
+      return new Response(stream, {
+        status: 206,
+        headers: {
+          ...corsHeaders,
+          'Content-Type': mimeType,
+          'Content-Length': String(chunkSize),
+          'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+          'Accept-Ranges': 'bytes',
+          'Cache-Control': 'no-cache',
+        },
+      });
+    }
+  }
+
+  const stream = createAbortableWebStream(filePath, {}, request.signal);
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      ...corsHeaders,
+      'Content-Type': mimeType,
+      'Content-Length': String(totalSize),
+      'Accept-Ranges': 'bytes',
+    },
+  });
+}
+
+export function extractVaultAudioPath(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.hostname === 'stream') {
+      const qPath = parsed.searchParams.get('path');
+      return qPath ? qPath : null;
+    }
+    // Support vault-audio://file/<encoded-path> and legacy vault-audio://<encoded-path>
+    const rawPath = parsed.pathname.replace(/^\/+/, '');
+    if (!rawPath) return null;
+    const decoded = decodeURIComponent(rawPath);
+    return decoded.startsWith('/') ? decoded : `/${decoded}`;
+  } catch {
+    return null;
+  }
+}
+
+async function handleCoverArtRequest(
+  url: URL,
+  request: Request,
+  corsHeaders: Record<string, string>
+): Promise<Response> {
+  const rawKey = decodeURIComponent(url.pathname.replace(/^\/+/, ''));
+  let coverPath = await resolveCoverFilePath(rawKey);
+
+  if (coverPath) {
+    const ext = path.extname(coverPath).toLowerCase();
+    const buf = await fsp.readFile(coverPath);
+    const mime = detectImageMime(buf, ext);
+    return new Response(new Uint8Array(buf), {
+      status: 200,
+      headers: {
+        ...corsHeaders,
+        'Content-Type': mime,
+        'Content-Length': String(buf.length),
+        'Cache-Control': 'public, max-age=86400',
+      },
+    });
+  }
+
+  // Self-healing fallback: if cover cache was pruned/evicted, re-extract from local audio file
+  const trackPathParam = url.searchParams.get('trackPath');
+  if (trackPathParam) {
+    const trackPath = path.resolve(trackPathParam);
+    if (isPathAllowed(trackPath) && AUDIO_EXTENSIONS.has(path.extname(trackPath).toLowerCase())) {
+      try {
+        const meta = await parseFile(trackPath, { duration: false, skipCovers: false });
+        const pic = meta.common.picture?.[0];
+        if (pic?.data && pic.data.length > 0) {
+          const buf = Buffer.from(pic.data);
+          const ext = pic.format?.includes('png')
+            ? 'png'
+            : pic.format?.includes('webp')
+              ? 'webp'
+              : pic.format?.includes('gif')
+                ? 'gif'
+                : 'jpg';
+          const stem = rawKey.replace(/\.[^.]+$/, '') || undefined;
+          await saveCoverBuffer(buf, ext, stem).catch(() => {});
+          const mime = detectImageMime(buf, `.${ext}`);
+          return new Response(new Uint8Array(buf), {
+            status: 200,
+            headers: {
+              ...corsHeaders,
+              'Content-Type': mime,
+              'Content-Length': String(buf.length),
+              'Cache-Control': 'public, max-age=86400',
+            },
+          });
+        }
+      } catch {
+        // fall through to 404
+      }
+    }
+  }
+
+  void request;
+  return new Response('Cover not found', { status: 404, headers: corsHeaders });
+}
+
+export function registerVaultProtocolHandlers(): void {
+  const corsHeaders: Record<string, string> = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+    'Access-Control-Allow-Headers': 'Range, Content-Type',
+    'Cross-Origin-Resource-Policy': 'cross-origin',
+  };
+
+  // Primary bulletproof local audio streaming protocol (+ art alias)
+  protocol.handle('vault-audio', async (request) => {
+    try {
+      if (request.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers: corsHeaders });
+      }
+      const url = new URL(request.url);
+      if (url.hostname === 'art') {
+        return handleCoverArtRequest(url, request, corsHeaders);
+      }
+      const filePath = extractVaultAudioPath(request.url);
+      if (!filePath) {
+        return new Response('Missing audio path', { status: 400, headers: corsHeaders });
+      }
+      return handleAudioFileStream(filePath, request, corsHeaders);
+    } catch (err) {
+      console.error('[protocol] vault-audio error:', err);
+      return new Response('Audio stream error', { status: 500, headers: corsHeaders });
+    }
+  });
+
+  // Artwork & legacy audio streaming protocol
+  protocol.handle('vault-media', async (request) => {
+    try {
+      const url = new URL(request.url);
+
+      if (request.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers: corsHeaders });
+      }
+
+      if (url.hostname === 'art') {
+        return handleCoverArtRequest(url, request, corsHeaders);
+      }
+
+      if (url.hostname === 'audio') {
+        const encoded = url.pathname.replace(/^\/+/, '');
+        const filePath = decodeBase64UrlPath(encoded);
+        return handleAudioFileStream(filePath, request, corsHeaders);
+      }
+
+      return new Response('Unknown vault-media resource', { status: 404, headers: corsHeaders });
+    } catch (err) {
+      console.error('[protocol] vault-media error:', err);
+      return new Response('Media stream error', { status: 500, headers: corsHeaders });
+    }
+  });
+}

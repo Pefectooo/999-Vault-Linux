@@ -1,0 +1,145 @@
+import { create } from 'zustand';
+import { vaultApi } from '../utils/vaultBridge';
+import { getLocalDateKey } from '../utils/statsHelpers';
+import type { AudioTrack, ListeningStats } from '../types';
+
+interface StatsState extends ListeningStats {
+  hydrated: boolean;
+  hydrate: () => Promise<void>;
+  persist: () => Promise<void>;
+  recordTrackOpened: (trackId: string) => void;
+  recordListeningTick: (deltaSeconds: number, trackId: string | null, eraCode: string | null) => void;
+  recordVerifiedPlay: (track: AudioTrack) => void;
+  resetStats: () => Promise<void>;
+}
+
+let statsPersistTimer: number | null = null;
+function scheduleStatsPersist(fn: () => Promise<void>): void {
+  if (statsPersistTimer !== null) return;
+  statsPersistTimer = window.setTimeout(() => {
+    void fn();
+    statsPersistTimer = null;
+  }, 5000);
+}
+
+const EMPTY: ListeningStats = {
+  totalSeconds: 0,
+  totalPlays: 0,
+  trackPlays: {},
+  trackSeconds: {},
+  eraSeconds: {},
+  producerPlays: {},
+  statusPlays: {},
+  dailyActivity: {},
+  verifiedPlayLog: [],
+  recentTrackIds: [],
+};
+
+export const useStatsStore = create<StatsState>((set, get) => ({
+  ...EMPTY,
+  hydrated: false,
+
+  hydrate: async () => {
+    const saved = await vaultApi.storage.read<Partial<ListeningStats>>('stats', EMPTY);
+    set({
+      totalSeconds: saved.totalSeconds ?? 0,
+      totalPlays: saved.totalPlays ?? 0,
+      trackPlays: saved.trackPlays ?? {},
+      trackSeconds: saved.trackSeconds ?? {},
+      eraSeconds: saved.eraSeconds ?? {},
+      producerPlays: saved.producerPlays ?? {},
+      statusPlays: saved.statusPlays ?? {},
+      dailyActivity: saved.dailyActivity ?? {},
+      verifiedPlayLog: Array.isArray(saved.verifiedPlayLog) ? saved.verifiedPlayLog.slice(0, 200) : [],
+      recentTrackIds: Array.isArray(saved.recentTrackIds) ? saved.recentTrackIds : [],
+      hydrated: true,
+    });
+  },
+
+  persist: async () => {
+    const s = get();
+    await vaultApi.storage.write('stats', {
+      totalSeconds: s.totalSeconds,
+      totalPlays: s.totalPlays,
+      trackPlays: s.trackPlays,
+      trackSeconds: s.trackSeconds,
+      eraSeconds: s.eraSeconds,
+      producerPlays: s.producerPlays,
+      statusPlays: s.statusPlays,
+      dailyActivity: s.dailyActivity,
+      verifiedPlayLog: s.verifiedPlayLog.slice(0, 200),
+      recentTrackIds: s.recentTrackIds,
+    });
+  },
+
+  // Updates Recently Played ONLY — does NOT increment play count (70% anti-cheat rule)
+  recordTrackOpened: (trackId) => {
+    set((s) => ({
+      recentTrackIds: [trackId, ...s.recentTrackIds.filter((id) => id !== trackId)].slice(0, 30),
+    }));
+    scheduleStatsPersist(() => get().persist());
+  },
+
+  recordListeningTick: (deltaSeconds, trackId, eraCode) => {
+    if (deltaSeconds <= 0) return;
+    const eraKey = eraCode || 'UNTAGGED';
+    const dayKey = getLocalDateKey();
+    set((s) => {
+      const prevDay = s.dailyActivity[dayKey] ?? { seconds: 0, plays: 0 };
+      return {
+        totalSeconds: s.totalSeconds + deltaSeconds,
+        eraSeconds: { ...s.eraSeconds, [eraKey]: (s.eraSeconds[eraKey] ?? 0) + deltaSeconds },
+        trackSeconds: trackId
+          ? { ...s.trackSeconds, [trackId]: (s.trackSeconds[trackId] ?? 0) + deltaSeconds }
+          : s.trackSeconds,
+        dailyActivity: {
+          ...s.dailyActivity,
+          [dayKey]: { seconds: prevDay.seconds + deltaSeconds, plays: prevDay.plays },
+        },
+      };
+    });
+    scheduleStatsPersist(() => get().persist());
+  },
+
+  // Strictly called ONLY after >= 70% genuine accumulated playback
+  recordVerifiedPlay: (track) => {
+    const dayKey = getLocalDateKey();
+    set((s) => {
+      const nextProducers = { ...s.producerPlays };
+      for (const p of track.producers ?? []) {
+        const name = p.name?.trim();
+        if (name) nextProducers[name] = (nextProducers[name] ?? 0) + 1;
+      }
+      const statusKey = track.status ?? 'untagged';
+      const prevDay = s.dailyActivity[dayKey] ?? { seconds: 0, plays: 0 };
+      const logEntry = {
+        id: `vp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        trackId: track.id,
+        title: track.title,
+        artist: track.artist,
+        eraCode: track.eraCode,
+        playedAt: Date.now(),
+        durationSec: track.duration || 0,
+      };
+
+      return {
+        totalPlays: s.totalPlays + 1,
+        trackPlays: { ...s.trackPlays, [track.id]: (s.trackPlays[track.id] ?? 0) + 1 },
+        producerPlays: nextProducers,
+        statusPlays: { ...s.statusPlays, [statusKey]: (s.statusPlays[statusKey] ?? 0) + 1 },
+        dailyActivity: {
+          ...s.dailyActivity,
+          [dayKey]: { seconds: prevDay.seconds, plays: prevDay.plays + 1 },
+        },
+        verifiedPlayLog: [logEntry, ...s.verifiedPlayLog].slice(0, 200),
+        recentTrackIds: [track.id, ...s.recentTrackIds.filter((id) => id !== track.id)].slice(0, 30),
+      };
+    });
+    scheduleStatsPersist(() => get().persist());
+  },
+
+  resetStats: async () => {
+    set({ ...EMPTY });
+    await get().persist();
+  },
+}));

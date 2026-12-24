@@ -1,0 +1,251 @@
+import React, { useEffect } from 'react';
+import { useLibraryStore } from './stores/useLibraryStore';
+import { usePlayerStore } from './stores/usePlayerStore';
+import { useEqStore } from './stores/useEqStore';
+import { usePlaylistStore } from './stores/usePlaylistStore';
+import { useRadioStore } from './stores/useRadioStore';
+import { useThemeStore } from './stores/useThemeStore';
+import { useKaraokeStore } from './stores/useKaraokeStore';
+import { useSettingsStore } from './stores/useSettingsStore';
+import { useStatsStore } from './stores/useStatsStore';
+import { useUIStore } from './stores/useUIStore';
+import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
+import { useAdaptiveTheme } from './hooks/useAdaptiveTheme';
+import { useMprisSync } from './hooks/useMprisSync';
+import { configurePeriodicGc } from './utils/memoryManager';
+import { getEffectiveCoverUrl } from './utils/format';
+import { SplashScreen } from './components/SplashScreen';
+import { AudioReactiveBackground } from './components/AudioReactiveBackground';
+import { TopBar } from './components/TopBar';
+import { Sidebar } from './components/Sidebar';
+import { LyricsPanel } from './components/LyricsPanel';
+import { HomeHub } from './components/HomeHub';
+import { LibraryView } from './components/LibraryView';
+import { TrackerView } from './components/TrackerView';
+import { SnippetsVault } from './components/SnippetsVault';
+import { RadioView } from './components/RadioView';
+import { PlaylistView } from './components/PlaylistView';
+import { SongInfoView } from './components/SongInfoView';
+import { StatsView } from './components/StatsView';
+import { SettingsView } from './components/SettingsView';
+import { PlayerBar } from './components/PlayerBar';
+import { KaraokeViewer } from './components/KaraokeViewer';
+import { QueueDrawer } from './components/QueueDrawer';
+import { EqualizerModal } from './components/EqualizerModal';
+import { CoverPickerModal } from './components/CoverPickerModal';
+import { LyricsSyncModal } from './components/LyricsSyncModal';
+import { CustomRadioModal } from './components/CustomRadioModal';
+import { LyricCardModal } from './components/LyricCardModal';
+import { ContextMenu } from './components/ContextMenu';
+import { CommandSearchModal } from './components/CommandSearchModal';
+import { GeniusDrawer } from './components/GeniusDrawer';
+import { MiniPlayer } from './components/MiniPlayer';
+
+const HudToastPill: React.FC = () => {
+  const hud = useUIStore((s) => s.hudToast);
+  if (!hud) return null;
+  const dotColor =
+    hud.variant === 'success'
+      ? '#10b981'
+      : hud.variant === 'warning'
+        ? '#f59e0b'
+        : hud.variant === 'error'
+          ? '#f43f5e'
+          : 'var(--accent)';
+  return (
+    <div
+      key={hud.id}
+      className="animate-hud-pill pointer-events-none fixed top-[64px] left-1/2 z-[95] flex items-center gap-2.5 px-4 py-2 rounded-full bg-[#0d1018]/88 backdrop-blur-2xl border border-white/14 shadow-[0_14px_38px_-10px_rgba(0,0,0,0.8)]"
+    >
+      <span
+        className="w-2 h-2 rounded-full shrink-0"
+        style={{ background: dotColor, boxShadow: `0 0 10px ${dotColor}` }}
+      />
+      <span className="text-xs font-semibold text-white whitespace-nowrap">{hud.title}</span>
+      {hud.detail && (
+        <span className="text-[11px] font-mono text-white/65 whitespace-nowrap border-l border-white/12 pl-2.5">
+          {hud.detail}
+        </span>
+      )}
+    </div>
+  );
+};
+
+const ToastStack: React.FC = () => {
+  const toasts = useUIStore((s) => s.toasts);
+  const dismissToast = useUIStore((s) => s.dismissToast);
+  if (toasts.length === 0) return null;
+
+  return (
+    <div className="fixed bottom-28 right-5 z-[90] flex flex-col gap-2 max-w-sm pointer-events-none">
+      {toasts.map((t) => {
+        const accent =
+          t.variant === 'success'
+            ? '#10b981'
+            : t.variant === 'warning'
+              ? '#f59e0b'
+              : t.variant === 'error'
+                ? '#f43f5e'
+                : 'var(--accent)';
+        return (
+          <div
+            key={t.id}
+            onClick={() => dismissToast(t.id)}
+            className="animate-pop-in pointer-events-auto cursor-pointer px-4 py-3 rounded-xl bg-[#131620]/95 backdrop-blur-xl border border-white/12 shadow-2xl"
+            style={{ borderLeft: `3px solid ${accent}` }}
+          >
+            <div className="text-xs font-semibold text-white">{t.title}</div>
+            {t.description && (
+              <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 truncate">
+                {t.description}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
+const AmbientCoverBackdrop: React.FC = () => {
+  const ambientEnabled = useThemeStore((s) => s.layout.ambientCoverEnabled);
+  const ambientOpacity = useThemeStore((s) => s.layout.ambientCoverOpacity);
+  const currentTrackId = usePlayerStore((s) => s.currentTrackId);
+  const track = useLibraryStore((s) => s.tracks.find((t) => t.id === currentTrackId));
+  const coverUrl = track ? getEffectiveCoverUrl(track) : null;
+
+  if (!ambientEnabled || ambientOpacity <= 0.01) return null;
+
+  return (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none fixed inset-0 z-0 overflow-hidden"
+    >
+      {coverUrl && (
+        <img
+          src={coverUrl}
+          alt=""
+          decoding="async"
+          className="absolute inset-0 w-full h-full object-cover scale-125 transition-opacity duration-700"
+          style={{
+            opacity: `var(--ambient-cover-opacity, ${ambientOpacity})`,
+            filter: 'blur(78px) saturate(1.38) brightness(0.62)',
+            transform: 'translate3d(0,0,0) scale(1.26)',
+          }}
+        />
+      )}
+      <div
+        className="absolute inset-0 transition-opacity duration-700"
+        style={{
+          background:
+            'radial-gradient(ellipse 75% 58% at 18% 12%, color-mix(in srgb, var(--bg-aura-1, var(--accent)) 28%, transparent) 0%, transparent 65%), radial-gradient(ellipse 68% 58% at 84% 78%, color-mix(in srgb, var(--bg-aura-2, var(--accent-secondary)) 22%, transparent) 0%, transparent 68%), linear-gradient(180deg, rgba(6,7,11,0.56) 0%, rgba(5,6,9,0.74) 55%, rgba(4,5,8,0.88) 100%)',
+        }}
+      />
+    </div>
+  );
+};
+
+const MainWorkspace: React.FC = () => {
+  const activeView = useUIStore((s) => s.activeView);
+  const showSplash = useUIStore((s) => s.showSplash);
+  const dismissSplash = useUIStore((s) => s.dismissSplash);
+  const gcIntervalMinutes = useSettingsStore((s) => s.gcIntervalMinutes);
+  const lyricsPanelPosition = useThemeStore((s) => s.layout.lyricsPanelPosition);
+  const sidebarWidth = useThemeStore((s) => s.layout.sidebarWidth);
+  const topBarStyle = useThemeStore((s) => s.layout.topBarStyle);
+  const setLayoutConfig = useThemeStore((s) => s.setLayoutConfig);
+
+  useKeyboardShortcuts();
+  useAdaptiveTheme();
+  useMprisSync();
+
+  useEffect(() => {
+    const runSweep = (aggressive: boolean) => {
+      void useSettingsStore.getState().cleanRamNow(aggressive);
+    };
+
+    usePlayerStore.getState().initEngine(runSweep);
+    void Promise.all([
+      useLibraryStore.getState().hydrate(),
+      usePlaylistStore.getState().hydrate(),
+      useRadioStore.getState().hydrate(),
+      useThemeStore.getState().hydrate(),
+      useKaraokeStore.getState().hydrate(),
+      useStatsStore.getState().hydrate(),
+      useSettingsStore.getState().hydrate(),
+      usePlayerStore.getState().hydrateAudioPrefs(),
+      useEqStore.getState().hydrate(),
+    ]);
+  }, []);
+
+  useEffect(() => {
+    configurePeriodicGc(gcIntervalMinutes, (aggressive) => {
+      void useSettingsStore.getState().cleanRamNow(aggressive);
+    });
+  }, [gcIntervalMinutes]);
+
+  return (
+    <div className="relative h-screen w-screen flex flex-col overflow-hidden bg-[var(--bg-base)] text-[var(--text-primary)]">
+      <AmbientCoverBackdrop />
+      <AudioReactiveBackground />
+
+      <TopBar />
+
+      {sidebarWidth === 'hidden' && topBarStyle === 'hidden' && (
+        <button
+          type="button"
+          onClick={() => setLayoutConfig({ sidebarWidth: 'standard', topBarStyle: 'standard' })}
+          className="fixed top-3 left-3 z-30 px-3 py-1.5 rounded-full bg-black/65 hover:bg-black/85 backdrop-blur-xl border border-white/15 text-[11px] font-semibold text-white shadow-lg transition"
+        >
+          Show Navigation
+        </button>
+      )}
+
+      <div className="relative z-10 flex-1 min-h-0 flex overflow-hidden">
+        <Sidebar />
+        {lyricsPanelPosition === 'left' && <LyricsPanel />}
+        <main className="flex-1 min-w-0 min-h-0 overflow-hidden">
+          {activeView === 'home' && <HomeHub />}
+          {activeView === 'library' && <LibraryView />}
+          {activeView === 'favorites' && <LibraryView favoritesOnly />}
+          {activeView === 'tracker' && <TrackerView />}
+          {activeView === 'snippets' && <SnippetsVault />}
+          {activeView === 'radio' && <RadioView />}
+          {activeView === 'playlist' && <PlaylistView />}
+          {activeView === 'song-info' && <SongInfoView />}
+          {activeView === 'stats' && <StatsView />}
+          {activeView === 'settings' && <SettingsView />}
+        </main>
+        {lyricsPanelPosition === 'right' && <LyricsPanel />}
+      </div>
+
+      <PlayerBar />
+
+      {/* Overlays & Drawers */}
+      <KaraokeViewer />
+      <QueueDrawer />
+      <EqualizerModal />
+      <CoverPickerModal />
+      <LyricsSyncModal />
+      <CustomRadioModal />
+      <LyricCardModal />
+      <CommandSearchModal />
+      <GeniusDrawer />
+      <ContextMenu />
+      <HudToastPill />
+      <ToastStack />
+
+      {showSplash && <SplashScreen onFinish={dismissSplash} />}
+    </div>
+  );
+};
+
+export const App: React.FC = () => {
+  const isMiniMode =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('mode') === 'mini';
+
+  return isMiniMode ? <MiniPlayer /> : <MainWorkspace />;
+};
+
+export default App;

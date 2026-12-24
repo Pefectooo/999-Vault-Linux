@@ -1,0 +1,773 @@
+import { create } from 'zustand';
+import { audioEngine, EQ_PRESETS } from '../audio/AudioEngine';
+import { karaokeClock } from '../audio/KaraokeClock';
+import { vaultApi } from '../utils/vaultBridge';
+import { parseLrc } from '../utils/lrcParser';
+import { LRUCache } from '../utils/lruCache';
+import { registerCache, scheduleIdleGc } from '../utils/memoryManager';
+import { pickSmartShuffleIndex } from '../utils/smartShuffle';
+import { getNormalizedBaseTitle } from '../utils/versionGrouping';
+import { useLibraryStore } from './useLibraryStore';
+import { useStatsStore } from './useStatsStore';
+import { fetchJuiceWrldLyrics, matchLocalTrackToJuiceWrld } from '../api/juicewrldApi';
+import { PlaySessionTracker } from '../utils/playTracker';
+import type { AudioTrack, EqualizerConfig, ParsedLyrics, SleepTimerMode, SlowedReverbConfig } from '../types';
+
+export type RepeatMode = 'off' | 'all' | 'one';
+
+const waveformMemCache = new LRUCache<string, number[]>({
+  maxEntries: 60,
+  ttlMs: 30 * 60 * 1000,
+});
+
+registerCache({
+  name: 'waveform-peaks',
+  size: () => waveformMemCache.size,
+  bytes: () => waveformMemCache.size * 640,
+  prune: (aggressive) => waveformMemCache.pruneExpired() + (aggressive ? waveformMemCache.trimToRatio(0.3) : 0),
+});
+
+interface PlayerState {
+  currentTrackId: string | null;
+  queueIds: string[];
+  queueIndex: number;
+  historyIds: string[];
+  recentBaseTitles: string[];
+  isPlaying: boolean;
+  currentTime: number;
+  duration: number;
+  volume: number;
+  muted: boolean;
+  shuffle: boolean;
+  smartShuffleRareGems: boolean;
+  repeat: RepeatMode;
+  loopA: number | null;
+  loopB: number | null;
+  sleepTimerMode: SleepTimerMode;
+  sleepTimerEndsAt: number | null;
+  sleepTimerRemainingSec: number;
+  crossfadeSeconds: number;
+  gaplessEnabled: boolean;
+  activeStationId: string | null;
+  eqConfig: EqualizerConfig;
+  slowedReverb: SlowedReverbConfig;
+  currentLyrics: ParsedLyrics | null;
+  lyricsLoading: boolean;
+  waveformPeaks: number[] | null;
+  snippetPreviewActive: boolean;
+  wasPlayingBeforeSnippet: boolean;
+  error: string | null;
+
+  initEngine: (onIdleSweep: (aggressive: boolean) => void) => void;
+  playTrack: (track: AudioTrack, queue?: AudioTrack[], stationId?: string | null, useCrossfade?: boolean) => Promise<void>;
+  playOrToggleTrack: (track: AudioTrack, queue?: AudioTrack[], stationId?: string | null, useCrossfade?: boolean) => Promise<void>;
+  playQueueAtIndex: (index: number, useCrossfade?: boolean) => Promise<void>;
+  togglePlayPause: () => Promise<void>;
+  pause: () => void;
+  play: () => Promise<void>;
+  stop: () => void;
+  next: (fromAutoEnd?: boolean) => Promise<void>;
+  previous: () => Promise<void>;
+  seek: (seconds: number) => void;
+  cycleAbLoop: () => { phase: 'A' | 'B' | 'cleared'; a: number | null; b: number | null };
+  setLoopPoints: (a: number | null, b: number | null) => void;
+  clearAbLoop: () => void;
+  setSleepTimer: (mode: 'off' | 'end-of-track' | number) => void;
+  playNextInQueue: (trackId: string) => void;
+  addToQueue: (trackId: string) => void;
+  removeFromQueue: (index: number) => void;
+  moveQueueItem: (from: number, to: number) => void;
+  clearQueue: () => void;
+  setVolume: (vol: number) => void;
+  toggleMute: () => void;
+  toggleShuffle: () => void;
+  cycleRepeat: () => void;
+  setRepeat: (mode: RepeatMode) => void;
+  setShuffle: (shuffle: boolean) => void;
+  setSmartShuffleRareGems: (enabled: boolean) => void;
+  setCrossfadeSeconds: (sec: number) => void;
+  setGaplessEnabled: (enabled: boolean) => void;
+  setEqConfig: (patch: Partial<EqualizerConfig>) => void;
+  applyEqPreset: (presetId: string) => void;
+  setSlowedReverb: (patch: Partial<SlowedReverbConfig>) => void;
+  toggleSlowedReverb: () => void;
+  setCurrentLyrics: (lyrics: ParsedLyrics | null) => void;
+  loadLyricsForTrack: (track: AudioTrack, fetchRemoteIfMissing?: boolean) => Promise<void>;
+  setWaveformPeaks: (trackId: string, peaks: number[]) => void;
+  getCachedWaveform: (trackId: string) => number[] | undefined;
+  pauseForSnippet: () => void;
+  resumeAfterSnippet: () => void;
+  persistAudioPrefs: () => Promise<void>;
+  hydrateAudioPrefs: () => Promise<void>;
+}
+
+const playTracker = new PlaySessionTracker();
+let activeTickInterval: number | null = null;
+let abLoopGuardInterval: number | null = null;
+let sleepTimerInterval: number | null = null;
+
+function clearActiveTickInterval(): void {
+  if (activeTickInterval !== null) {
+    window.clearInterval(activeTickInterval);
+    activeTickInterval = null;
+  }
+}
+
+function clearAbLoopGuard(): void {
+  if (abLoopGuardInterval !== null) {
+    window.clearInterval(abLoopGuardInterval);
+    abLoopGuardInterval = null;
+  }
+}
+
+function clearSleepTimerInterval(): void {
+  if (sleepTimerInterval !== null) {
+    window.clearInterval(sleepTimerInterval);
+    sleepTimerInterval = null;
+  }
+}
+
+export const usePlayerStore = create<PlayerState>((set, get) => {
+  const processPlayTick = (): void => {
+    const state = get();
+    if (!state.isPlaying || !state.currentTrackId) return;
+    const track = useLibraryStore.getState().getTrackById(state.currentTrackId);
+    if (!track) return;
+    const res = playTracker.onTick(
+      true,
+      audioEngine.getPreciseCurrentTime(),
+      state.duration || track.duration || 0,
+      audioEngine.getPlaybackRate(),
+      Date.now()
+    );
+    if (res.addedSec > 0) {
+      useStatsStore.getState().recordListeningTick(res.addedSec, track.id, track.eraCode);
+    }
+    if (res.justCounted) {
+      useLibraryStore.getState().incrementPlayCount(track.id);
+      useStatsStore.getState().recordVerifiedPlay(track);
+    }
+  };
+
+  const checkAbLoopBoundary = (): void => {
+    const { loopA, loopB, isPlaying } = get();
+    if (!isPlaying || loopA === null || loopB === null || loopB <= loopA) return;
+    const t = audioEngine.getPreciseCurrentTime();
+    if (t >= loopB) {
+      playTracker.onSeek(loopA, Date.now());
+      audioEngine.seek(loopA);
+    }
+  };
+
+  return {
+  currentTrackId: null,
+  queueIds: [],
+  queueIndex: -1,
+  historyIds: [],
+  recentBaseTitles: [],
+  isPlaying: false,
+  currentTime: 0,
+  duration: 0,
+  volume: 0.85,
+  muted: false,
+  shuffle: false,
+  smartShuffleRareGems: false,
+  repeat: 'off',
+  loopA: null,
+  loopB: null,
+  sleepTimerMode: 'off',
+  sleepTimerEndsAt: null,
+  sleepTimerRemainingSec: 0,
+  crossfadeSeconds: 0,
+  gaplessEnabled: true,
+  activeStationId: null,
+  eqConfig: {
+    enabled: true,
+    presetId: 'flat',
+    preampDb: 0,
+    bandsDb: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    bassBoostDb: 0,
+    stereoPan: 0,
+    concertHallReverb: 0,
+    replayGainEnabled: true,
+    limiterEnabled: true,
+    transitionStyle: 'crossfade',
+    transitionLengthSec: 0,
+  },
+  slowedReverb: {
+    enabled: false,
+    speed: 0.8,
+    tapePitchShift: true,
+    wetMix: 0.42,
+    decay: 3.2,
+  },
+  currentLyrics: null,
+  lyricsLoading: false,
+  waveformPeaks: null,
+  snippetPreviewActive: false,
+  wasPlayingBeforeSnippet: false,
+  error: null,
+
+  initEngine: (onIdleSweep) => {
+    karaokeClock.bindProvider(
+      () => ({
+        currentTime: audioEngine.getPreciseCurrentTime(),
+        isPlaying: !audioEngine.isPaused(),
+        playbackRate: audioEngine.getPlaybackRate(),
+      }),
+      (cb) => audioEngine.onClockEvent(cb)
+    );
+    audioEngine.setCallbacks({
+      onTimeUpdate: (currentTime, duration) => {
+        set({ currentTime, duration: duration || get().duration });
+        if (get().isPlaying) {
+          checkAbLoopBoundary();
+          processPlayTick();
+        }
+      },
+      onPlayStateChange: (isPlaying) => {
+        playTracker.onPlayStateChange(isPlaying, audioEngine.getPreciseCurrentTime(), Date.now());
+        if (isPlaying) {
+          if (activeTickInterval === null) {
+            activeTickInterval = window.setInterval(processPlayTick, 1000);
+          }
+          if (abLoopGuardInterval === null) {
+            abLoopGuardInterval = window.setInterval(checkAbLoopBoundary, 100);
+          }
+        } else {
+          clearActiveTickInterval();
+          clearAbLoopGuard();
+        }
+        set({ isPlaying });
+        scheduleIdleGc(isPlaying, onIdleSweep);
+      },
+      onTransitionStart: () => {
+        if (get().sleepTimerMode === 'end-of-track') return;
+        const { queueIds, queueIndex, repeat } = get();
+        if (queueIds.length > 1 && (queueIndex + 1 < queueIds.length || repeat === 'all')) {
+          void get().next(true);
+        }
+      },
+      onEnded: () => {
+        if (get().sleepTimerMode === 'end-of-track') {
+          clearSleepTimerInterval();
+          audioEngine.pause();
+          audioEngine.setFadeMultiplier(1);
+          set({ sleepTimerMode: 'off', sleepTimerEndsAt: null, sleepTimerRemainingSec: 0, isPlaying: false });
+          return;
+        }
+        void get().next(true);
+      },
+      onError: (msg) => {
+        clearActiveTickInterval();
+        clearAbLoopGuard();
+        set({ error: msg, isPlaying: false });
+      },
+    });
+  },
+
+  hydrateAudioPrefs: async () => {
+    const saved = await vaultApi.storage.read<{
+      audio?: {
+        volume?: number;
+        crossfadeSeconds?: number;
+        gaplessEnabled?: boolean;
+        smartShuffleRareGems?: boolean;
+        slowedReverb?: SlowedReverbConfig;
+      };
+    }>('settings', {});
+    const a = saved.audio;
+    if (!a) return;
+    const volume = typeof a.volume === 'number' ? a.volume : 0.85;
+    const crossfadeSeconds = typeof a.crossfadeSeconds === 'number' ? a.crossfadeSeconds : 0;
+    const gaplessEnabled = typeof a.gaplessEnabled === 'boolean' ? a.gaplessEnabled : true;
+    const smartShuffleRareGems = Boolean(a.smartShuffleRareGems);
+    const slowedReverb = a.slowedReverb ?? get().slowedReverb;
+
+    audioEngine.setVolume(volume);
+    audioEngine.setSlowedReverb(slowedReverb);
+
+    set({ volume, crossfadeSeconds, gaplessEnabled, smartShuffleRareGems, slowedReverb });
+  },
+
+  persistAudioPrefs: async () => {
+    const prev = await vaultApi.storage.read<Record<string, unknown>>('settings', {});
+    const { volume, crossfadeSeconds, gaplessEnabled, smartShuffleRareGems, slowedReverb } = get();
+    await vaultApi.storage.write('settings', {
+      ...prev,
+      audio: { volume, crossfadeSeconds, gaplessEnabled, smartShuffleRareGems, slowedReverb },
+    });
+  },
+
+  playTrack: async (track, queue, stationId = null, useCrossfade = false) => {
+    const state = get();
+    let nextQueueIds = state.queueIds;
+    let nextIndex = state.queueIndex;
+
+    if (queue && queue.length > 0) {
+      nextQueueIds = queue.map((t) => t.id);
+      nextIndex = Math.max(0, nextQueueIds.indexOf(track.id));
+    } else {
+      const existingIdx = state.queueIds.indexOf(track.id);
+      if (existingIdx >= 0) {
+        nextIndex = existingIdx;
+      } else {
+        nextQueueIds = [track.id, ...state.queueIds];
+        nextIndex = 0;
+      }
+    }
+
+    const historyIds = state.currentTrackId && state.currentTrackId !== track.id
+      ? [state.currentTrackId, ...state.historyIds.filter((id) => id !== state.currentTrackId)].slice(0, 50)
+      : state.historyIds;
+    const prevTrack = state.currentTrackId ? useLibraryStore.getState().getTrackById(state.currentTrackId) : undefined;
+    const prevBase = prevTrack ? getNormalizedBaseTitle(prevTrack) : '';
+    const recentBaseTitles =
+      prevBase && state.currentTrackId !== track.id
+        ? [prevBase, ...state.recentBaseTitles.filter((b) => b !== prevBase)].slice(0, 50)
+        : state.recentBaseTitles;
+
+    karaokeClock.setTrackSyncOffsetMs(track.syncOffsetMs ?? 0);
+    karaokeClock.anchor(0, performance.now(), audioEngine.getPlaybackRate());
+
+    set({
+      currentTrackId: track.id,
+      queueIds: nextQueueIds,
+      queueIndex: nextIndex,
+      historyIds,
+      recentBaseTitles,
+      currentTime: 0,
+      duration: track.duration || 0,
+      loopA: null,
+      loopB: null,
+      activeStationId: stationId !== undefined ? stationId : state.activeStationId,
+      waveformPeaks: waveformMemCache.get(track.id) ?? null,
+      snippetPreviewActive: false,
+      wasPlayingBeforeSnippet: false,
+      error: null,
+    });
+
+    playTracker.startSession(track.id, track.duration || 0, Date.now());
+    useStatsStore.getState().recordTrackOpened(track.id);
+    audioEngine.setFadeMultiplier(1);
+
+    const url = vaultApi.toAudioUrl(track.filePath);
+    const hasTransition = useCrossfade || (audioEngine.getTransitionLengthSec() > 0 && state.isPlaying);
+    await audioEngine.loadAndPlay(url, 0, hasTransition);
+    void get().loadLyricsForTrack(track, false);
+  },
+
+  playOrToggleTrack: async (track, queue, stationId = null, useCrossfade = false) => {
+    const state = get();
+    if (state.currentTrackId === track.id) {
+      await get().togglePlayPause();
+      return;
+    }
+    await get().playTrack(track, queue, stationId, useCrossfade);
+  },
+
+  playQueueAtIndex: async (index, useCrossfade = false) => {
+    const { queueIds } = get();
+    const id = queueIds[index];
+    if (!id) return;
+    const track = useLibraryStore.getState().getTrackById(id);
+    if (!track) return;
+    set({ queueIndex: index });
+    await get().playTrack(track, undefined, undefined, useCrossfade);
+  },
+
+  togglePlayPause: async () => {
+    const { currentTrackId, isPlaying, queueIds, currentTime } = get();
+    if (!currentTrackId) {
+      const firstId = queueIds[0] ?? useLibraryStore.getState().tracks[0]?.id;
+      const first = useLibraryStore.getState().getTrackById(firstId ?? null);
+      if (first) await get().playTrack(first, useLibraryStore.getState().tracks);
+      return;
+    }
+    if (isPlaying) {
+      audioEngine.pause();
+      return;
+    }
+    audioEngine.setFadeMultiplier(1);
+    if (audioEngine.hasLoadedAudio()) {
+      await audioEngine.play();
+      return;
+    }
+    const track = useLibraryStore.getState().getTrackById(currentTrackId);
+    if (track) {
+      await audioEngine.loadAndPlay(vaultApi.toAudioUrl(track.filePath), Math.max(0, currentTime), false);
+    }
+  },
+
+  pause: () => audioEngine.pause(),
+  play: async () => {
+    if (get().currentTrackId) {
+      audioEngine.setFadeMultiplier(1);
+      await audioEngine.play();
+    }
+  },
+  stop: () => {
+    clearActiveTickInterval();
+    clearAbLoopGuard();
+    playTracker.onPlayStateChange(false, 0, Date.now());
+    audioEngine.setFadeMultiplier(1);
+    audioEngine.stop();
+    set({ isPlaying: false, currentTime: 0, loopA: null, loopB: null });
+  },
+
+  next: async (fromAutoEnd = false) => {
+    const { queueIds, queueIndex, repeat, shuffle, smartShuffleRareGems, currentTrackId, historyIds, recentBaseTitles } = get();
+    if (queueIds.length === 0) return;
+
+    if (fromAutoEnd && repeat === 'one' && currentTrackId) {
+      playTracker.resetForLoop(get().duration, Date.now());
+      karaokeClock.anchor(0, performance.now(), audioEngine.getPlaybackRate());
+      audioEngine.seek(0);
+      await audioEngine.play();
+      return;
+    }
+
+    const allTracks = useLibraryStore.getState().tracks;
+    const tracksById = new Map(allTracks.map((t) => [t.id, t]));
+
+    let targetIndex = queueIndex + 1;
+    if (shuffle && queueIds.length > 1) {
+      targetIndex = pickSmartShuffleIndex({
+        queueIds,
+        currentIndex: queueIndex,
+        recentTrackIds: currentTrackId ? [currentTrackId, ...historyIds] : historyIds,
+        recentBaseTitles,
+        tracksById,
+        favorRareGems: smartShuffleRareGems,
+        windowSize: 50,
+      });
+    } else if (targetIndex >= queueIds.length) {
+      if (repeat === 'all' || !fromAutoEnd) {
+        targetIndex = 0;
+      } else {
+        set({ isPlaying: false });
+        return;
+      }
+    }
+
+    const nextId = queueIds[targetIndex];
+    const track = tracksById.get(nextId ?? '');
+    if (!track) return;
+    const prevId = get().currentTrackId;
+    const prevTrack = prevId ? tracksById.get(prevId) : undefined;
+    const prevBase = prevTrack ? getNormalizedBaseTitle(prevTrack) : '';
+
+    karaokeClock.setTrackSyncOffsetMs(track.syncOffsetMs ?? 0);
+    karaokeClock.anchor(0, performance.now(), audioEngine.getPlaybackRate());
+
+    set({
+      queueIndex: targetIndex,
+      historyIds: prevId ? [prevId, ...historyIds.filter((i) => i !== prevId)].slice(0, 50) : historyIds,
+      recentBaseTitles: prevBase ? [prevBase, ...recentBaseTitles.filter((b) => b !== prevBase)].slice(0, 50) : recentBaseTitles,
+      currentTrackId: track.id,
+      currentTime: 0,
+      duration: track.duration || 0,
+      loopA: null,
+      loopB: null,
+      waveformPeaks: waveformMemCache.get(track.id) ?? null,
+    });
+    playTracker.startSession(track.id, track.duration || 0, Date.now());
+    useStatsStore.getState().recordTrackOpened(track.id);
+    audioEngine.setFadeMultiplier(1);
+    await audioEngine.loadAndPlay(
+      vaultApi.toAudioUrl(track.filePath),
+      0,
+      audioEngine.getTransitionLengthSec() > 0
+    );
+    void get().loadLyricsForTrack(track, false);
+  },
+
+  previous: async () => {
+    const { currentTime, queueIndex, queueIds, historyIds } = get();
+    if (currentTime > 3) {
+      playTracker.onSeek(0, Date.now());
+      karaokeClock.anchor(0, performance.now(), audioEngine.getPlaybackRate());
+      audioEngine.seek(0);
+      return;
+    }
+    if (queueIndex > 0) {
+      await get().playQueueAtIndex(queueIndex - 1);
+      return;
+    }
+    const prevId = historyIds[0];
+    if (prevId) {
+      const track = useLibraryStore.getState().getTrackById(prevId);
+      if (track) {
+        await get().playTrack(track);
+        return;
+      }
+    }
+    if (queueIds.length > 0) {
+      await get().playQueueAtIndex(queueIds.length - 1);
+    }
+  },
+
+  seek: (seconds) => {
+    playTracker.onSeek(seconds, Date.now());
+    karaokeClock.anchor(seconds, performance.now(), audioEngine.getPlaybackRate());
+    audioEngine.seek(seconds);
+    set({ currentTime: seconds });
+  },
+
+  cycleAbLoop: () => {
+    const { loopA, loopB, duration } = get();
+    const nowSec = audioEngine.getPreciseCurrentTime();
+    if (loopA === null) {
+      const a = Math.max(0, nowSec);
+      set({ loopA: a, loopB: null });
+      return { phase: 'A', a, b: null };
+    }
+    if (loopB === null) {
+      const maxDur = duration > 0 ? duration : nowSec + 5;
+      const b = Math.min(maxDur, Math.max(loopA + 0.5, nowSec));
+      if (b <= loopA + 0.35) {
+        set({ loopA: null, loopB: null });
+        return { phase: 'cleared', a: null, b: null };
+      }
+      set({ loopB: b });
+      return { phase: 'B', a: loopA, b };
+    }
+    set({ loopA: null, loopB: null });
+    return { phase: 'cleared', a: null, b: null };
+  },
+
+  setLoopPoints: (a, b) => {
+    if (a !== null && b !== null && b <= a) {
+      set({ loopA: b, loopB: a });
+      return;
+    }
+    set({ loopA: a, loopB: b });
+  },
+
+  clearAbLoop: () => set({ loopA: null, loopB: null }),
+
+  setSleepTimer: (mode) => {
+    clearSleepTimerInterval();
+    if (mode === 'off') {
+      audioEngine.setFadeMultiplier(1);
+      set({ sleepTimerMode: 'off', sleepTimerEndsAt: null, sleepTimerRemainingSec: 0 });
+      return;
+    }
+    if (mode === 'end-of-track') {
+      audioEngine.setFadeMultiplier(1);
+      set({ sleepTimerMode: 'end-of-track', sleepTimerEndsAt: null, sleepTimerRemainingSec: 0 });
+      return;
+    }
+
+    const totalMs = Math.max(1000, Math.round(mode * 60_000));
+    const endsAt = Date.now() + totalMs;
+    set({
+      sleepTimerMode: 'minutes',
+      sleepTimerEndsAt: endsAt,
+      sleepTimerRemainingSec: Math.ceil(totalMs / 1000),
+    });
+
+    sleepTimerInterval = window.setInterval(() => {
+      const currentEndsAt = get().sleepTimerEndsAt;
+      if (!currentEndsAt) {
+        clearSleepTimerInterval();
+        return;
+      }
+      const remainingSec = (currentEndsAt - Date.now()) / 1000;
+      if (remainingSec <= 0) {
+        clearSleepTimerInterval();
+        audioEngine.pause();
+        audioEngine.setFadeMultiplier(1);
+        set({
+          sleepTimerMode: 'off',
+          sleepTimerEndsAt: null,
+          sleepTimerRemainingSec: 0,
+          isPlaying: false,
+        });
+        return;
+      }
+      if (remainingSec <= 10) {
+        audioEngine.setFadeMultiplier(Math.max(0, remainingSec / 10));
+      }
+      set({ sleepTimerRemainingSec: Math.ceil(remainingSec) });
+    }, 250);
+  },
+
+  playNextInQueue: (trackId) => {
+    set((state) => {
+      const next = [...state.queueIds];
+      const insertAt = Math.max(0, state.queueIndex + 1);
+      next.splice(insertAt, 0, trackId);
+      return { queueIds: next };
+    });
+  },
+
+  addToQueue: (trackId) => {
+    set((state) => ({ queueIds: [...state.queueIds, trackId] }));
+  },
+
+  removeFromQueue: (index) => {
+    set((state) => {
+      const next = [...state.queueIds];
+      next.splice(index, 1);
+      let nextIdx = state.queueIndex;
+      if (index < nextIdx) nextIdx--;
+      else if (index === nextIdx) nextIdx = Math.min(nextIdx, next.length - 1);
+      return { queueIds: next, queueIndex: nextIdx };
+    });
+  },
+
+  moveQueueItem: (from, to) => {
+    set((state) => {
+      const next = [...state.queueIds];
+      const [moved] = next.splice(from, 1);
+      if (!moved) return state;
+      next.splice(to, 0, moved);
+      let idx = state.queueIndex;
+      if (state.queueIndex === from) idx = to;
+      else if (from < state.queueIndex && to >= state.queueIndex) idx--;
+      else if (from > state.queueIndex && to <= state.queueIndex) idx++;
+      return { queueIds: next, queueIndex: idx };
+    });
+  },
+
+  clearQueue: () => {
+    const current = get().currentTrackId;
+    set({
+      queueIds: current ? [current] : [],
+      queueIndex: current ? 0 : -1,
+    });
+  },
+
+  setVolume: (vol) => {
+    const clamped = Math.max(0, Math.min(1, vol));
+    audioEngine.setVolume(clamped);
+    audioEngine.setMuted(false);
+    set({ volume: clamped, muted: false });
+    void get().persistAudioPrefs();
+  },
+
+  toggleMute: () => {
+    const nextMuted = !get().muted;
+    audioEngine.setMuted(nextMuted);
+    set({ muted: nextMuted });
+  },
+
+  toggleShuffle: () => set((s) => ({ shuffle: !s.shuffle })),
+  setShuffle: (shuffle) => set({ shuffle }),
+  setSmartShuffleRareGems: (smartShuffleRareGems) => {
+    set({ smartShuffleRareGems });
+    void get().persistAudioPrefs();
+  },
+  setRepeat: (repeat) => set({ repeat }),
+  cycleRepeat: () => {
+    const order: RepeatMode[] = ['off', 'all', 'one'];
+    const idx = order.indexOf(get().repeat);
+    set({ repeat: order[(idx + 1) % order.length] ?? 'off' });
+  },
+
+  setCrossfadeSeconds: (sec) => {
+    const clamped = Math.max(0, Math.min(12, sec));
+    audioEngine.setCrossfadeSeconds(clamped);
+    set({ crossfadeSeconds: clamped });
+    void get().persistAudioPrefs();
+  },
+
+  setGaplessEnabled: (gaplessEnabled) => {
+    set({ gaplessEnabled });
+    void get().persistAudioPrefs();
+  },
+
+  setEqConfig: (patch) => {
+    const next = { ...get().eqConfig, ...patch };
+    audioEngine.setEqConfig(next);
+    set({ eqConfig: next });
+    void get().persistAudioPrefs();
+  },
+
+  applyEqPreset: (presetId) => {
+    const preset = EQ_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    get().setEqConfig({
+      presetId: preset.id,
+      bandsDb: [...preset.bands],
+      bassBoostDb: preset.bassBoost ?? 0,
+      preampDb: preset.preamp ?? 0,
+      enabled: true,
+    });
+  },
+
+  setSlowedReverb: (patch) => {
+    const next = { ...get().slowedReverb, ...patch };
+    audioEngine.setSlowedReverb(next);
+    set({ slowedReverb: next });
+    void get().persistAudioPrefs();
+  },
+
+  toggleSlowedReverb: () => {
+    get().setSlowedReverb({ enabled: !get().slowedReverb.enabled });
+  },
+
+  setCurrentLyrics: (currentLyrics) => set({ currentLyrics }),
+
+  loadLyricsForTrack: async (track, fetchRemoteIfMissing = false) => {
+    set({ lyricsLoading: true, currentLyrics: null });
+    try {
+      const local = await vaultApi.lyrics.read(track.id, track.lrcPath);
+      if (local?.content) {
+        if (get().currentTrackId === track.id) {
+          set({ currentLyrics: parseLrc(local.content, local.source), lyricsLoading: false });
+        }
+        return;
+      }
+
+      if (fetchRemoteIfMissing || track.juicewrldId) {
+        let songId = track.juicewrldId;
+        if (!songId && fetchRemoteIfMissing) {
+          const match = await matchLocalTrackToJuiceWrld(track);
+          songId = match?.detail.id ?? null;
+        }
+        if (songId) {
+          const remote = await fetchJuiceWrldLyrics(songId);
+          if (remote && get().currentTrackId === track.id) {
+            if (remote.rawLrc) {
+              await vaultApi.lyrics.write(track.id, remote.rawLrc, null);
+              useLibraryStore.getState().updateTrack(track.id, { hasSyncedLyrics: remote.synced });
+            }
+            set({ currentLyrics: remote, lyricsLoading: false });
+            return;
+          }
+        }
+      }
+    } catch {
+      // swallow gracefully
+    }
+    if (get().currentTrackId === track.id) {
+      set({ lyricsLoading: false });
+    }
+  },
+
+  setWaveformPeaks: (trackId, peaks) => {
+    waveformMemCache.set(trackId, peaks);
+    if (get().currentTrackId === trackId) {
+      set({ waveformPeaks: peaks });
+    }
+  },
+
+  getCachedWaveform: (trackId) => waveformMemCache.get(trackId),
+
+  pauseForSnippet: () => {
+    const wasPlaying = get().isPlaying;
+    set({ snippetPreviewActive: true, wasPlayingBeforeSnippet: wasPlaying });
+    if (wasPlaying) audioEngine.pause();
+  },
+
+  resumeAfterSnippet: () => {
+    const shouldResume = get().wasPlayingBeforeSnippet;
+    set({ snippetPreviewActive: false, wasPlayingBeforeSnippet: false });
+    if (shouldResume && get().currentTrackId) {
+      void audioEngine.play();
+    }
+  },
+  };
+});

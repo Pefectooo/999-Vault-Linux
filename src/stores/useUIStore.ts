@@ -1,0 +1,184 @@
+import { create } from 'zustand';
+import { makeId } from '../utils/format';
+import type {
+  ActiveView,
+  AudioTrack,
+  GeniusSongData,
+  HudToastMessage,
+  RadioStation,
+  RightSidebarTab,
+  ToastMessage,
+  TrackerCatalogSong,
+  TrackerCreditFilter,
+  TrackSnippet,
+} from '../types';
+
+let hudToastTimer: number | null = null;
+
+export interface ContextMenuState {
+  track?: AudioTrack;
+  catalogSong?: {
+    id: string;
+    title: string;
+    era?: string | null;
+    url?: string | null;
+    subtitle?: string | null;
+  };
+  snippet?: {
+    snippet: TrackSnippet;
+    linkedLocalTrack?: AudioTrack;
+    isPreviewing: boolean;
+    onTogglePreview: () => void;
+  };
+  trackerSong?: {
+    song: TrackerCatalogSong;
+    localTrack?: AudioTrack;
+  };
+  x: number;
+  y: number;
+  playlistId?: string;
+  playlistIndex?: number;
+}
+
+interface UIState {
+  activeView: ActiveView;
+  activePlaylistId: string | null;
+  songInfoTrackId: string | null;
+  songInfoCatalogId: string | null;
+  rightSidebarTab: RightSidebarTab;
+  trackerFilter: TrackerCreditFilter | null;
+  settingsTab: string;
+  showSplash: boolean;
+  karaokeOpen: boolean;
+  queueOpen: boolean;
+  eqModalOpen: boolean;
+  commandSearchOpen: boolean;
+  lyricCardModalOpen: boolean;
+  coverPickerTrackId: string | null;
+  lyricsSyncTrackId: string | null;
+  customRadioModal: { open: boolean; editing: RadioStation | null };
+  contextMenu: ContextMenuState | null;
+  geniusDrawer: { open: boolean; data: GeniusSongData | null; activeAnnotationId: number | null };
+  miniPlayerOpen: boolean;
+  toasts: ToastMessage[];
+  hudToast: HudToastMessage | null;
+
+  setActiveView: (view: ActiveView) => void;
+  setRightSidebarTab: (tab: RightSidebarTab) => void;
+  openTrackerWithFilter: (filter: TrackerCreditFilter) => void;
+  clearTrackerFilter: () => void;
+  openPlaylist: (playlistId: string) => void;
+  openSongInfo: (trackId: string) => void;
+  openCatalogSongInfo: (juicewrldId: string) => void;
+  setSettingsTab: (tab: string) => void;
+  dismissSplash: () => void;
+  setKaraokeOpen: (open: boolean) => void;
+  setQueueOpen: (open: boolean) => void;
+  setEqModalOpen: (open: boolean) => void;
+  setCommandSearchOpen: (open: boolean) => void;
+  setLyricCardModalOpen: (open: boolean) => void;
+  openCoverPicker: (trackId: string | null) => void;
+  openLyricsSync: (trackId: string | null) => void;
+  openCustomRadioModal: (editing?: RadioStation | null) => void;
+  closeCustomRadioModal: () => void;
+  openContextMenu: (menu: ContextMenuState) => void;
+  closeContextMenu: () => void;
+  openGeniusDrawer: (data: GeniusSongData, annotationId?: number | null) => void;
+  closeGeniusDrawer: () => void;
+  setMiniPlayerOpen: (open: boolean) => void;
+  pushToast: (title: string, description?: string, variant?: ToastMessage['variant']) => void;
+  dismissToast: (id: string) => void;
+  pushHudToast: (title: string, detail?: string, variant?: HudToastMessage['variant'], durationMs?: number) => void;
+  dismissHudToast: () => void;
+}
+
+export const useUIStore = create<UIState>((set, get) => ({
+  activeView: 'home',
+  activePlaylistId: null,
+  songInfoTrackId: null,
+  songInfoCatalogId: null,
+  rightSidebarTab: 'lyrics',
+  trackerFilter: null,
+  settingsTab: 'layout',
+  showSplash: true,
+  karaokeOpen: false,
+  queueOpen: false,
+  eqModalOpen: false,
+  commandSearchOpen: false,
+  lyricCardModalOpen: false,
+  coverPickerTrackId: null,
+  lyricsSyncTrackId: null,
+  customRadioModal: { open: false, editing: null },
+  contextMenu: null,
+  geniusDrawer: { open: false, data: null, activeAnnotationId: null },
+  miniPlayerOpen: false,
+  toasts: [],
+  hudToast: null,
+
+  setActiveView: (activeView) => set({ activeView, contextMenu: null }),
+  setRightSidebarTab: (rightSidebarTab) => set({ rightSidebarTab }),
+  openTrackerWithFilter: (trackerFilter) =>
+    set({
+      activeView: 'tracker',
+      karaokeOpen: false,
+      contextMenu: null,
+      trackerFilter,
+    }),
+  clearTrackerFilter: () => set({ trackerFilter: null }),
+  openPlaylist: (activePlaylistId) => set({ activeView: 'playlist', activePlaylistId, contextMenu: null }),
+  openSongInfo: (songInfoTrackId) =>
+    set({ activeView: 'song-info', songInfoTrackId, songInfoCatalogId: null, karaokeOpen: false, contextMenu: null }),
+  openCatalogSongInfo: (songInfoCatalogId) =>
+    set({ activeView: 'song-info', songInfoTrackId: null, songInfoCatalogId, karaokeOpen: false, contextMenu: null }),
+  setSettingsTab: (settingsTab) => set({ activeView: 'settings', settingsTab, contextMenu: null }),
+  dismissSplash: () => set({ showSplash: false }),
+  setKaraokeOpen: (karaokeOpen) => set({ karaokeOpen, contextMenu: null }),
+  setQueueOpen: (queueOpen) => set({ queueOpen }),
+  setEqModalOpen: (eqModalOpen) => set({ eqModalOpen }),
+  setCommandSearchOpen: (commandSearchOpen) => set({ commandSearchOpen }),
+  setLyricCardModalOpen: (lyricCardModalOpen) => set({ lyricCardModalOpen }),
+  openCoverPicker: (coverPickerTrackId) => set({ coverPickerTrackId, contextMenu: null }),
+  openLyricsSync: (lyricsSyncTrackId) => set({ lyricsSyncTrackId, contextMenu: null }),
+  openCustomRadioModal: (editing = null) => set({ customRadioModal: { open: true, editing } }),
+  closeCustomRadioModal: () => set({ customRadioModal: { open: false, editing: null } }),
+  openContextMenu: (contextMenu) => set({ contextMenu }),
+  closeContextMenu: () => set({ contextMenu: null }),
+  openGeniusDrawer: (data, activeAnnotationId = null) =>
+    set({ geniusDrawer: { open: true, data, activeAnnotationId } }),
+  closeGeniusDrawer: () =>
+    set({ geniusDrawer: { open: false, data: null, activeAnnotationId: null } }),
+  setMiniPlayerOpen: (miniPlayerOpen) => set({ miniPlayerOpen }),
+
+  pushToast: (title, description, variant = 'info') => {
+    const id = makeId('toast');
+    set((s) => ({ toasts: [...s.toasts.slice(-3), { id, title, description, variant }] }));
+    window.setTimeout(() => {
+      get().dismissToast(id);
+    }, 3800);
+  },
+
+  dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+
+  pushHudToast: (title, detail, variant = 'info', durationMs = 1400) => {
+    if (hudToastTimer !== null) {
+      window.clearTimeout(hudToastTimer);
+      hudToastTimer = null;
+    }
+    const id = makeId('hud');
+    set({ hudToast: { id, title, detail, variant } });
+    hudToastTimer = window.setTimeout(() => {
+      if (get().hudToast?.id === id) {
+        set({ hudToast: null });
+      }
+      hudToastTimer = null;
+    }, durationMs);
+  },
+
+  dismissHudToast: () => {
+    if (hudToastTimer !== null) {
+      window.clearTimeout(hudToastTimer);
+      hudToastTimer = null;
+    }
+    set({ hudToast: null });
+  },
+}));

@@ -1,0 +1,373 @@
+import type { AudioTrack, MemoryStats, ScanProgress, SweepResult } from '../types';
+
+interface ApiProxyRequest {
+  url: string;
+  headers?: Record<string, string>;
+  bypassCache?: boolean;
+  ttlMs?: number;
+  provider?: 'juicewrld' | 'genius' | 'generic';
+}
+
+interface ApiProxyResponse {
+  ok: boolean;
+  status: number;
+  statusText: string;
+  contentType: string;
+  body: string;
+  fromCache: boolean;
+  etag: string | null;
+  rateLimitRemaining: number | null;
+  rateLimitReset: number | null;
+  error?: string;
+}
+
+export interface VaultBridgeApi {
+  isElectron: boolean;
+  platform: string;
+  toAudioUrl: (filePath: string) => string;
+  toArtUrl: (cacheKey: string) => string;
+  dialogs: {
+    pickFolders: () => Promise<string[]>;
+    pickImageFile: () => Promise<{ cacheKey: string; mediaUrl: string; filePath: string } | null>;
+    pickAudioFile: () => Promise<{ filePath: string; fileName: string; mediaUrl: string } | null>;
+    pickLrcFile: () => Promise<{ filePath: string; content: string } | null>;
+    saveLrcFile: (defaultName: string, content: string) => Promise<string | null>;
+    pickM3u8File: () => Promise<{ name: string; paths: string[]; cancelled?: boolean }>;
+    saveM3u8File: (payload: {
+      name: string;
+      tracks: Array<{ title: string; artist: string; duration: number; filePath: string }>;
+    }) => Promise<string | null>;
+  };
+  storage: {
+    read: <T>(name: string, fallback: T) => Promise<T>;
+    write: <T>(name: string, data: T) => Promise<boolean>;
+    getDbPath: () => Promise<string>;
+  };
+  backup: {
+    export: () => Promise<{ ok: boolean; filePath?: string; cancelled?: boolean; error?: string }>;
+    restore: () => Promise<{
+      ok: boolean;
+      cancelled?: boolean;
+      storesRestored?: number;
+      lyricsRestored?: number;
+      error?: string;
+    }>;
+  };
+  notifications: {
+    showTrackChange: (payload: {
+      title: string;
+      artist: string;
+      era?: string | null;
+      artCacheKey?: string | null;
+    }) => Promise<boolean>;
+  };
+  library: {
+    setFolders: (folders: string[]) => Promise<boolean>;
+    allowExtraAudio: (filePath: string) => Promise<string>;
+    scan: (roots: string[], existingTracks: AudioTrack[]) => Promise<AudioTrack[]>;
+    cancelScan: () => Promise<void>;
+    onScanProgress: (cb: (progress: ScanProgress) => void) => () => void;
+  };
+  lyrics: {
+    read: (trackId: string, sidecarPath?: string | null) => Promise<{ content: string; source: 'sidecar' | 'vault' } | null>;
+    write: (trackId: string, content: string, sidecarTargetPath?: string | null) => Promise<string>;
+    delete: (trackId: string) => Promise<boolean>;
+    list: () => Promise<Array<{ key: string; fileName: string; sizeBytes: number; empty: boolean }>>;
+  };
+  shell: {
+    showInFolder: (filePath: string) => Promise<void>;
+    trashItem: (filePath: string) => Promise<boolean>;
+    openExternal: (url: string) => Promise<void>;
+  };
+  api: {
+    proxy: (req: ApiProxyRequest) => Promise<ApiProxyResponse>;
+    downloadCover: (url: string) => Promise<{ cacheKey: string; mediaUrl: string; filePath: string }>;
+  };
+  waveform: {
+    sample: (
+      trackId: string,
+      filePath: string,
+      mtimeMs: number
+    ) => Promise<{
+      kind: 'pcm-peaks' | 'audio-bytes' | 'error';
+      peaks?: number[];
+      bytes?: Uint8Array;
+      fileSize?: number;
+      mimeType?: string;
+      error?: string;
+    }>;
+    savePeaks: (trackId: string, mtimeMs: number, peaks: number[]) => Promise<boolean>;
+  };
+  mpris: {
+    update: (state: unknown) => Promise<{ active: boolean; busName: string; error: string | null }>;
+    setEnabled: (enabled: boolean) => Promise<{ active: boolean; busName: string; error: string | null }>;
+    status: () => Promise<{ active: boolean; busName: string; error: string | null }>;
+    onCommand: (cb: (cmd: unknown) => void) => () => void;
+  };
+  discord: {
+    update: (state: unknown) => Promise<{ connected: boolean; socketPath: string | null; clientId: string; error: string | null }>;
+    status: () => Promise<{ connected: boolean; socketPath: string | null; clientId: string; error: string | null }>;
+  };
+  memory: {
+    stats: () => Promise<MemoryStats>;
+    sweep: () => Promise<SweepResult>;
+  };
+  mini: {
+    open: () => Promise<boolean>;
+    close: () => Promise<boolean>;
+    toggle: () => Promise<boolean>;
+    restoreMain: () => Promise<void>;
+    syncState: (state: unknown) => void;
+    sendCommand: (cmd: unknown) => void;
+    onState: (cb: (state: unknown) => void) => () => void;
+    onCommand: (cb: (cmd: unknown) => void) => () => void;
+    onClosed: (cb: () => void) => () => void;
+  };
+}
+
+declare global {
+  interface Window {
+    vaultApi?: VaultBridgeApi;
+  }
+}
+
+const memStore = new Map<string, string>();
+
+function makeMockMemoryStats(): MemoryStats {
+  const perf = performance as Performance & { memory?: { usedJSHeapSize: number; totalJSHeapSize: number } };
+  const heapMB = perf.memory ? Math.round((perf.memory.usedJSHeapSize / 1048576) * 10) / 10 : 42.5;
+  return {
+    timestamp: Date.now(),
+    mainRssMB: heapMB,
+    mainHeapUsedMB: heapMB,
+    mainHeapTotalMB: heapMB + 24,
+    mainExternalMB: 4.2,
+    totalWorkingSetMB: heapMB + 38,
+    processBreakdown: [{ type: 'Browser Preview', pid: 0, workingSetMB: heapMB }],
+    gcExposed: false,
+    diskCache: {
+      coversBytes: 0,
+      coversCount: 0,
+      coversMaxBytes: 200 * 1024 * 1024,
+      apiBytes: 0,
+      apiCount: 0,
+      apiMaxBytes: 50 * 1024 * 1024,
+      waveformsBytes: 0,
+      waveformsCount: 0,
+      waveformsMaxBytes: 20 * 1024 * 1024,
+      totalBytes: 0,
+    },
+    lastSweepAt: null,
+  };
+}
+
+const browserFallbackApi: VaultBridgeApi = {
+  isElectron: false,
+  platform: 'linux',
+  toAudioUrl: (filePath) => filePath,
+  toArtUrl: (cacheKey) => cacheKey,
+  dialogs: {
+    pickFolders: async () => [],
+    pickImageFile: async () => null,
+    pickAudioFile: async () => null,
+    pickLrcFile: async () => null,
+    saveLrcFile: async () => null,
+    pickM3u8File: async () => ({ name: '', paths: [], cancelled: true }),
+    saveM3u8File: async (payload) => {
+      const lines = ['#EXTM3U', `#PLAYLIST:${payload.name}`];
+      for (const t of payload.tracks) {
+        lines.push(`#EXTINF:${Math.round(t.duration || -1)},${t.artist} - ${t.title}`);
+        lines.push(t.filePath);
+      }
+      const safe = payload.name.replace(/[/\\?%*:|"<>]/g, '_') || 'playlist';
+      const blob = new Blob([`${lines.join('\n')}\n`], { type: 'audio/x-mpegurl;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${safe}.m3u8`;
+      a.click();
+      URL.revokeObjectURL(url);
+      return `${safe}.m3u8`;
+    },
+  },
+  storage: {
+    read: async <T>(name: string, fallback: T): Promise<T> => {
+      try {
+        const raw = memStore.get(name) ?? localStorage.getItem(`v999:${name}`);
+        if (!raw) return fallback;
+        return JSON.parse(raw) as T;
+      } catch {
+        return fallback;
+      }
+    },
+    write: async <T>(name: string, data: T): Promise<boolean> => {
+      const json = JSON.stringify(data);
+      memStore.set(name, json);
+      try {
+        localStorage.setItem(`v999:${name}`, json);
+      } catch {
+        // ignore quota errors
+      }
+      return true;
+    },
+    getDbPath: async () => '~/.config/999-vault-linux/vault-db.json',
+  },
+  backup: {
+    export: async () => {
+      try {
+        const stores: Record<string, unknown> = {};
+        for (const name of ['library', 'playlists', 'radios', 'settings', 'stats']) {
+          const raw = memStore.get(name) ?? localStorage.getItem(`v999:${name}`);
+          if (raw) stores[name] = JSON.parse(raw);
+        }
+        const stamp = new Date().toISOString().slice(0, 10);
+        const fileName = `999-vault-backup-${stamp}.json`;
+        const bundle = { app: '999-vault-linux', version: 1, exportedAt: Date.now(), stores, lyrics: {} };
+        const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        a.click();
+        URL.revokeObjectURL(url);
+        return { ok: true, filePath: fileName };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+    restore: async () => ({
+      ok: false,
+      error: 'Restore from disk JSON is available in the native Electron Linux desktop app.',
+    }),
+  },
+  notifications: {
+    showTrackChange: async () => false,
+  },
+  library: {
+    setFolders: async () => true,
+    allowExtraAudio: async (p) => p,
+    scan: async (_r, existing) => existing,
+    cancelScan: async () => {},
+    onScanProgress: () => () => {},
+  },
+  lyrics: {
+    read: async (id) => {
+      const raw = memStore.get(`lrc:${id}`) ?? localStorage.getItem(`v999:lrc:${id}`);
+      return raw ? { content: raw, source: 'vault' } : null;
+    },
+    write: async (id, content) => {
+      memStore.set(`lrc:${id}`, content);
+      try {
+        localStorage.setItem(`v999:lrc:${id}`, content);
+      } catch {
+        // ignore
+      }
+      return `vault://${id}.lrc`;
+    },
+    delete: async (id) => {
+      memStore.delete(`lrc:${id}`);
+      try {
+        localStorage.removeItem(`v999:lrc:${id}`);
+      } catch {
+        // ignore
+      }
+      return true;
+    },
+    list: async () => {
+      const seen = new Map<string, { key: string; fileName: string; sizeBytes: number; empty: boolean }>();
+      for (const [k, v] of memStore.entries()) {
+        if (!k.startsWith('lrc:')) continue;
+        const key = k.slice(4);
+        seen.set(key, { key, fileName: `${key}.lrc`, sizeBytes: v.length, empty: v.trim().length === 0 });
+      }
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const storageKey = localStorage.key(i);
+          if (!storageKey || !storageKey.startsWith('v999:lrc:')) continue;
+          const key = storageKey.slice('v999:lrc:'.length);
+          const raw = localStorage.getItem(storageKey) ?? '';
+          seen.set(key, { key, fileName: `${key}.lrc`, sizeBytes: raw.length, empty: raw.trim().length === 0 });
+        }
+      } catch {
+        // ignore
+      }
+      return Array.from(seen.values());
+    },
+  },
+  shell: {
+    showInFolder: async () => {},
+    trashItem: async () => false,
+    openExternal: async (url) => {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    },
+  },
+  api: {
+    proxy: async (req) => {
+      try {
+        const res = await fetch(req.url, { headers: req.headers });
+        const body = await res.text();
+        return {
+          ok: res.ok,
+          status: res.status,
+          statusText: res.statusText,
+          contentType: res.headers.get('content-type') ?? 'application/json',
+          body,
+          fromCache: false,
+          etag: res.headers.get('etag'),
+          rateLimitRemaining: null,
+          rateLimitReset: null,
+          error: res.ok ? undefined : `HTTP ${res.status}`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          status: 0,
+          statusText: 'Network Error',
+          contentType: 'text/plain',
+          body: '',
+          fromCache: false,
+          etag: null,
+          rateLimitRemaining: null,
+          rateLimitReset: null,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    },
+    downloadCover: async (url) => ({ cacheKey: url, mediaUrl: url, filePath: '' }),
+  },
+  waveform: {
+    sample: async () => ({ kind: 'error', error: 'Local filesystem waveform sampling requires Electron desktop' }),
+    savePeaks: async () => false,
+  },
+  mpris: {
+    update: async () => ({ active: false, busName: 'org.mpris.MediaPlayer2.vault999', error: 'Desktop D-Bus unavailable in browser mode' }),
+    setEnabled: async () => ({ active: false, busName: 'org.mpris.MediaPlayer2.vault999', error: 'Desktop D-Bus unavailable in browser mode' }),
+    status: async () => ({ active: false, busName: 'org.mpris.MediaPlayer2.vault999', error: 'Desktop D-Bus unavailable in browser mode' }),
+    onCommand: () => () => {},
+  },
+  discord: {
+    update: async () => ({ connected: false, socketPath: null, clientId: '', error: 'Linux IPC unavailable in browser mode' }),
+    status: async () => ({ connected: false, socketPath: null, clientId: '', error: 'Linux IPC unavailable in browser mode' }),
+  },
+  memory: {
+    stats: async () => makeMockMemoryStats(),
+    sweep: async () => {
+      const before = makeMockMemoryStats();
+      return { timestamp: Date.now(), freedMainMB: 0, freedDiskBytes: 0, before, after: before };
+    },
+  },
+  mini: {
+    open: async () => false,
+    close: async () => false,
+    toggle: async () => false,
+    restoreMain: async () => {},
+    syncState: () => {},
+    sendCommand: () => {},
+    onState: () => () => {},
+    onCommand: () => () => {},
+    onClosed: () => () => {},
+  },
+};
+
+export const vaultApi: VaultBridgeApi =
+  typeof window !== 'undefined' && window.vaultApi ? window.vaultApi : browserFallbackApi;

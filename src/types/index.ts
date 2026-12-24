@@ -1,0 +1,740 @@
+export type TrackStatus = 'released' | 'leaked' | 'unsurfaced' | 'session' | 'misc';
+
+export interface CreditPerson {
+  name: string;
+  slug?: string;
+  url?: string;
+}
+
+export interface TrackTimestampNote {
+  id: string;
+  timeSec: number;
+  text: string;
+  createdAt: number;
+}
+
+export interface AlternateCover {
+  id: string;
+  url: string;
+  cacheKey?: string;
+  songId?: string;
+  artist?: string;
+  credit?: string;
+  official?: boolean;
+  tags?: string[];
+  width?: number;
+  height?: number;
+  source: 'embedded' | 'juicewrld' | 'era-fallback' | 'local';
+}
+
+export interface TrackSnippet {
+  id: string;
+  title: string;
+  url: string;
+  tags: string[];
+  tagLabels: string[];
+  category: string;
+  kind: 'audio' | 'video';
+  uploaded: boolean;
+  dateText?: string | null;
+  poster?: string | null;
+  songs?: string[];
+  localPath?: string;
+}
+
+export interface AudioTrack {
+  id: string;
+  filePath: string;
+  fileName: string;
+  folderPath: string;
+  title: string;
+  artist: string;
+  album: string;
+  year: number | null;
+  duration: number;
+  codec: string;
+  bitrate: number | null;
+  sampleRate: number | null;
+  channels: number | null;
+  lossless: boolean;
+  fileSize: number;
+  mtimeMs: number;
+  embeddedCoverKey: string | null;
+  customCoverKey: string | null;
+  customCoverUrl: string | null;
+  coverCandidates: AlternateCover[];
+  lrcPath: string | null;
+  hasSyncedLyrics: boolean;
+  isFavorite?: boolean;
+  timestampNotes?: TrackTimestampNote[];
+  juicewrldId: string | null;
+  juicewrldUrl: string | null;
+  eraCode: string | null;
+  eraName: string | null;
+  projectName: string | null;
+  status: TrackStatus | null;
+  statusLabel: string | null;
+  altTitles: string[];
+  producers: CreditPerson[];
+  engineers: CreditPerson[];
+  recordedDate: string | null;
+  releasedDate: string | null;
+  surfacedDate: string | null;
+  bpm: number | null;
+  musicalKey: string | null;
+  quality: string | null;
+  location: string | null;
+  trackType?: string | null;
+  roleLabel?: string | null;
+  versionLabel?: string | null;
+  previewedDate?: string | null;
+  sampleInfo?: string | null;
+  featuredArtists?: string[];
+  syncOffsetMs?: number;
+  chapters?: TrackChapter[];
+  notes: string[];
+  snippetCount: number;
+  customSnippets: TrackSnippet[];
+  autoTaggedAt: number | null;
+  addedAt: number;
+  playCount: number;
+  lastPlayedAt: number | null;
+}
+
+export interface TrackChapter {
+  id: string;
+  timeSec: number;
+  label: string;
+  color?: string;
+  createdAt: number;
+}
+
+export interface LyricWord {
+  text: string;
+  startMs: number;
+  endMs: number;
+}
+
+export interface LyricSection {
+  name: string;
+  kind?: string;
+  startLine?: number;
+  endLine?: number;
+  startMs?: number;
+  endMs?: number;
+}
+
+export interface LyricLine {
+  index: number;
+  text: string;
+  startMs: number;
+  endMs: number;
+  section?: string | null;
+  words?: LyricWord[] | null;
+}
+
+export interface ParsedLyrics {
+  synced: boolean;
+  wordSynced: boolean;
+  offsetMs: number;
+  lines: LyricLine[];
+  sections: LyricSection[];
+  plain: string;
+  rawLrc?: string;
+  source?: 'sidecar' | 'vault' | 'juicewrld' | 'imported';
+  updatedAt?: string;
+}
+
+export interface Playlist {
+  id: string;
+  name: string;
+  description: string;
+  coverKey: string | null;
+  coverUrl: string | null;
+  trackIds: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface RadioRuleSet {
+  eras?: string[];
+  statuses?: TrackStatus[];
+  producers?: string[];
+  keywords?: string[];
+  titleHints?: string[];
+  seedTrackIds?: string[];
+  minYear?: number;
+  maxYear?: number;
+  includeAll?: boolean;
+  sessionOnly?: boolean;
+}
+
+export interface RadioStation {
+  id: string;
+  name: string;
+  shortName: string;
+  kind: 'era' | 'mood' | 'custom';
+  eraCode?: string;
+  dateSpan?: string;
+  description: string;
+  accent: string;
+  gradientFrom: string;
+  gradientTo: string;
+  icon: string;
+  coverUrl?: string | null;
+  rules: RadioRuleSet;
+  custom?: boolean;
+}
+
+export interface AdaptivePalette {
+  dominant: string;
+  vibrant: string;
+  muted: string;
+  darkSurface: string;
+  glow: string;
+  accentText: string;
+}
+
+export interface ThemeTokens {
+  bgBase: string;
+  bgElevated: string;
+  bgSurface: string;
+  bgGlass: string;
+  textPrimary: string;
+  textSecondary: string;
+  textMuted: string;
+  accent: string;
+  accentSecondary: string;
+  borderSubtle: string;
+  radiusPx: number;
+  glassBlurPx: number;
+  fontFamily: string;
+}
+
+export interface ThemePreset {
+  id: string;
+  name: string;
+  description: string;
+  adaptive: boolean;
+  swatch: [string, string, string];
+  tokens: ThemeTokens;
+  scrollbarMode?: ScrollbarMode;
+  layoutDefaults?: Partial<AppLayoutConfig>;
+}
+
+export type ScrollbarMode = 'gray' | 'adaptive' | 'custom';
+export type SidebarLayout = 'expanded' | 'compact' | 'floating';
+export type BackgroundColorSource = 'adaptive' | 'custom';
+export type RightSidebarTab = 'lyrics' | 'now-playing' | 'info' | 'up-next';
+export type QualityFilter = 'ALL' | 'lossless' | '320k' | 'low';
+export type SleepTimerMode = 'off' | 'minutes' | 'end-of-track';
+
+export interface TrackerCreditFilter {
+  kind: 'era' | 'status' | 'recordedDate' | 'releaseDate' | 'producer' | 'engineer' | 'artist';
+  label: string;
+  value: string;
+  slug?: string;
+  dateText?: string;
+  sortMode?:
+    | 'oldest-recorded'
+    | 'newest-recorded'
+    | 'oldest-leaked'
+    | 'newest-leaked'
+    | 'oldest-released'
+    | 'newest-released'
+    | 'title';
+}
+
+export interface AppLayoutConfig {
+  layoutPresetId: string;
+  sidebarWidth: 'compact' | 'standard' | 'wide' | 'hidden';
+  sidebarPx: number;
+  rightPanelPx: number;
+  rightPanelCoverSize: 'hidden' | 'compact' | 'balanced' | 'large';
+  contentDensity: 'compact' | 'balanced' | 'spacious';
+  topBarStyle: 'standard' | 'compact' | 'minimal' | 'hidden';
+  lyricsPanelPosition: 'right' | 'left' | 'hidden';
+  libraryViewMode: 'table' | 'compact-table' | 'grid';
+  playerDockStyle: 'docked' | 'floating' | 'pill-island' | 'ultra-slim' | 'adaptive-glow' | 'edge-progress' | 'minimal-matte';
+  scrubberStyle: 'line' | 'pill' | 'waveform' | 'neon' | 'segmented' | 'ribbon' | 'dots';
+  artworkShadow: 'flat' | 'soft' | 'dramatic';
+  cardElevation: 'none' | 'soft' | 'medium' | 'dramatic';
+  rowDensity: 'compact' | 'comfortable' | 'spacious';
+  cornerStyle: 'sharp' | 'subtle' | 'balanced' | 'soft' | 'pill';
+  coverRadiusPx: number;
+  coverGlowIntensity: number;
+  ambientCoverEnabled: boolean;
+  ambientCoverOpacity: number;
+  hoverLiftEnabled: boolean;
+  surfaceMaterial: 'liquid-glass' | 'frosted-glass' | 'flat-matte' | 'crisp-border' | 'elevated';
+  accentButtonStyle: 'solid' | 'gradient' | 'outline';
+  animationSpeed: 'off' | 'fast' | 'smooth' | 'cinematic';
+  uiScalePct: number;
+  monospaceNumbers: boolean;
+  surfaceOpacity: number;
+  borderOpacity: number;
+  adaptiveIntensity: number;
+  scrollbarWidthPx: number;
+  scrollbarCustomColor: string;
+}
+
+export interface AnimatedBgConfig {
+  enabled: boolean;
+  blurPx: number;
+  speed: number;
+  reactivity: number;
+  opacity: number;
+  colorSource: BackgroundColorSource;
+  customColors: [string, string, string];
+}
+
+export interface CustomThemePreset {
+  id: string;
+  name: string;
+  presetId: string;
+  adaptiveEnabled: boolean;
+  customOverrides: Partial<ThemeTokens>;
+  scrollbarMode: ScrollbarMode;
+  layout: AppLayoutConfig;
+  animatedBg: AnimatedBgConfig;
+}
+
+export type KaraokeHighlightEffect =
+  | 'gradient-wipe'
+  | 'neon-glow'
+  | 'scale-pop'
+  | 'bold-lift'
+  | 'underline-sweep'
+  | 'soft-halo'
+  | 'chromatic-shine';
+
+export type KaraokeTransitionEffect =
+  | 'spring-slide'
+  | 'cross-fade'
+  | 'depth-blur'
+  | 'kinetic-zoom'
+  | 'smooth-drift'
+  | 'snappy-cut';
+
+export type KaraokeVisualMode =
+  | 'verse'
+  | 'word'
+  | 'pop'
+  | 'letter'
+  | 'fill'
+  | 'spotlight'
+  | 'bounce';
+
+export type KaraokeMotionCurve = 'smooth' | 'spring' | 'elastic' | 'heartbeat' | 'linear';
+export type KaraokeActiveBadge = 'none' | 'flame' | 'dot' | 'glow-bar' | 'eq-bars' | 'sparkle';
+export type KaraokeBackgroundStyle =
+  | 'cover-orbs'
+  | 'blurred-cover'
+  | 'dynamic-aura'
+  | 'audio-orbs'
+  | 'vinyl-spotlight'
+  | 'gradient-mesh'
+  | 'solid-obsidian';
+export type KaraokeWordAnimation =
+  | 'color-fill'
+  | 'glow-lift'
+  | 'scale-pop'
+  | 'underline-sweep'
+  | 'gradient-shift'
+  | 'soft-float'
+  | 'bright-pulse';
+export type KaraokeActiveCardStyle =
+  | 'none'
+  | 'subtle-glass'
+  | 'frosted-pill'
+  | 'left-accent-bar'
+  | 'hairline-frame'
+  | 'neon-outline'
+  | 'gradient-glass';
+
+export type KaraokeVisibleLinesMode = '3-line' | '5-line' | '7-line' | 'full';
+
+export interface KaraokeConfig {
+  presetId: string;
+  highlightEffect: KaraokeHighlightEffect;
+  transitionEffect: KaraokeTransitionEffect;
+  visualMode: KaraokeVisualMode;
+  motionCurve: KaraokeMotionCurve;
+  activeBadge: KaraokeActiveBadge;
+  backgroundStyle: KaraokeBackgroundStyle;
+  wordAnimationStyle: KaraokeWordAnimation;
+  activeCardStyle: KaraokeActiveCardStyle;
+  scrollSpringStiffness: number;
+  visibleLinesMode: KaraokeVisibleLinesMode;
+  fontFamily: string;
+  fontWeight: number;
+  textTransform: 'none' | 'uppercase' | 'lowercase';
+  alignment: 'left' | 'center' | 'right';
+  fontSizePx: number;
+  lineSpacing: number;
+  lineGapPx: number;
+  letterSpacingEm: number;
+  maxLineWidthPx: number;
+  maxLineWidthPct: number;
+  activeScale: number;
+  activeWordScale: number;
+  activePaddingX: number;
+  activeGlowPx: number;
+  dropShadowPx: number;
+  outlineStrokePx: number;
+  pillOpacity: number;
+  pillRadiusPx: number;
+  inactiveOpacity: number;
+  pastLineOpacity: number;
+  upcomingLineOpacity: number;
+  inactiveBlurPx: number;
+  scrollVignette: boolean;
+  backdropBlurPx: number;
+  bgDimOpacity: number;
+  coverBackdropOpacity: number;
+  coverGlowIntensity: number;
+  verticalFocusPct: number;
+  sidebarFontScale: number;
+  fullscreenCoverSize: 'compact' | 'standard' | 'large';
+  showInstrumentalDots: boolean;
+  autoHideControls: boolean;
+  showHoverTimestamps: boolean;
+  lookaheadPrewarm: boolean;
+  adaptiveColor: boolean;
+  glowIntensity: number;
+  blurAmountPx: number;
+  activeTextColor: string;
+  gradientEndColor: string;
+  wordHighlightColor: string;
+  inactiveTextColor: string;
+  pillBgColor: string;
+  strokeColor: string;
+  showSectionTags: boolean;
+  showTimestamps: boolean;
+  hideAdlibs: boolean;
+  timingOffsetMs: number;
+  vocalPacingMultiplier: number;
+}
+
+type KaraokeExtraKeys =
+  | 'pastLineOpacity'
+  | 'upcomingLineOpacity'
+  | 'coverBackdropOpacity'
+  | 'coverGlowIntensity'
+  | 'activeWordScale'
+  | 'activePaddingX'
+  | 'verticalFocusPct'
+  | 'sidebarFontScale'
+  | 'fullscreenCoverSize'
+  | 'showInstrumentalDots'
+  | 'autoHideControls'
+  | 'showHoverTimestamps'
+  | 'lookaheadPrewarm';
+
+export interface KaraokePreset
+  extends Omit<KaraokeConfig, 'presetId' | 'timingOffsetMs' | 'vocalPacingMultiplier' | KaraokeExtraKeys>,
+    Partial<Pick<KaraokeConfig, KaraokeExtraKeys>> {
+  id: string;
+  name: string;
+  description: string;
+  custom?: boolean;
+}
+
+export type TransitionStyle =
+  | 'crossfade'
+  | 'vinyl-brake'
+  | 'echo-out'
+  | 'dj-filter'
+  | 'dip-fade'
+  | 'gapless';
+
+export interface EqCustomPreset {
+  id: string;
+  name: string;
+  bands: number[];
+  preamp: number;
+  concertHallReverb: number;
+}
+
+export interface EqualizerConfig {
+  enabled: boolean;
+  presetId: string;
+  preampDb: number;
+  bandsDb: number[]; // 10 bands: 32, 64, 125, 250, 500, 1k, 2k, 4k, 8k, 16k
+  bassBoostDb: number;
+  stereoPan: number; // -1 (L) to +1 (R)
+  concertHallReverb: number; // 0 to 1
+  replayGainEnabled: boolean;
+  limiterEnabled: boolean;
+  transitionStyle: TransitionStyle;
+  transitionLengthSec: number; // 0 to 12
+}
+
+export interface SlowedReverbConfig {
+  enabled: boolean;
+  speed: number; // 0.50 to 1.25 (default 0.80)
+  tapePitchShift: boolean; // true -> preservesPitch=false (authentic slowed+reverb)
+  wetMix: number; // 0 to 1
+  decay: number; // 0.5 to 8.0 seconds
+}
+
+export interface JuiceWrldSongDetail {
+  id: string;
+  title: string;
+  url: string;
+  status: TrackStatus;
+  statusLabel: string;
+  artists: string;
+  era: string | null;
+  eraName: string | null;
+  project: string | null;
+  projectName: string | null;
+  family: string | null;
+  versionLabel: string | null;
+  altTitles: string[];
+  dates: {
+    recorded: { date: string | null; text: string } | null;
+    previewed: { date: string | null; text: string } | null;
+    released: { date: string | null; text: string } | null;
+    surfaced: { date: string | null; text: string } | null;
+  };
+  duration: { seconds: number; text: string } | null;
+  cover: string | null;
+  hasAudio: boolean;
+  hasLyrics: boolean;
+  type: string | null;
+  quality: string | null;
+  bpm: number | null;
+  key: string | null;
+  credits: {
+    producers: CreditPerson[];
+    engineers: CreditPerson[];
+  };
+  location: string | null;
+  role?: string | null;
+  roleLabel?: string | null;
+  sample?: string | null;
+  samples?: string[];
+  instrumental?: string | null;
+  remaster?: boolean;
+  obtained?: boolean;
+  notes: string[];
+  snippets: number;
+  versions?: {
+    url: string | null;
+    title: string;
+    count: number;
+    entries: Array<{ id: string; title: string; label: string; status: string; url: string; main: boolean }>;
+    sessions: Array<{ id: string; title: string; label: string; roleLabel: string; url: string }>;
+  };
+}
+
+export interface TrackerCatalogSong {
+  id: string;
+  title: string;
+  url: string;
+  status: TrackStatus;
+  era: string | null;
+  project: string | null;
+  family: string | null;
+  versionLabel: string | null;
+  dates: {
+    recorded: { date: string | null; text: string } | null;
+    previewed: { date: string | null; text: string } | null;
+    released: { date: string | null; text: string } | null;
+    surfaced: { date: string | null; text: string } | null;
+  };
+  duration: { seconds: number; text: string } | null;
+  cover: string | null;
+  hasAudio: boolean;
+  hasLyrics: boolean;
+  altTitles?: string[];
+}
+
+export interface DailySongEntry {
+  day: string;
+  number: number;
+  title: string;
+  era: string | null;
+  song: TrackerCatalogSong;
+}
+
+export interface OnThisDayItem {
+  song: TrackerCatalogSong;
+  eventKind: 'Recorded' | 'Released';
+  year: number;
+  dateText: string;
+  exactMatch: boolean;
+}
+
+export interface GeniusAnnotation {
+  id: number;
+  fragment: string;
+  body: string;
+  url: string;
+  votesTotal: number;
+  verified: boolean;
+  authors: string[];
+}
+
+export interface GeniusSongData {
+  id: number;
+  title: string;
+  fullTitle: string;
+  artistNames: string;
+  url: string;
+  description: string;
+  releaseDateForDisplay: string | null;
+  recordingLocation: string | null;
+  songArtUrl: string | null;
+  albumName: string | null;
+  producers: string[];
+  writers: string[];
+  featuredArtists: string[];
+  annotations: GeniusAnnotation[];
+}
+
+export interface AutoTagDiffItem {
+  trackId: string;
+  fileName: string;
+  currentTitle: string;
+  matchedId: string;
+  matchedTitle: string;
+  confidence: number;
+  eraCode: string | null;
+  eraName: string | null;
+  status: TrackStatus | null;
+  producers: string[];
+  coverUrl: string | null;
+  detail: JuiceWrldSongDetail;
+  apply: boolean;
+}
+
+export interface BatchJobState {
+  kind: 'idle' | 'lrc-sync' | 'auto-tag-preview' | 'auto-tag-apply';
+  running: boolean;
+  paused: boolean;
+  total: number;
+  done: number;
+  matched: number;
+  failed: number;
+  currentLabel: string;
+  message: string;
+  previewItems: AutoTagDiffItem[];
+}
+
+export interface ScanProgress {
+  phase: 'discovering' | 'parsing' | 'done' | 'cancelled' | 'error';
+  total: number;
+  scanned: number;
+  added: number;
+  updated: number;
+  currentFile: string;
+  error?: string;
+}
+
+export interface DiskCacheStats {
+  coversBytes: number;
+  coversCount: number;
+  coversMaxBytes: number;
+  apiBytes: number;
+  apiCount: number;
+  apiMaxBytes: number;
+  waveformsBytes: number;
+  waveformsCount: number;
+  waveformsMaxBytes: number;
+  totalBytes: number;
+}
+
+export interface MemoryStats {
+  timestamp: number;
+  mainRssMB: number;
+  mainHeapUsedMB: number;
+  mainHeapTotalMB: number;
+  mainExternalMB: number;
+  totalWorkingSetMB: number;
+  processBreakdown: Array<{ type: string; pid: number; workingSetMB: number }>;
+  gcExposed: boolean;
+  diskCache: DiskCacheStats;
+  lastSweepAt: number | null;
+}
+
+export interface SweepResult {
+  timestamp: number;
+  freedMainMB: number;
+  freedDiskBytes: number;
+  before: MemoryStats;
+  after: MemoryStats;
+}
+
+export interface VerifiedPlayEntry {
+  id: string;
+  trackId: string;
+  title: string;
+  artist: string;
+  eraCode: string | null;
+  playedAt: number;
+  durationSec: number;
+}
+
+export interface ListeningStats {
+  totalSeconds: number;
+  totalPlays: number;
+  trackPlays: Record<string, number>;
+  trackSeconds: Record<string, number>;
+  eraSeconds: Record<string, number>;
+  producerPlays: Record<string, number>;
+  statusPlays: Record<string, number>;
+  dailyActivity: Record<string, { seconds: number; plays: number }>;
+  verifiedPlayLog: VerifiedPlayEntry[];
+  recentTrackIds: string[];
+}
+
+export interface MiniPlayerState {
+  trackId: string | null;
+  title: string;
+  artist: string;
+  eraCode: string | null;
+  coverUrl: string | null;
+  isPlaying: boolean;
+  currentTime: number;
+  duration: number;
+  activeLyric: string;
+  slowedReverb: boolean;
+  speed: number;
+  accent: string;
+}
+
+export type ActiveView =
+  | 'home'
+  | 'library'
+  | 'favorites'
+  | 'tracker'
+  | 'snippets'
+  | 'radio'
+  | 'playlist'
+  | 'song-info'
+  | 'stats'
+  | 'settings';
+
+export interface ToastMessage {
+  id: string;
+  title: string;
+  description?: string;
+  variant: 'info' | 'success' | 'warning' | 'error';
+}
+
+export interface HudToastMessage {
+  id: string;
+  title: string;
+  detail?: string;
+  variant: 'info' | 'success' | 'warning' | 'error';
+}
+
+export interface LyricsCacheEntry {
+  key: string;
+  fileName: string;
+  sizeBytes: number;
+  empty: boolean;
+}
+

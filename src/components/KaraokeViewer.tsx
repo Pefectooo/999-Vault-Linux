@@ -1,0 +1,1903 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  X,
+  Play,
+  Pause,
+  SkipBack,
+  SkipForward,
+  SlidersHorizontal,
+  Download,
+  Upload,
+  RefreshCw,
+  BookOpen,
+  Flame,
+  ImagePlus,
+  Send,
+  Trash2,
+  Clock,
+  Minus,
+  Plus,
+  Volume2,
+  VolumeX,
+  ArrowUpRight,
+  Sparkles,
+  Heart,
+  Image as ImageIcon,
+  PencilLine,
+  ArrowDown,
+  Bookmark,
+  BarChart2,
+  Shuffle,
+  Repeat,
+  Repeat1,
+} from 'lucide-react';
+import { audioEngine } from '../audio/AudioEngine';
+import { karaokeClock } from '../audio/KaraokeClock';
+import { usePlayerStore } from '../stores/usePlayerStore';
+import { useLibraryStore } from '../stores/useLibraryStore';
+import { useKaraokeStore } from '../stores/useKaraokeStore';
+import { useThemeStore } from '../stores/useThemeStore';
+import { useUIStore } from '../stores/useUIStore';
+import { useSettingsStore } from '../stores/useSettingsStore';
+import { getPlayerDockAppearance } from '../utils/dockStyles';
+import { useTrackEnrichment } from '../hooks/useTrackEnrichment';
+import { getEraAccent } from '../constants/eras';
+import { parseLrc, serializeLrc } from '../utils/lrcParser';
+import {
+  CriticallyDampedSpring,
+  computeCenteredScrollTop,
+  evaluateKaraokeFrame,
+  prepareKaraokeTimeline,
+} from '../utils/karaokeTiming';
+import { formatDuration, getEffectiveCoverUrl } from '../utils/format';
+import { vaultApi } from '../utils/vaultBridge';
+import { TrackCover } from './TrackCover';
+import { SlowedReverbControl } from './SlowedReverbControl';
+import { WaveformSeekbar } from './WaveformSeekbar';
+import { KaraokeStudioControls } from './KaraokeStudioControls';
+import { AudioReactiveBackground } from './AudioReactiveBackground';
+import { MiniSpectrumVisualizer } from './MiniSpectrumVisualizer';
+import {
+  KaraokeLineContent,
+  applyKaraokeLineDomFrame,
+  getActiveCardStyles,
+  hexToRgba,
+  resetKaraokeLineDom,
+} from './KaraokeLineRenderer';
+import { InstrumentalDots, applyInstrumentalDotsFrame } from './InstrumentalDots';
+import { LyricRetimeDrawer } from './LyricRetimeDrawer';
+import type { KaraokeVisualMode } from '../types';
+
+type RightTab = 'up-next' | 'lyrics' | 'notes' | 'credits';
+
+const VISUAL_MODES: Array<{ id: KaraokeVisualMode; label: string }> = [
+  { id: 'verse', label: 'Verse' },
+  { id: 'word', label: 'Word' },
+  { id: 'pop', label: 'Pop' },
+  { id: 'letter', label: 'Letter' },
+  { id: 'fill', label: 'Fill' },
+  { id: 'spotlight', label: 'Spotlight' },
+  { id: 'bounce', label: 'Bounce' },
+];
+
+export const KaraokeViewer: React.FC = () => {
+  const karaokeOpen = useUIStore((s) => s.karaokeOpen);
+  const setKaraokeOpen = useUIStore((s) => s.setKaraokeOpen);
+  const setLyricCardModalOpen = useUIStore((s) => s.setLyricCardModalOpen);
+  const openGeniusDrawer = useUIStore((s) => s.openGeniusDrawer);
+  const openSongInfo = useUIStore((s) => s.openSongInfo);
+  const openTrackerWithFilter = useUIStore((s) => s.openTrackerWithFilter);
+  const setSettingsTab = useUIStore((s) => s.setSettingsTab);
+  const pushToast = useUIStore((s) => s.pushToast);
+  const pushHudToast = useUIStore((s) => s.pushHudToast);
+
+  const currentTrackId = usePlayerStore((s) => s.currentTrackId);
+  const currentTime = usePlayerStore((s) => s.currentTime);
+  const duration = usePlayerStore((s) => s.duration);
+  const queueIds = usePlayerStore((s) => s.queueIds);
+  const queueIndex = usePlayerStore((s) => s.queueIndex);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const shuffle = usePlayerStore((s) => s.shuffle);
+  const repeat = usePlayerStore((s) => s.repeat);
+  const volume = usePlayerStore((s) => s.volume);
+  const muted = usePlayerStore((s) => s.muted);
+  const currentLyrics = usePlayerStore((s) => s.currentLyrics);
+  const lyricsLoading = usePlayerStore((s) => s.lyricsLoading);
+  const togglePlayPause = usePlayerStore((s) => s.togglePlayPause);
+  const playQueueAtIndex = usePlayerStore((s) => s.playQueueAtIndex);
+  const next = usePlayerStore((s) => s.next);
+  const previous = usePlayerStore((s) => s.previous);
+  const toggleShuffle = usePlayerStore((s) => s.toggleShuffle);
+  const cycleRepeat = usePlayerStore((s) => s.cycleRepeat);
+  const seek = usePlayerStore((s) => s.seek);
+  const setVolume = usePlayerStore((s) => s.setVolume);
+  const toggleMute = usePlayerStore((s) => s.toggleMute);
+  const setCurrentLyrics = usePlayerStore((s) => s.setCurrentLyrics);
+  const playerDockStyle = useThemeStore((s) => s.layout.playerDockStyle);
+
+  const tracks = useLibraryStore((s) => s.tracks);
+  const track = tracks.find((t) => t.id === currentTrackId);
+  const updateTrack = useLibraryStore((s) => s.updateTrack);
+  const toggleFavorite = useLibraryStore((s) => s.toggleFavorite);
+  const addTimestampNote = useLibraryStore((s) => s.addTimestampNote);
+  const deleteTimestampNote = useLibraryStore((s) => s.deleteTimestampNote);
+  const setTrackSyncOffset = useLibraryStore((s) => s.setTrackSyncOffset);
+  const addChapter = useLibraryStore((s) => s.addChapter);
+  const deleteChapter = useLibraryStore((s) => s.deleteChapter);
+  const openCoverPicker = useUIStore((s) => s.openCoverPicker);
+  const openLyricsSync = useUIStore((s) => s.openLyricsSync);
+  const slowedReverb = usePlayerStore((s) => s.slowedReverb);
+  const toggleSlowedReverb = usePlayerStore((s) => s.toggleSlowedReverb);
+  const geniusToken = useSettingsStore((s) => s.geniusToken);
+
+  const enrichment = useTrackEnrichment(karaokeOpen ? track : null);
+  const { detail, genius: geniusData, geniusError, geniusNeedsToken, loadingJw, loadingGenius } = enrichment;
+
+  const karaoke = useKaraokeStore();
+  const [rightTab, setRightTab] = useState<RightTab>('lyrics');
+  const [customizeOpen, setCustomizeOpen] = useState(false);
+  const [timingOpen, setTimingOpen] = useState(false);
+  const [retimeOpen, setRetimeOpen] = useState(false);
+  const [noteInput, setNoteInput] = useState('');
+  const [chapterInput, setChapterInput] = useState('');
+  const [userScrolled, setUserScrolled] = useState(false);
+  const [idleControls, setIdleControls] = useState(false);
+  // Zero-rerender: only updates when activeLineIndex or activeBreakId transitions
+  const [focus, setFocus] = useState<{ lineIndex: number; breakId: string | null }>({
+    lineIndex: -1,
+    breakId: null,
+  });
+  const [timeDisplay, setTimeDisplay] = useState(0);
+
+  const viewerRootRef = useRef<HTMLDivElement | null>(null);
+  const artworkRef = useRef<HTMLDivElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const lineRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const dotRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const userScrolledRef = useRef(false);
+  const focusRef = useRef<{ lineIndex: number; breakId: string | null }>({ lineIndex: -1, breakId: null });
+  const prewarmIdxRef = useRef(-1);
+  const springRef = useRef(new CriticallyDampedSpring());
+  const lastSecDisplayedRef = useRef(-1);
+  const idleTimerRef = useRef<number | null>(null);
+
+  const upNextItems = useMemo(() => {
+    const byId = new Map(tracks.map((t) => [t.id, t]));
+    return queueIds
+      .map((id, idx) => ({ track: byId.get(id), idx }))
+      .filter((x): x is { track: NonNullable<typeof x.track>; idx: number } => Boolean(x.track) && x.idx > queueIndex)
+      .slice(0, 40);
+  }, [tracks, queueIds, queueIndex]);
+
+  const timeline = useMemo(() => {
+    if (!currentLyrics || currentLyrics.lines.length === 0) {
+      return { lines: [], breaks: [] };
+    }
+    return prepareKaraokeTimeline(currentLyrics.lines, {
+      bpm: detail?.bpm ?? track?.bpm,
+      vocalPacingMultiplier: karaoke.vocalPacingMultiplier,
+      hideAdlibs: karaoke.hideAdlibs,
+    });
+  }, [currentLyrics, detail?.bpm, track?.bpm, karaoke.vocalPacingMultiplier, karaoke.hideAdlibs]);
+
+  useEffect(() => {
+    karaokeClock.setTrackSyncOffsetMs(track?.syncOffsetMs ?? 0);
+  }, [track?.id, track?.syncOffsetMs]);
+
+  // Auto-dim floating bottom control bar when mouse is idle during active playback
+  useEffect(() => {
+    if (!karaokeOpen) return;
+    if (karaoke.autoHideControls === false) {
+      setIdleControls(false);
+      return;
+    }
+    const resetIdle = () => {
+      setIdleControls(false);
+      if (idleTimerRef.current !== null) window.clearTimeout(idleTimerRef.current);
+      if (isPlaying) {
+        idleTimerRef.current = window.setTimeout(() => setIdleControls(true), 3500);
+      }
+    };
+    resetIdle();
+    window.addEventListener('mousemove', resetIdle);
+    window.addEventListener('keydown', resetIdle);
+    return () => {
+      if (idleTimerRef.current !== null) window.clearTimeout(idleTimerRef.current);
+      window.removeEventListener('mousemove', resetIdle);
+      window.removeEventListener('keydown', resetIdle);
+    };
+  }, [karaokeOpen, isPlaying, karaoke.autoHideControls]);
+
+  // Zero-rerender ultra-precision KaraokeClock RAF subscriber
+  useEffect(() => {
+    if (!karaokeOpen) return;
+    focusRef.current = { lineIndex: -1, breakId: null };
+    prewarmIdxRef.current = -1;
+    springRef.current.reset();
+    const centerRatio = (karaoke.verticalFocusPct ?? 46) / 100;
+
+    const unsub = karaokeClock.subscribe((clockFrame) => {
+      const wholeSec = Math.floor(clockFrame.rawAudioTimeSec);
+      if (wholeSec !== lastSecDisplayedRef.current) {
+        lastSecDisplayedRef.current = wholeSec;
+        setTimeDisplay(wholeSec);
+      }
+
+      // Scale CSS transitions by 1 / playbackRate so Slowed + Reverb (0.80x) locks effortlessly
+      viewerRootRef.current?.style.setProperty('--karaoke-rate-scale', clockFrame.rateScale.toFixed(3));
+
+      const bands =
+        karaoke.motionCurve === 'heartbeat' || timeline.breaks.length > 0
+          ? audioEngine.getAudioBands()
+          : { bass: 0, mid: 0, high: 0, energy: 0 };
+
+      if (artworkRef.current) {
+        artworkRef.current.style.transform =
+          karaoke.motionCurve === 'heartbeat' && bands.bass > 0
+            ? `scale(${(1 + bands.bass * 0.032).toFixed(3)})`
+            : 'scale(1)';
+      }
+
+      if (timeline.lines.length === 0) return;
+
+      const offsetMs = karaoke.timingOffsetMs + (currentLyrics?.offsetMs ?? 0);
+      const evalMs = clockFrame.smoothTimeSec * 1000 + offsetMs;
+      const evalFrame = evaluateKaraokeFrame(timeline, evalMs);
+
+      const prevLine = focusRef.current.lineIndex;
+      const prevBreak = focusRef.current.breakId;
+      const showDots = karaoke.showInstrumentalDots !== false;
+      const effectiveBreakId = showDots ? evalFrame.activeBreakId : null;
+      if (evalFrame.activeLineIndex !== prevLine || effectiveBreakId !== prevBreak) {
+        if (prevLine >= 0 && (prevLine !== evalFrame.activeLineIndex || effectiveBreakId !== null)) {
+          resetKaraokeLineDom(lineRefs.current[prevLine]);
+        }
+        // If user scrubbed or clicked a line while paused, re-sync scroll to the newly selected line
+        if (!clockFrame.isPlaying && evalFrame.activeLineIndex !== prevLine && userScrolledRef.current) {
+          userScrolledRef.current = false;
+          setUserScrolled(false);
+          if (scrollContainerRef.current) springRef.current.snap(scrollContainerRef.current.scrollTop);
+        }
+        focusRef.current = {
+          lineIndex: evalFrame.activeLineIndex,
+          breakId: effectiveBreakId,
+        };
+        setFocus({
+          lineIndex: evalFrame.activeLineIndex,
+          breakId: effectiveBreakId,
+        });
+      }
+
+      // Update active line DOM highlight variables directly (ZERO React rerenders!)
+      if (evalFrame.activeLineIndex >= 0 && !effectiveBreakId) {
+        const activeEl = lineRefs.current[evalFrame.activeLineIndex];
+        applyKaraokeLineDomFrame(
+          activeEl,
+          evalFrame,
+          true,
+          karaoke.visualMode,
+          clockFrame.rateScale
+        );
+        if (activeEl && karaoke.motionCurve === 'heartbeat') {
+          const boost = karaoke.activeScale + bands.bass * 0.05;
+          activeEl.style.transform = `translate3d(0, ${karaoke.highlightEffect === 'bold-lift' ? -4 : 0}px, 0) scale(${boost.toFixed(3)})`;
+        }
+      }
+
+      // Lookahead pre-warm (+10% opacity during final 250ms before next bar enters)
+      const nextWarmIdx = karaoke.lookaheadPrewarm !== false ? evalFrame.prewarmLineIndex : -1;
+      if (prewarmIdxRef.current >= 0 && prewarmIdxRef.current !== nextWarmIdx) {
+        lineRefs.current[prewarmIdxRef.current]?.style.setProperty('--prewarm', '0');
+      }
+      if (nextWarmIdx >= 0 && lineRefs.current[nextWarmIdx]) {
+        lineRefs.current[nextWarmIdx]!.style.setProperty('--prewarm', (evalFrame.nextLinePrewarm * 0.1).toFixed(3));
+      }
+      prewarmIdxRef.current = nextWarmIdx;
+
+      // Update 3-dot instrumental countdown elements imperatively
+      if (karaoke.showInstrumentalDots !== false && timeline.breaks.length > 0) {
+        for (let bi = 0; bi < timeline.breaks.length; bi++) {
+          const br = timeline.breaks[bi]!;
+          applyInstrumentalDotsFrame(
+            dotRefs.current[br.id],
+            evalFrame,
+            bands.bass,
+            br.id === evalFrame.activeBreakId
+          );
+        }
+      }
+
+      // Playback-locked critically-damped spring scroll (manual scroll only when paused/stopped)
+      const container = scrollContainerRef.current;
+      if (rightTab === 'lyrics' && container) {
+        if (clockFrame.isPlaying && userScrolledRef.current) {
+          userScrolledRef.current = false;
+          setUserScrolled(false);
+          springRef.current.snap(container.scrollTop);
+        }
+        if (clockFrame.isPlaying || !userScrolledRef.current) {
+          const targetEl =
+            karaoke.showInstrumentalDots !== false && evalFrame.activeBreakId && dotRefs.current[evalFrame.activeBreakId]
+              ? dotRefs.current[evalFrame.activeBreakId]
+              : evalFrame.activeLineIndex >= 0
+                ? lineRefs.current[evalFrame.activeLineIndex]
+                : null;
+          if (targetEl) {
+            const desiredTop = computeCenteredScrollTop(container, targetEl, centerRatio);
+            container.scrollTop = springRef.current.step(
+              desiredTop,
+              clockFrame.dtSec,
+              karaoke.scrollSpringStiffness ?? 0.14,
+              clockFrame.playbackRate
+            );
+          }
+        }
+      }
+    });
+
+    return () => unsub();
+  }, [
+    karaokeOpen,
+    timeline,
+    currentLyrics?.offsetMs,
+    karaoke.timingOffsetMs,
+    karaoke.motionCurve,
+    karaoke.scrollSpringStiffness,
+    karaoke.visibleLinesMode,
+    karaoke.visualMode,
+    karaoke.activeScale,
+    karaoke.highlightEffect,
+    karaoke.verticalFocusPct,
+    karaoke.lookaheadPrewarm,
+    karaoke.showInstrumentalDots,
+    rightTab,
+  ]);
+
+  if (!karaokeOpen) return null;
+
+  const coverUrl = track ? getEffectiveCoverUrl(track) : null;
+  const eraCode = detail?.era ?? track?.eraCode ?? null;
+  const eraName = detail?.eraName ?? track?.eraName ?? null;
+  const eraAccent = getEraAccent(eraCode);
+  const statusValue = detail?.status ?? track?.status ?? null;
+  const statusLabel = detail?.statusLabel ?? track?.statusLabel ?? statusValue;
+  const recordedDate = detail?.dates?.recorded?.text ?? track?.recordedDate ?? null;
+  const recordedIso = detail?.dates?.recorded?.date ?? null;
+  const releasedDate = detail?.dates?.released?.text ?? track?.releasedDate ?? null;
+  const releasedIso = detail?.dates?.released?.date ?? null;
+  const surfacedDate = detail?.dates?.surfaced?.text ?? track?.surfacedDate ?? null;
+  const surfacedIso = detail?.dates?.surfaced?.date ?? null;
+  const producers = detail?.credits?.producers?.length ? detail.credits.producers : (track?.producers ?? []);
+  const engineers = detail?.credits?.engineers?.length ? detail.credits.engineers : (track?.engineers ?? []);
+  const officialNotes = detail?.notes?.length ? detail.notes : (track?.notes ?? []);
+  const personalNotes = track?.timestampNotes ?? [];
+  const totalNotesCount = officialNotes.length + (geniusData?.annotations?.length ?? 0) + personalNotes.length;
+
+  const activeColor = karaoke.adaptiveColor ? 'var(--karaoke-accent)' : karaoke.activeTextColor;
+  const wordColor = karaoke.adaptiveColor ? 'var(--karaoke-accent)' : karaoke.wordHighlightColor;
+  const endStop = karaoke.adaptiveColor ? '#ffffff' : karaoke.gradientEndColor;
+  const pillFill = karaoke.adaptiveColor
+    ? `color-mix(in srgb, var(--karaoke-accent) ${Math.round(karaoke.pillOpacity * 100)}%, transparent)`
+    : hexToRgba(karaoke.pillBgColor, karaoke.pillOpacity);
+
+  const handleManualScroll = () => {
+    if (isPlaying) return;
+    userScrolledRef.current = true;
+    setUserScrolled(true);
+  };
+
+  const handleRecenter = () => {
+    userScrolledRef.current = false;
+    setUserScrolled(false);
+    const activeEl =
+      focus.breakId && dotRefs.current[focus.breakId]
+        ? dotRefs.current[focus.breakId]
+        : lineRefs.current[focus.lineIndex];
+    const container = scrollContainerRef.current;
+    if (activeEl && container) {
+      const centerRatio = (karaoke.verticalFocusPct ?? 46) / 100;
+      const targetTop = computeCenteredScrollTop(container, activeEl, centerRatio);
+      springRef.current.snap(container.scrollTop);
+      container.scrollTo({ top: targetTop, behavior: 'smooth' });
+    }
+  };
+
+  const handleAddNote = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!track || !noteInput.trim()) return;
+    addTimestampNote(track.id, timeDisplay, noteInput);
+    setNoteInput('');
+    pushToast('Note pinned', `Saved at ${formatDuration(timeDisplay)}`, 'success');
+  };
+
+  const handleAddChapter = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!track || !chapterInput.trim()) return;
+    addChapter(track.id, timeDisplay, chapterInput);
+    pushHudToast('Chapter Added', `${chapterInput.trim()} · ${formatDuration(timeDisplay)}`, 'success');
+    setChapterInput('');
+  };
+
+  const nudgeTrackSync = (nextMs: number) => {
+    if (!track) {
+      karaoke.updateConfig({ timingOffsetMs: Math.max(-2000, Math.min(2000, nextMs)) });
+      pushHudToast('Sync Offset', `${nextMs > 0 ? `+${nextMs}` : nextMs}ms`, 'info');
+      return;
+    }
+    const clamped = Math.max(-3000, Math.min(3000, Math.round(nextMs)));
+    setTrackSyncOffset(track.id, clamped);
+    karaokeClock.setTrackSyncOffsetMs(clamped);
+    pushHudToast('Track Sync Offset', `${clamped > 0 ? `+${clamped}` : clamped}ms`, 'info');
+  };
+
+  const trackSyncOffsetMs = track?.syncOffsetMs ?? 0;
+
+  const handleImportLrc = async () => {
+    if (!track) return;
+    const picked = await vaultApi.dialogs.pickLrcFile();
+    if (!picked) return;
+    const parsed = parseLrc(picked.content, 'imported');
+    await vaultApi.lyrics.write(track.id, picked.content, null);
+    updateTrack(track.id, { hasSyncedLyrics: parsed.synced });
+    setCurrentLyrics(parsed);
+    pushToast('Imported .LRC', `${parsed.lines.length} lines loaded`, 'success');
+  };
+
+  const handleExportLrc = async () => {
+    if (!track || !currentLyrics) return;
+    const text =
+      currentLyrics.rawLrc ||
+      serializeLrc(currentLyrics, { title: track.title, artist: track.artist, album: track.album });
+    const out = await vaultApi.dialogs.saveLrcFile(track.title, text);
+    if (out) pushToast('Exported .LRC', out, 'success');
+  };
+
+  const findAnnotationForLine = (lineText: string) => {
+    if (!geniusData || lineText.trim().length < 8) return null;
+    const needle = lineText.toLowerCase().trim().slice(0, 26);
+    return geniusData.annotations.find((a) => a.fragment.toLowerCase().includes(needle)) ?? null;
+  };
+
+  const alignClass = 'text-center items-center';
+  const justifyContent = 'center';
+
+  const bgStyle = karaoke.backgroundStyle ?? 'cover-orbs';
+  const coverBackdropAlpha = karaoke.coverBackdropOpacity ?? 0.56;
+  const coverGlowAlpha = karaoke.coverGlowIntensity ?? 0.52;
+  const fsCoverMaxClass =
+    karaoke.fullscreenCoverSize === 'compact'
+      ? 'max-w-[240px]'
+      : karaoke.fullscreenCoverSize === 'large'
+        ? 'max-w-[380px]'
+        : 'max-w-[310px]';
+
+  return (
+    <div
+      ref={viewerRootRef}
+      className="fixed inset-0 z-40 flex flex-col overflow-hidden bg-[#06070c] animate-slide-up"
+    >
+      {/* Rich Layered Karaoke Background (never flat/blank) */}
+      {(bgStyle === 'blurred-cover' || bgStyle === 'cover-orbs' || bgStyle === 'vinyl-spotlight') && coverUrl && (
+        <div
+          className="pointer-events-none absolute inset-0 scale-125 transition-opacity duration-700"
+          style={{
+            opacity: bgStyle === 'vinyl-spotlight' ? coverBackdropAlpha * 0.6 : coverBackdropAlpha,
+            backgroundImage: `url(${coverUrl})`,
+            backgroundSize: 'cover',
+            backgroundPosition: 'center',
+            filter: `blur(${Math.max(42, karaoke.backdropBlurPx)}px) saturate(1.45) brightness(0.72)`,
+          }}
+        />
+      )}
+      {(bgStyle === 'audio-orbs' || bgStyle === 'cover-orbs' || bgStyle === 'dynamic-aura' || !coverUrl) &&
+        bgStyle !== 'solid-obsidian' && (
+          <div className="pointer-events-none absolute inset-0 opacity-85">
+            <AudioReactiveBackground />
+          </div>
+        )}
+      {(bgStyle === 'gradient-mesh' || bgStyle === 'dynamic-aura' || (bgStyle === 'cover-orbs' && !coverUrl)) && (
+        <div
+          className="pointer-events-none absolute inset-0 karaoke-mesh-bg opacity-70"
+          style={{
+            backgroundImage: `radial-gradient(circle at 24% 38%, color-mix(in srgb, ${eraAccent} 42%, transparent) 0%, transparent 56%), radial-gradient(circle at 76% 62%, color-mix(in srgb, var(--karaoke-accent) 34%, transparent) 0%, transparent 60%), linear-gradient(125deg, color-mix(in srgb, var(--karaoke-accent) 26%, #06070b) 0%, #07080d 48%, color-mix(in srgb, ${endStop} 18%, #06070b) 100%)`,
+          }}
+        />
+      )}
+      {bgStyle === 'vinyl-spotlight' && (
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background: `radial-gradient(circle at 28% 44%, color-mix(in srgb, ${eraAccent} 36%, transparent) 0%, transparent 46%), radial-gradient(circle at 72% 52%, rgba(255,255,255,0.06) 0%, rgba(4,5,9,0.92) 68%)`,
+          }}
+        />
+      )}
+      <div
+        className="pointer-events-none absolute inset-0"
+        style={{
+          background:
+            bgStyle === 'solid-obsidian'
+              ? `rgba(5, 6, 9, ${Math.max(0.92, karaoke.bgDimOpacity)})`
+              : `radial-gradient(circle at 24% 40%, color-mix(in srgb, var(--karaoke-glow) 60%, transparent) 0%, rgba(6,7,11,${Math.min(0.76, karaoke.bgDimOpacity)}) 56%, rgba(4,5,8,${Math.min(0.88, karaoke.bgDimOpacity + 0.16)}) 100%)`,
+        }}
+      />
+
+      {/* Unified Top Control Strip */}
+      <div className="relative z-20 flex items-center justify-between px-6 md:px-8 py-3.5 border-b border-white/[0.07] bg-black/20 backdrop-blur-xl">
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-[0.16em] bg-white/[0.12] border border-white/[0.14] text-white">
+            Fullscreen Karaoke
+          </span>
+          <span className="hidden sm:inline px-2.5 py-0.5 rounded-full text-[10px] font-medium bg-white/[0.06] text-white/70">
+            {currentLyrics?.wordSynced
+              ? 'Native Word-Sync'
+              : currentLyrics?.synced
+                ? 'Syllable-Paced Clock'
+                : 'Lyrics Ready'}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <SlowedReverbControl compact popoverAlign="right" popoverPlacement="down" />
+
+          {/* Per-Song Persistent Timing Offset Popover */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() =>
+                setTimingOpen((v) => {
+                  if (!v) setCustomizeOpen(false);
+                  return !v;
+                })
+              }
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.13] border border-white/10 text-xs text-white transition"
+              title="Per-Song Sync Offset (Hotkeys: [ and ])"
+            >
+              <Clock size={13} />
+              <span className="font-mono text-[11px]">
+                {trackSyncOffsetMs > 0 ? `+${trackSyncOffsetMs}` : trackSyncOffsetMs}ms
+              </span>
+            </button>
+            {timingOpen && (
+              <div className="absolute right-0 top-10 w-72 p-4 rounded-2xl border border-white/14 bg-[#0f121a]/96 backdrop-blur-2xl shadow-2xl z-30 space-y-3 animate-pop-in">
+                <div className="flex items-center justify-between text-xs text-white/85">
+                  <span className="font-semibold">Per-Song Sync Offset</span>
+                  <button
+                    type="button"
+                    onClick={() => nudgeTrackSync(0)}
+                    className="text-[10px] text-[var(--accent)] hover:underline"
+                  >
+                    0ms (Reset)
+                  </button>
+                </div>
+                <p className="text-[10.5px] text-white/50">
+                  Saved per song in vault-db. Use <code className="text-white/80">[</code> / <code className="text-white/80">]</code> hotkeys anytime.
+                </p>
+                <div className="grid grid-cols-5 gap-1">
+                  {[-100, -50, 0, 50, 100].map((val) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => nudgeTrackSync(val === 0 ? 0 : trackSyncOffsetMs + val)}
+                      className={`py-1.5 rounded-lg text-[10px] font-mono font-semibold border transition ${
+                        val === 0
+                          ? 'bg-white/[0.12] border-white/20 text-white'
+                          : 'bg-white/[0.05] hover:bg-white/[0.14] border-white/[0.08] text-white/85'
+                      }`}
+                    >
+                      {val > 0 ? `+${val}` : val === 0 ? '0ms' : val}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => nudgeTrackSync(trackSyncOffsetMs - 50)}
+                    className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white"
+                  >
+                    <Minus size={12} />
+                  </button>
+                  <input
+                    type="range"
+                    min={-2000}
+                    max={2000}
+                    step={25}
+                    value={trackSyncOffsetMs}
+                    onChange={(e) => nudgeTrackSync(parseInt(e.target.value, 10))}
+                    className="vault-slider flex-1"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => nudgeTrackSync(trackSyncOffsetMs + 50)}
+                    className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white"
+                  >
+                    <Plus size={12} />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {track && (
+            <button
+              type="button"
+              onClick={() => setRetimeOpen((v) => !v)}
+              className={`hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs transition ${
+                retimeOpen
+                  ? 'bg-white text-black border-white font-semibold'
+                  : 'bg-white/[0.07] hover:bg-white/[0.13] border-white/10 text-white'
+              }`}
+              title="Edit text & tap timestamps live"
+            >
+              <PencilLine size={13} />
+              <span>Edit / Retime</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setLyricCardModalOpen(true)}
+            className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.13] border border-white/10 text-xs text-white transition"
+            title="Open Lyric Quote Card Studio"
+          >
+            <ImagePlus size={13} />
+            <span>Card</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setCustomizeOpen((v) => {
+                if (!v) setTimingOpen(false);
+                return !v;
+              })
+            }
+            className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition ${
+              customizeOpen
+                ? 'bg-white text-black border-white'
+                : 'bg-white/[0.08] border-white/10 text-white hover:bg-white/[0.14]'
+            }`}
+          >
+            <SlidersHorizontal size={13} />
+            <span>Style</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setKaraokeOpen(false)}
+            className="p-2 rounded-xl bg-white/[0.09] hover:bg-white/[0.18] text-white transition"
+            title="Exit Fullscreen Karaoke (ESC / F / L)"
+            aria-label="Exit Fullscreen Karaoke"
+          >
+            <X size={17} />
+          </button>
+        </div>
+      </div>
+
+      {/* Main Centered 2-Column Body (Balanced Cover + Dominant Lyrics) */}
+      <div className="relative z-10 flex-1 min-h-0 flex justify-center overflow-hidden">
+        <div className="w-full max-w-[1440px] flex min-h-0 overflow-hidden">
+        {/* LEFT COLUMN: Centered Framed Cover w/ Back-Glow Halo + Metadata */}
+        <aside className="hidden lg:flex w-[360px] xl:w-[410px] shrink-0 flex-col justify-between p-7 xl:p-8 pb-6 overflow-y-auto">
+          <div className="space-y-5 flex flex-col">
+            <div className={`relative mx-auto w-full ${fsCoverMaxClass}`}>
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -inset-6 rounded-full blur-3xl transition-opacity duration-700"
+                style={{
+                  background: `radial-gradient(circle, ${eraAccent} 0%, var(--karaoke-accent) 42%, transparent 72%)`,
+                  opacity: coverGlowAlpha * 0.72,
+                }}
+              />
+              <div
+                ref={artworkRef}
+                className="relative aspect-square w-full overflow-hidden bg-white/[0.06] border border-white/[0.14] flex items-center justify-center"
+                style={{
+                  borderRadius: 'calc(var(--cover-radius, 14px) + 6px)',
+                  boxShadow: `0 28px 64px -18px rgba(0,0,0,0.86), 0 0 42px -16px color-mix(in srgb, ${eraAccent} ${Math.round(coverGlowAlpha * 100)}%, transparent)`,
+                  transition: 'transform 90ms linear',
+                  willChange: 'transform',
+                }}
+              >
+                <TrackCover track={track} iconSize={64} loading="eager" />
+              </div>
+            </div>
+
+            <div>
+              <h1 className="text-2xl font-extrabold text-white tracking-tight leading-tight">
+                {track?.title ?? 'No track playing'}
+              </h1>
+              <p className="text-sm text-white/65 mt-1">
+                {track?.artist ?? 'Select a local track to begin'}
+                {track?.projectName || track?.album ? ` • ${track?.projectName || track?.album}` : ''}
+              </p>
+
+              <div className="flex flex-wrap items-center gap-1.5 mt-3.5">
+                {statusLabel && statusValue && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openTrackerWithFilter({
+                        kind: 'status',
+                        label: `Status: ${statusLabel}`,
+                        value: statusValue,
+                        sortMode: 'oldest-recorded',
+                      })
+                    }
+                    className="px-2 py-0.5 rounded-md bg-purple-500/20 hover:bg-purple-500/35 border border-purple-400/30 text-[10px] font-semibold text-purple-200 transition cursor-pointer"
+                    title="Filter Tracker by status"
+                  >
+                    {statusLabel}
+                  </button>
+                )}
+                {eraCode && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openTrackerWithFilter({
+                        kind: 'era',
+                        label: `Era: ${eraName || eraCode}`,
+                        value: eraCode,
+                        sortMode: 'oldest-recorded',
+                      })
+                    }
+                    className="px-2 py-0.5 rounded-md text-[10px] font-bold transition hover:brightness-125 cursor-pointer"
+                    style={{
+                      background: `${eraAccent}28`,
+                      color: eraAccent,
+                      border: `1px solid ${eraAccent}44`,
+                    }}
+                    title="Filter Tracker by era"
+                  >
+                    {eraCode}
+                  </button>
+                )}
+                {track?.bpm && (
+                  <span className="px-2 py-0.5 rounded-md bg-amber-500/18 border border-amber-400/30 text-[10px] font-mono text-amber-200">
+                    {track.bpm} BPM
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* 1. Minimalist Live Audio Spectrum Visualizer */}
+            <div className="p-3 rounded-2xl bg-white/[0.04] border border-white/[0.08] space-y-2">
+              <div className="flex items-center justify-between text-[9.5px] font-mono uppercase tracking-[0.14em] text-white/45">
+                <span>Live Spectrum</span>
+                <span>{track ? 'Active' : 'Idle'}</span>
+              </div>
+              <MiniSpectrumVisualizer bars={28} height={36} />
+            </div>
+
+            {/* 2. Quick Metadata & Specs Card */}
+            {track && (
+              <div className="p-3.5 rounded-2xl bg-white/[0.03] border border-white/[0.07] space-y-2 text-[11px]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-white/45">Era</span>
+                  <button
+                    type="button"
+                    disabled={!eraCode}
+                    onClick={() =>
+                      eraCode &&
+                      openTrackerWithFilter({
+                        kind: 'era',
+                        label: `Era: ${eraName || eraCode}`,
+                        value: eraCode,
+                        sortMode: 'oldest-recorded',
+                      })
+                    }
+                    className="font-semibold text-white hover:text-[var(--karaoke-accent)] truncate transition disabled:cursor-default"
+                  >
+                    {eraName || eraCode || 'Untagged'}
+                  </button>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-white/45">Recorded</span>
+                  <button
+                    type="button"
+                    disabled={!recordedDate}
+                    onClick={() =>
+                      recordedDate &&
+                      openTrackerWithFilter({
+                        kind: 'recordedDate',
+                        label: `Recorded: ${recordedDate}`,
+                        value: recordedIso || recordedDate,
+                        dateText: recordedDate,
+                        sortMode: 'oldest-recorded',
+                      })
+                    }
+                    className="font-medium text-white/90 hover:text-[var(--karaoke-accent)] truncate transition disabled:cursor-default"
+                  >
+                    {recordedDate || 'Unknown'}
+                  </button>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-white/45">Producers</span>
+                  <span className="text-white/90 truncate text-right">
+                    {producers.length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openTrackerWithFilter({
+                            kind: 'producer',
+                            label: `Producer: ${producers[0]!.name}`,
+                            value: producers[0]!.name,
+                            slug: producers[0]!.slug,
+                            sortMode: 'oldest-recorded',
+                          })
+                        }
+                        className="hover:text-[var(--karaoke-accent)] transition"
+                      >
+                        {producers.slice(0, 2).map((p) => p.name).join(', ')}
+                      </button>
+                    ) : (
+                      '—'
+                    )}
+                  </span>
+                </div>
+                <div className="flex items-center justify-end gap-2 pt-1.5 border-t border-white/[0.06] font-mono text-[10.5px]">
+                  <span style={{ color: 'var(--karaoke-accent)' }}>
+                    {track.playCount} {track.playCount === 1 ? 'play' : 'plays'}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* 3. Quick Action Pills */}
+            {track && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => toggleFavorite(track.id)}
+                  className={`flex-1 flex items-center justify-center gap-1.5 py-2 rounded-xl border text-[11px] font-semibold transition ${
+                    track.isFavorite
+                      ? 'bg-rose-500/20 border-rose-400/40 text-rose-300'
+                      : 'bg-white/[0.05] hover:bg-white/[0.1] border-white/10 text-white/80'
+                  }`}
+                >
+                  <Heart size={12.5} fill={track.isFavorite ? 'currentColor' : 'none'} />
+                  <span>{track.isFavorite ? 'Liked' : 'Like'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => toggleSlowedReverb()}
+                  className={`flex-1 flex items-center justify-center gap-1 py-2 rounded-xl border text-[11px] font-semibold transition ${
+                    slowedReverb.enabled
+                      ? 'border-[var(--karaoke-accent)]/60 bg-white/[0.12] text-white'
+                      : 'bg-white/[0.05] hover:bg-white/[0.1] border-white/10 text-white/80'
+                  }`}
+                  style={slowedReverb.enabled ? { color: 'var(--karaoke-accent)' } : undefined}
+                >
+                  <span>S+R {slowedReverb.enabled ? `${slowedReverb.speed.toFixed(2)}x` : 'Off'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openCoverPicker(track.id)}
+                  className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-[11px] font-semibold text-white/80 transition"
+                >
+                  <ImageIcon size={12.5} />
+                  <span>Covers</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Timestamped Note Composer */}
+          {track && (
+            <form onSubmit={handleAddNote} className="mt-4 space-y-2">
+              <label className="text-[11px] font-medium text-white/55 block">
+                Pin a personal note at {formatDuration(timeDisplay)}
+              </label>
+              <div className="flex items-center gap-2 p-1.5 rounded-xl bg-white/[0.06] border border-white/10 focus-within:border-[var(--karaoke-accent)]">
+                <input
+                  type="text"
+                  value={noteInput}
+                  onChange={(e) => setNoteInput(e.target.value)}
+                  placeholder={`Drop a note at ${formatDuration(timeDisplay)}...`}
+                  className="flex-1 bg-transparent px-2 text-xs text-white placeholder:text-white/40 outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={!noteInput.trim()}
+                  className="p-2 rounded-lg disabled:opacity-35 transition"
+                  style={{ background: 'var(--karaoke-accent)', color: '#090a0d' }}
+                  title="Save Note"
+                >
+                  <Send size={13} />
+                </button>
+              </div>
+            </form>
+          )}
+        </aside>
+
+        {/* RIGHT COLUMN: Tabs + Highlight Mode Pills + Lyrics/UpNext/Notes/Credits */}
+        <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+          <div className="shrink-0 px-6 md:px-10 py-3 border-b border-white/[0.05] flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-1 p-1 rounded-full bg-white/[0.06] border border-white/10">
+              {(
+                [
+                  ['up-next', 'Up Next'],
+                  ['lyrics', 'Lyrics'],
+                  ['notes', `Notes${totalNotesCount > 0 ? ` (${totalNotesCount})` : ''}`],
+                  ['credits', 'Credits'],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setRightTab(id)}
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition ${
+                    rightTab === id ? 'bg-white text-black shadow' : 'text-white/70 hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {rightTab === 'lyrics' && (
+              <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1 p-1 rounded-full bg-white/[0.05] border border-white/10">
+                  {VISUAL_MODES.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => karaoke.updateConfig({ visualMode: m.id })}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition ${
+                        karaoke.visualMode === m.id
+                          ? 'text-black'
+                          : 'text-white/60 hover:text-white'
+                      }`}
+                      style={
+                        karaoke.visualMode === m.id ? { background: 'var(--karaoke-accent)' } : undefined
+                      }
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                {track && (
+                  <div className="hidden md:flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => openLyricsSync(track.id)}
+                      className="p-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-white/80"
+                      title="Sync Lyrics (Auto or Search)"
+                    >
+                      <RefreshCw size={13} className={lyricsLoading ? 'animate-spin' : ''} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleImportLrc()}
+                      className="p-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-white/80"
+                      title="Import local .LRC"
+                    >
+                      <Upload size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleExportLrc()}
+                      disabled={!currentLyrics}
+                      className="p-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-white/80 disabled:opacity-35"
+                      title="Export .LRC"
+                    >
+                      <Download size={13} />
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* LYRICS TAB */}
+          {rightTab === 'lyrics' && (
+            <div
+              ref={scrollContainerRef}
+              onWheel={handleManualScroll}
+              onTouchMove={handleManualScroll}
+              className={`relative flex-1 overflow-x-hidden ${
+                isPlaying ? 'overflow-y-hidden' : 'overflow-y-auto'
+              } px-8 md:px-14 lg:px-16 ${
+                karaoke.visibleLinesMode === '3-line'
+                  ? 'pt-[36vh] pb-[42vh]'
+                  : karaoke.visibleLinesMode === '5-line'
+                    ? 'pt-[26vh] pb-[36vh]'
+                    : 'pt-[22vh] pb-[32vh]'
+              }`}
+              style={
+                karaoke.scrollVignette
+                  ? {
+                      maskImage:
+                        karaoke.visibleLinesMode === '3-line'
+                          ? 'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.08) 10%, black 26%, black 74%, rgba(0,0,0,0.08) 90%, transparent 100%)'
+                          : 'linear-gradient(to bottom, transparent 0%, black 14%, black 80%, transparent 100%)',
+                      WebkitMaskImage:
+                        karaoke.visibleLinesMode === '3-line'
+                          ? 'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.08) 10%, black 26%, black 74%, rgba(0,0,0,0.08) 90%, transparent 100%)'
+                          : 'linear-gradient(to bottom, transparent 0%, black 14%, black 80%, transparent 100%)',
+                    }
+                  : undefined
+              }
+            >
+              {lyricsLoading ? (
+                <div className="flex flex-col items-center justify-center h-full text-white/60 gap-3">
+                  <RefreshCw size={24} className="animate-spin" style={{ color: 'var(--karaoke-accent)' }} />
+                  <span className="text-sm">Syncing lyrics...</span>
+                </div>
+              ) : !currentLyrics || timeline.lines.length === 0 ? (
+                <div className="flex flex-col items-center justify-center h-full text-center gap-4">
+                  <p className="text-xl font-semibold text-white/75">No lyrics loaded for this track</p>
+                  <div className="flex items-center gap-3">
+                    {track && (
+                      <button
+                        type="button"
+                        onClick={() => openLyricsSync(track.id)}
+                        className="px-5 py-2.5 rounded-xl text-xs font-semibold"
+                        style={{ background: 'var(--karaoke-accent)', color: '#090a0d' }}
+                      >
+                        Fetch from juicewrld.io
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleImportLrc()}
+                      className="px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-medium text-white"
+                    >
+                      Import Local .LRC
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  className={`mx-auto flex flex-col w-full ${alignClass}`}
+                  style={{
+                    maxWidth: `${karaoke.maxLineWidthPct}%`,
+                    gap: `${
+                      karaoke.visibleLinesMode === '3-line'
+                        ? Math.max(karaoke.lineGapPx, 36)
+                        : karaoke.lineGapPx
+                    }px`,
+                    fontFamily: karaoke.fontFamily,
+                  }}
+                >
+                  {karaoke.showInstrumentalDots !== false && timeline.breaks.some((b) => b.afterLineIndex === -1) && (
+                    <div
+                      className={`w-full transition-all duration-200 ${
+                        focus.breakId === 'intro' ? 'py-2' : 'h-0 overflow-hidden'
+                      }`}
+                    >
+                      <InstrumentalDots
+                        ref={(el) => {
+                          dotRefs.current.intro = el;
+                        }}
+                        align="center"
+                      />
+                    </div>
+                  )}
+
+                  {timeline.lines.map((line, idx) => {
+                    const isActive = idx === focus.lineIndex && !focus.breakId;
+                    const focusIdx = focus.lineIndex >= 0 ? focus.lineIndex : 0;
+                    const isPast = focus.lineIndex >= 0 && (idx < focusIdx || (idx === focusIdx && Boolean(focus.breakId)));
+                    const distance = Math.abs(idx - focusIdx);
+                    const annotation = findAnnotationForLine(line.text);
+                    const prevSection = idx > 0 ? timeline.lines[idx - 1]?.section : null;
+                    const showSection = karaoke.showSectionTags && line.section && line.section !== prevSection;
+                    const afterBreak =
+                      karaoke.showInstrumentalDots !== false
+                        ? timeline.breaks.find((b) => b.afterLineIndex === idx)
+                        : undefined;
+
+                    const blurPx =
+                      !isActive && (karaoke.transitionEffect === 'depth-blur' || karaoke.inactiveBlurPx > 0)
+                        ? Math.min(4.2, Math.max(karaoke.inactiveBlurPx * 0.55, distance * (karaoke.inactiveBlurPx * 0.3)))
+                        : 0;
+
+                    const scaleVal = isActive
+                      ? karaoke.activeScale
+                      : karaoke.transitionEffect === 'kinetic-zoom'
+                        ? Math.max(0.88, 1 - distance * 0.03)
+                        : 1;
+
+                    const pastOp = karaoke.pastLineOpacity ?? 0.42;
+                    const upcomingOp = karaoke.upcomingLineOpacity ?? 0.56;
+                    let baseOpacity: number;
+                    if (isActive) {
+                      baseOpacity = 1;
+                    } else if (karaoke.visibleLinesMode === '3-line' && !userScrolled) {
+                      baseOpacity =
+                        distance === 1
+                          ? (isPast ? pastOp : upcomingOp)
+                          : 0;
+                    } else if (karaoke.visibleLinesMode === '5-line' && !userScrolled) {
+                      baseOpacity =
+                        distance === 1
+                          ? (isPast ? pastOp : upcomingOp)
+                          : distance === 2
+                            ? (isPast ? pastOp * 0.62 : upcomingOp * 0.68)
+                            : 0;
+                    } else if (karaoke.visibleLinesMode === '7-line' && !userScrolled) {
+                      baseOpacity =
+                        distance === 1
+                          ? (isPast ? pastOp : upcomingOp)
+                          : distance === 2
+                            ? (isPast ? pastOp * 0.72 : upcomingOp * 0.76)
+                            : distance === 3
+                              ? (isPast ? pastOp * 0.48 : upcomingOp * 0.52)
+                              : 0;
+                    } else {
+                      const tierOp = isPast ? pastOp : upcomingOp;
+                      baseOpacity = Math.max(0.16, tierOp - Math.max(0, distance - 1) * 0.05);
+                    }
+
+                    const clampedFontSize = `clamp(${Math.max(18, Math.round(karaoke.fontSizePx * 0.7))}px, ${
+                      karaoke.visibleLinesMode === '3-line' ? '3.1vw' : '2.7vw'
+                    }, ${karaoke.fontSizePx}px)`;
+                    const padX = karaoke.activePaddingX ?? 18;
+                    const badgePad =
+                      karaoke.activeBadge !== 'none'
+                        ? karaoke.activeBadge === 'glow-bar'
+                          ? 16
+                          : 28
+                        : 0;
+                    const linePadX = Math.max(karaoke.activeCardStyle !== 'none' ? padX : 6, badgePad);
+
+                    return (
+                      <React.Fragment key={line.index}>
+                        {showSection && (karaoke.visibleLinesMode !== '3-line' || userScrolled || distance <= 1) && (
+                          <div className="w-full text-center text-[10px] font-bold uppercase tracking-[0.22em] text-white/40 pt-3">
+                            {line.section}
+                          </div>
+                        )}
+                        <div className="group relative flex items-center gap-3 w-full" style={{ justifyContent }}>
+                          <button
+                            ref={(el) => {
+                              lineRefs.current[idx] = el;
+                            }}
+                            type="button"
+                            onClick={() => seek(line.startMs / 1000)}
+                            className="relative w-fit max-w-full lyric-line-gpu lyric-balance cursor-pointer text-center py-2"
+                            style={
+                              {
+                                textAlign: 'center',
+                                paddingLeft: `${linePadX}px`,
+                                paddingRight: `${linePadX}px`,
+                                fontSize: clampedFontSize,
+                                lineHeight: karaoke.lineSpacing,
+                                letterSpacing: `${karaoke.letterSpacingEm}em`,
+                                textTransform: karaoke.textTransform,
+                                fontWeight: karaoke.fontWeight,
+                                '--base-op': baseOpacity.toFixed(3),
+                                pointerEvents: baseOpacity <= 0.01 ? 'none' : 'auto',
+                                filter: blurPx > 0.2 ? `blur(${blurPx.toFixed(1)}px)` : 'none',
+                                transform: `translate3d(0, ${isActive && karaoke.highlightEffect === 'bold-lift' ? -4 : 0}px, 0) scale(${scaleVal.toFixed(3)})`,
+                                transformOrigin: 'center',
+                                borderRadius: `${karaoke.pillRadiusPx}px`,
+                                ...getActiveCardStyles(karaoke, isActive, activeColor, pillFill),
+                                color: isActive ? activeColor : '#e5e7eb',
+                                WebkitTextStroke:
+                                  karaoke.outlineStrokePx > 0 && isActive
+                                    ? `${karaoke.outlineStrokePx}px ${karaoke.strokeColor}`
+                                    : undefined,
+                                textShadow: isActive
+                                  ? [
+                                      karaoke.activeGlowPx > 0
+                                        ? `0 0 ${karaoke.activeGlowPx}px var(--karaoke-glow)`
+                                        : '',
+                                      karaoke.dropShadowPx > 0
+                                        ? `0 ${Math.round(karaoke.dropShadowPx * 0.4)}px ${karaoke.dropShadowPx}px rgba(0,0,0,0.75)`
+                                        : '',
+                                    ]
+                                      .filter(Boolean)
+                                      .join(', ') || 'none'
+                                  : 'none',
+                              } as React.CSSProperties
+                            }
+                          >
+                            {!isActive && baseOpacity > 0.05 && karaoke.showHoverTimestamps !== false && (
+                              <span className="pointer-events-none absolute -left-2 -translate-x-full top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 transition px-2 py-0.5 rounded-md bg-black/75 border border-white/12 text-[10px] font-mono text-white/85 whitespace-nowrap">
+                                {formatDuration(line.startMs / 1000)}
+                              </span>
+                            )}
+                            {isActive && karaoke.activeBadge === 'glow-bar' && (
+                              <span
+                                aria-hidden="true"
+                                className="pointer-events-none absolute left-2 top-2 bottom-2 w-1 rounded-full"
+                                style={{ background: wordColor, boxShadow: '0 0 14px var(--karaoke-glow)' }}
+                              />
+                            )}
+                            {isActive && karaoke.activeBadge === 'flame' && (
+                              <Flame
+                                aria-hidden="true"
+                                size={Math.max(16, Math.round(karaoke.fontSizePx * 0.5))}
+                                className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-orange-400"
+                                fill="currentColor"
+                              />
+                            )}
+                            {isActive && karaoke.activeBadge === 'dot' && (
+                              <span
+                                aria-hidden="true"
+                                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full"
+                                style={{ background: wordColor, boxShadow: '0 0 12px var(--karaoke-glow)' }}
+                              />
+                            )}
+                            {isActive && karaoke.activeBadge === 'eq-bars' && (
+                              <BarChart2
+                                aria-hidden="true"
+                                size={Math.max(16, Math.round(karaoke.fontSizePx * 0.48))}
+                                className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2"
+                                style={{ color: wordColor }}
+                              />
+                            )}
+                            {isActive && karaoke.activeBadge === 'sparkle' && (
+                              <Sparkles
+                                aria-hidden="true"
+                                size={Math.max(15, Math.round(karaoke.fontSizePx * 0.46))}
+                                className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2"
+                                style={{ color: wordColor }}
+                              />
+                            )}
+                            <span className="inline-flex items-center justify-center text-center gap-2.5 max-w-full">
+                              <span className="lyric-balance min-w-0 text-center">
+                                <KaraokeLineContent
+                                  rawText={line.text}
+                                  lineIdx={idx}
+                                  words={line.words}
+                                  isActive={isActive}
+                                  karaoke={karaoke}
+                                  activeColor={activeColor}
+                                  wordColor={wordColor}
+                                  endStop={endStop}
+                                />
+                              </span>
+                              {karaoke.showTimestamps && (
+                                <span className="text-[11px] font-mono text-white/35 font-normal ml-2 shrink-0">
+                                  {formatDuration(line.startMs / 1000)}
+                                </span>
+                              )}
+                            </span>
+                          </button>
+
+                          {annotation && geniusData && baseOpacity > 0.1 && (
+                            <button
+                              type="button"
+                              onClick={() => openGeniusDrawer(geniusData, annotation.id)}
+                              className="absolute right-1 top-1/2 -translate-y-1/2 opacity-40 group-hover:opacity-100 p-1.5 rounded-lg bg-[#ffff64]/15 text-[#ffff64] hover:bg-[#ffff64]/25 transition shrink-0"
+                              title="View Genius lyric annotation"
+                            >
+                              <BookOpen size={14} />
+                            </button>
+                          )}
+                        </div>
+
+                        {afterBreak && (
+                          <div
+                            className={`w-full transition-all duration-200 ${
+                              focus.breakId === afterBreak.id ? 'py-2' : 'h-0 overflow-hidden'
+                            }`}
+                          >
+                            <InstrumentalDots
+                              ref={(el) => {
+                                dotRefs.current[afterBreak.id] = el;
+                              }}
+                              align="center"
+                            />
+                          </div>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
+                </div>
+              )}
+
+              {!isPlaying && userScrolled && timeline.lines.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleRecenter}
+                  className="fixed bottom-28 right-8 flex items-center gap-2 px-4 py-2 rounded-full bg-white/15 hover:bg-white/25 backdrop-blur-xl border border-white/20 text-xs font-semibold text-white shadow-xl transition z-30"
+                >
+                  <ArrowDown size={14} />
+                  <span>Back to Current Line</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* UP NEXT TAB */}
+          {rightTab === 'up-next' && (
+            <div className="flex-1 overflow-y-auto p-8 pb-28 max-w-2xl space-y-2">
+              <h2 className="text-xs font-bold uppercase tracking-[0.16em] text-white/55 mb-3">
+                Up Next ({upNextItems.length})
+              </h2>
+              {upNextItems.length === 0 ? (
+                <p className="text-sm text-white/50 py-10">No upcoming tracks queued.</p>
+              ) : (
+                upNextItems.map(({ track: t, idx }) => (
+                  <button
+                    key={`${t.id}-${idx}`}
+                    type="button"
+                    onClick={() => void playQueueAtIndex(idx)}
+                    className="w-full flex items-center gap-3.5 p-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.06] text-left transition"
+                  >
+                    <div className="w-11 h-11 rounded-lg overflow-hidden bg-white/10 shrink-0">
+                      <TrackCover track={t} iconSize={18} />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-semibold text-white truncate">{t.title}</div>
+                      <div className="text-xs text-white/55 truncate">
+                        {t.artist}
+                        {t.eraCode ? ` • ${t.eraCode}` : ''}
+                      </div>
+                    </div>
+                    <span className="text-xs font-mono text-white/45">{formatDuration(t.duration)}</span>
+                  </button>
+                ))
+              )}
+            </div>
+          )}
+
+          {/* UNIFIED NOTES TAB (juicewrld.io Lore + Genius + Personal Timestamped Notes) */}
+          {rightTab === 'notes' && (
+            <div className="flex-1 overflow-y-auto p-8 pb-28 max-w-3xl space-y-6">
+              {/* 1. Official Session Notes & Lore (juicewrld.io) */}
+              <section className="p-5 rounded-2xl bg-white/[0.04] border border-white/[0.08] space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Sparkles size={15} style={{ color: 'var(--karaoke-accent)' }} />
+                    <h2 className="text-xs font-bold uppercase tracking-[0.14em] text-white/80">
+                      Official Session Notes &amp; Lore (juicewrld.io)
+                    </h2>
+                  </div>
+                  {loadingJw && <RefreshCw size={13} className="animate-spin text-white/45" />}
+                </div>
+                {officialNotes.length === 0 ? (
+                  <p className="text-xs text-white/45">
+                    {loadingJw ? 'Loading session lore from juicewrld.io...' : 'No official session notes recorded for this song yet.'}
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {officialNotes.map((n, i) => (
+                      <p key={i} className="text-sm text-white/85 leading-relaxed">
+                        {n}
+                      </p>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* 2. Genius Annotations & Background */}
+              <section className="p-5 rounded-2xl bg-white/[0.04] border border-white/[0.08] space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <BookOpen size={15} className="text-[#ffff64]" />
+                    <h2 className="text-xs font-bold uppercase tracking-[0.14em] text-white/80">
+                      Genius Annotations &amp; Background
+                    </h2>
+                  </div>
+                  {geniusData && (
+                    <button
+                      type="button"
+                      onClick={() => openGeniusDrawer(geniusData)}
+                      className="text-[11px] font-semibold text-[#ffff64] hover:underline"
+                    >
+                      Open Drawer ({geniusData.annotations.length})
+                    </button>
+                  )}
+                </div>
+
+                {loadingGenius ? (
+                  <p className="text-xs text-white/45 flex items-center gap-2">
+                    <RefreshCw size={12} className="animate-spin" /> Fetching Genius insights...
+                  </p>
+                ) : geniusNeedsToken || !geniusToken ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-black/25 border border-dashed border-white/12">
+                    <span className="text-xs text-white/60">
+                      {geniusError || 'Add your Genius Client Access Token in Settings → Integrations.'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setKaraokeOpen(false);
+                        setSettingsTab('integrations');
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-[#ffff64] text-black text-[11px] font-bold"
+                    >
+                      Configure Token
+                    </button>
+                  </div>
+                ) : geniusData ? (
+                  <div className="space-y-3">
+                    {geniusData.description && (
+                      <p className="text-xs text-white/75 leading-relaxed whitespace-pre-line line-clamp-6">
+                        {geniusData.description}
+                      </p>
+                    )}
+                    {geniusData.annotations.length > 0 && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {geniusData.annotations.slice(0, 6).map((ann) => (
+                          <button
+                            key={ann.id}
+                            type="button"
+                            onClick={() => openGeniusDrawer(geniusData, ann.id)}
+                            className="p-3 rounded-xl bg-black/25 hover:bg-[#ffff64]/[0.1] border border-white/[0.07] hover:border-[#ffff64]/40 text-left transition"
+                          >
+                            <div className="text-[11px] font-semibold text-white line-clamp-2 italic">
+                              “{ann.fragment}”
+                            </div>
+                            <div className="text-[10.5px] text-white/50 line-clamp-2 mt-1">{ann.body}</div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-xs text-white/45">{geniusError || 'No Genius breakdown found.'}</p>
+                )}
+              </section>
+
+              {/* 3. Personal Timestamped Notes */}
+              <section className="p-5 rounded-2xl bg-white/[0.04] border border-white/[0.08] space-y-3">
+                <h2 className="text-xs font-bold uppercase tracking-[0.14em] text-white/80">
+                  Personal Timestamped Notes ({personalNotes.length})
+                </h2>
+                {personalNotes.length === 0 ? (
+                  <p className="text-xs text-white/45">
+                    No personal notes pinned yet. Drop one using the input below the cover art.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {personalNotes.map((n) => (
+                      <div
+                        key={n.id}
+                        className="flex items-start gap-3 p-3 rounded-xl bg-black/25 border border-white/[0.07]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => seek(n.timeSec)}
+                          className="px-2 py-1 rounded-md font-mono text-[11px] font-bold shrink-0 hover:brightness-125 transition"
+                          style={{ background: 'var(--karaoke-glow)', color: '#fff' }}
+                          title="Jump to timestamp"
+                        >
+                          {formatDuration(n.timeSec)}
+                        </button>
+                        <p className="text-sm text-white/90 flex-1">{n.text}</p>
+                        <button
+                          type="button"
+                          onClick={() => track && deleteTimestampNote(track.id, n.id)}
+                          className="p-1.5 rounded-lg text-white/40 hover:text-rose-400 hover:bg-rose-500/15"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* 4. Studio Session Chapters & Waveform Bookmarks */}
+              <section className="p-5 rounded-2xl bg-white/[0.04] border border-white/[0.08] space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-xs font-bold uppercase tracking-[0.14em] text-white/80 flex items-center gap-1.5">
+                    <Bookmark size={12} style={{ color: 'var(--karaoke-accent)' }} />
+                    <span>Studio Chapters &amp; Bookmarks ({track?.chapters?.length ?? 0})</span>
+                  </h2>
+                </div>
+
+                {track && (
+                  <form onSubmit={handleAddChapter} className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={chapterInput}
+                      onChange={(e) => setChapterInput(e.target.value)}
+                      placeholder={`Mark chapter at ${formatDuration(timeDisplay)} (e.g. Beat Switch)...`}
+                      className="flex-1 px-3 py-1.5 rounded-lg bg-black/30 border border-white/10 text-xs text-white placeholder:text-white/35 outline-none focus:border-[var(--karaoke-accent)]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!chapterInput.trim()}
+                      className="px-3 py-1.5 rounded-lg text-[11px] font-semibold disabled:opacity-35"
+                      style={{ background: 'var(--karaoke-accent)', color: '#090a0d' }}
+                    >
+                      Mark
+                    </button>
+                  </form>
+                )}
+
+                {!track || (track.chapters?.length ?? 0) === 0 ? (
+                  <p className="text-xs text-white/45">
+                    No chapters marked yet. Drop a chapter above or via the waveform bookmark button.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {(track.chapters ?? []).map((ch) => (
+                      <div
+                        key={ch.id}
+                        className="flex items-center gap-3 p-2.5 rounded-xl bg-black/25 border border-white/[0.07]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => seek(ch.timeSec)}
+                          className="px-2 py-0.5 rounded-md font-mono text-[11px] font-bold shrink-0 hover:brightness-125 transition"
+                          style={{ background: 'color-mix(in srgb, var(--karaoke-accent) 24%, transparent)', color: 'var(--karaoke-accent)' }}
+                          title="Jump to chapter"
+                        >
+                          {formatDuration(ch.timeSec)}
+                        </button>
+                        <span className="text-xs font-medium text-white/90 flex-1 truncate">{ch.label}</span>
+                        <button
+                          type="button"
+                          onClick={() => deleteChapter(track.id, ch.id)}
+                          className="p-1.5 rounded-lg text-white/40 hover:text-rose-400 hover:bg-rose-500/15"
+                          title="Delete chapter"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
+          )}
+
+          {/* CLICKABLE CREDITS TAB -> Auto-Filters & Sorts Tracker */}
+          {rightTab === 'credits' && (
+            <div className="flex-1 overflow-y-auto p-8 pb-28 max-w-2xl space-y-6 text-sm">
+              <p className="text-xs text-white/50">
+                Click any Era, Status, Date, Producer, or Engineer below to jump straight into the filtered Chronological Tracker.
+              </p>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <button
+                  type="button"
+                  disabled={!eraCode}
+                  onClick={() =>
+                    eraCode &&
+                    openTrackerWithFilter({
+                      kind: 'era',
+                      label: `Era: ${eraName || eraCode}`,
+                      value: eraCode,
+                      sortMode: 'oldest-recorded',
+                    })
+                  }
+                  className="group p-4 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] hover:border-[var(--karaoke-accent)]/60 text-left transition disabled:opacity-50 disabled:cursor-default cursor-pointer"
+                >
+                  <div className="flex items-center justify-between text-[10.5px] uppercase tracking-wider text-white/45">
+                    <span>Era</span>
+                    {eraCode && <ArrowUpRight size={13} className="opacity-0 group-hover:opacity-100 text-[var(--karaoke-accent)] transition" />}
+                  </div>
+                  <div className="font-semibold text-white mt-1 group-hover:text-[var(--karaoke-accent)] transition">
+                    {eraName || eraCode || 'Untagged'}
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!statusValue}
+                  onClick={() =>
+                    statusValue &&
+                    openTrackerWithFilter({
+                      kind: 'status',
+                      label: `Status: ${statusLabel || statusValue}`,
+                      value: statusValue,
+                      sortMode: 'oldest-recorded',
+                    })
+                  }
+                  className="group p-4 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] hover:border-[var(--karaoke-accent)]/60 text-left transition disabled:opacity-50 disabled:cursor-default cursor-pointer"
+                >
+                  <div className="flex items-center justify-between text-[10.5px] uppercase tracking-wider text-white/45">
+                    <span>Status</span>
+                    {statusValue && <ArrowUpRight size={13} className="opacity-0 group-hover:opacity-100 text-[var(--karaoke-accent)] transition" />}
+                  </div>
+                  <div className="font-semibold text-white mt-1 capitalize group-hover:text-[var(--karaoke-accent)] transition">
+                    {statusLabel || 'Untagged'}
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!recordedDate}
+                  onClick={() =>
+                    recordedDate &&
+                    openTrackerWithFilter({
+                      kind: 'recordedDate',
+                      label: `Recorded: ${recordedDate}`,
+                      value: recordedIso || recordedDate,
+                      dateText: recordedDate,
+                      sortMode: 'oldest-recorded',
+                    })
+                  }
+                  className="group p-4 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] hover:border-[var(--karaoke-accent)]/60 text-left transition disabled:opacity-50 disabled:cursor-default cursor-pointer"
+                >
+                  <div className="flex items-center justify-between text-[10.5px] uppercase tracking-wider text-white/45">
+                    <span>Recorded</span>
+                    {recordedDate && <ArrowUpRight size={13} className="opacity-0 group-hover:opacity-100 text-[var(--karaoke-accent)] transition" />}
+                  </div>
+                  <div className="font-semibold text-white mt-1 group-hover:text-[var(--karaoke-accent)] transition">
+                    {recordedDate || 'Unknown'}
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!(releasedDate || surfacedDate)}
+                  onClick={() => {
+                    const text = releasedDate || surfacedDate;
+                    const val = releasedIso || surfacedIso || text;
+                    if (!text || !val) return;
+                    openTrackerWithFilter({
+                      kind: 'releaseDate',
+                      label: `${releasedDate ? 'Released' : 'Leaked'}: ${text}`,
+                      value: val,
+                      dateText: text,
+                      sortMode: releasedDate ? 'oldest-released' : 'oldest-leaked',
+                    });
+                  }}
+                  className="group p-4 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] hover:border-[var(--karaoke-accent)]/60 text-left transition disabled:opacity-50 disabled:cursor-default cursor-pointer"
+                >
+                  <div className="flex items-center justify-between text-[10.5px] uppercase tracking-wider text-white/45">
+                    <span>{releasedDate ? 'Released Date' : 'Leaked / Surfaced'}</span>
+                    {(releasedDate || surfacedDate) && (
+                      <ArrowUpRight size={13} className="opacity-0 group-hover:opacity-100 text-[var(--karaoke-accent)] transition" />
+                    )}
+                  </div>
+                  <div className="font-semibold text-white mt-1 group-hover:text-[var(--karaoke-accent)] transition">
+                    {releasedDate || surfacedDate || 'Unknown'}
+                  </div>
+                </button>
+              </div>
+
+              {producers.length > 0 && (
+                <div>
+                  <div className="text-[11px] uppercase tracking-wider text-white/50 mb-2">Producers</div>
+                  <div className="flex flex-wrap gap-2">
+                    {producers.map((p) => (
+                      <button
+                        key={p.name}
+                        type="button"
+                        onClick={() =>
+                          openTrackerWithFilter({
+                            kind: 'producer',
+                            label: `Producer: ${p.name}`,
+                            value: p.name,
+                            slug: p.slug,
+                            sortMode: 'oldest-recorded',
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-white/[0.08] hover:bg-[var(--karaoke-accent)] hover:text-black text-xs text-white font-medium transition cursor-pointer"
+                        title={`Filter Tracker by Producer: ${p.name}`}
+                      >
+                        <span>{p.name}</span>
+                        <ArrowUpRight size={11} className="opacity-65" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {engineers.length > 0 && (
+                <div>
+                  <div className="text-[11px] uppercase tracking-wider text-white/50 mb-2">Engineers</div>
+                  <div className="flex flex-wrap gap-2">
+                    {engineers.map((p) => (
+                      <button
+                        key={p.name}
+                        type="button"
+                        onClick={() =>
+                          openTrackerWithFilter({
+                            kind: 'engineer',
+                            label: `Engineer: ${p.name}`,
+                            value: p.name,
+                            slug: p.slug,
+                            sortMode: 'oldest-recorded',
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-white/[0.06] hover:bg-[var(--karaoke-accent)] hover:text-black text-xs text-white/85 font-medium transition cursor-pointer"
+                        title={`Filter Tracker by Engineer: ${p.name}`}
+                      >
+                        <span>{p.name}</span>
+                        <ArrowUpRight size={11} className="opacity-65" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {track && (
+                <button
+                  type="button"
+                  onClick={() => openSongInfo(track.id)}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold"
+                  style={{ background: 'var(--accent-btn-bg)', color: 'var(--accent-btn-color)' }}
+                >
+                  Open Full Song Info &amp; Snippets
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Live Full Karaoke Studio Style Drawer */}
+        {customizeOpen && (
+          <aside className="w-[340px] shrink-0 border-l border-white/10 bg-black/75 backdrop-blur-2xl overflow-y-auto p-4 pb-6 animate-pop-in">
+            <KaraokeStudioControls compact />
+          </aside>
+        )}
+        </div>
+      </div>
+
+      {/* Non-overlapping Fullscreen Player Dock (syncs with all 7 dock styles & perfectly centered transport/playbar) */}
+      {(() => {
+        const dock = getPlayerDockAppearance(playerDockStyle, true);
+        const edgePct = duration > 0 ? Math.max(0, Math.min(100, (currentTime / duration) * 100)) : 0;
+        return (
+          <div
+            onMouseEnter={() => setIdleControls(false)}
+            className={`shrink-0 relative z-30 transition-opacity duration-500 ${dock.outerClassName} ${
+              idleControls && isPlaying && karaoke.autoHideControls !== false ? 'opacity-50 hover:opacity-100' : 'opacity-100'
+            }`}
+          >
+            <footer
+              className={`theme-surface relative grid grid-cols-[minmax(0,1fr)_minmax(300px,1.7fr)_minmax(0,1fr)] items-center gap-4 select-none ${dock.dockClassName}`}
+              style={dock.dockStyle}
+            >
+              {dock.isEdgeProgress && (
+                <div className="pointer-events-none absolute -top-[1px] inset-x-0 h-[2.5px] bg-white/[0.06] overflow-hidden">
+                  <div
+                    className="h-full"
+                    style={{
+                      width: `${edgePct}%`,
+                      background: 'linear-gradient(90deg, var(--accent), var(--accent-secondary))',
+                      boxShadow: '0 0 10px var(--accent-glow)',
+                    }}
+                  />
+                </div>
+              )}
+
+              {/* Left Zone: Mini Cover + Title + Artist + Like */}
+              <div className="hidden sm:flex items-center gap-3 min-w-0 justify-self-start w-full">
+                <button
+                  type="button"
+                  onClick={() => track && openCoverPicker(track.id)}
+                  className={`rounded-xl overflow-hidden bg-white/[0.08] shrink-0 border border-white/[0.1] group transition ${
+                    dock.isUltraSlim ? 'w-9 h-9' : 'w-11 h-11'
+                  }`}
+                  style={{ boxShadow: '0 8px 20px -10px rgba(0,0,0,0.75)' }}
+                  title={track ? 'Change Cover Art' : undefined}
+                >
+                  <TrackCover track={track} iconSize={16} className="w-full h-full object-cover group-hover:scale-105 transition" />
+                </button>
+                <div className="min-w-0">
+                  <div className="text-[13px] font-semibold text-white truncate leading-tight">
+                    {track?.title ?? '—'}
+                  </div>
+                  <div className="text-[11px] text-white/55 truncate mt-0.5 leading-tight">
+                    {track?.artist ?? ''}
+                  </div>
+                </div>
+                {track && (
+                  <button
+                    type="button"
+                    onClick={() => toggleFavorite(track.id)}
+                    className={`p-1.5 rounded-lg hover:bg-white/[0.08] transition shrink-0 ml-0.5 ${
+                      track.isFavorite ? 'text-rose-400' : 'text-white/45 hover:text-rose-300'
+                    }`}
+                    title={track.isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}
+                  >
+                    <Heart size={14} fill={track.isFavorite ? 'currentColor' : 'none'} />
+                  </button>
+                )}
+              </div>
+
+              {/* Center Zone: Dead-Center Transport + Symmetrical Playbar */}
+              <div className="flex flex-col items-center justify-center gap-1 min-w-0 w-full max-w-[580px] mx-auto">
+                <div className="flex items-center justify-center gap-3.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      toggleShuffle();
+                      const nextShuffle = usePlayerStore.getState().shuffle;
+                      pushHudToast(nextShuffle ? 'Smart Shuffle ON' : 'Smart Shuffle OFF', undefined, nextShuffle ? 'success' : 'info');
+                    }}
+                    className="p-1 rounded-lg hover:bg-white/[0.08] transition"
+                    style={{ color: shuffle ? 'var(--accent)' : 'rgba(255,255,255,0.48)' }}
+                    title="Smart Shuffle"
+                  >
+                    <Shuffle size={13.5} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void previous()}
+                    className="p-1 rounded-full text-white/75 hover:text-white hover:bg-white/[0.08] transition"
+                    title="Previous"
+                  >
+                    <SkipBack size={15.5} fill="currentColor" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void togglePlayPause()}
+                    className={`rounded-full flex items-center justify-center hover:scale-105 active:scale-95 transition bg-white text-[#0a0b0e] ${
+                      dock.isUltraSlim ? 'w-8 h-8' : 'w-9 h-9'
+                    }`}
+                    style={{
+                      boxShadow: '0 4px 18px -2px rgba(255,255,255,0.24), 0 0 16px -4px var(--accent-glow)',
+                    }}
+                    title="Play / Pause"
+                    aria-label={isPlaying ? 'Pause' : 'Play'}
+                  >
+                    {isPlaying ? <Pause size={15} fill="currentColor" /> : <Play size={15} fill="currentColor" className="ml-0.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void next()}
+                    className="p-1 rounded-full text-white/75 hover:text-white hover:bg-white/[0.08] transition"
+                    title="Next"
+                  >
+                    <SkipForward size={15.5} fill="currentColor" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      cycleRepeat();
+                      const nextRepeat = usePlayerStore.getState().repeat;
+                      const label = nextRepeat === 'one' ? 'Repeat One' : nextRepeat === 'all' ? 'Repeat All' : 'Repeat Off';
+                      pushHudToast(label, undefined, nextRepeat === 'off' ? 'info' : 'success');
+                    }}
+                    className="p-1 rounded-lg hover:bg-white/[0.08] transition"
+                    style={{ color: repeat !== 'off' ? 'var(--accent)' : 'rgba(255,255,255,0.48)' }}
+                    title={`Repeat: ${repeat}`}
+                  >
+                    {repeat === 'one' ? <Repeat1 size={13.5} /> : <Repeat size={13.5} />}
+                  </button>
+                </div>
+                <WaveformSeekbar variant={dock.isUltraSlim ? 'slim' : 'default'} />
+              </div>
+
+              {/* Right Zone: Volume + S+R + Quote Card (exit button stays cleanly at top-right) */}
+              <div className="flex items-center justify-end gap-2 shrink-0 justify-self-end w-full">
+                <div className="hidden md:flex items-center gap-1.5 mr-1">
+                  <button
+                    type="button"
+                    onClick={toggleMute}
+                    className="p-1 rounded-lg text-white/60 hover:text-white hover:bg-white/[0.08] transition"
+                    title="Mute"
+                  >
+                    {muted || volume === 0 ? <VolumeX size={14} /> : <Volume2 size={14} />}
+                  </button>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={muted ? 0 : volume}
+                    onChange={(e) => setVolume(parseFloat(e.target.value))}
+                    className="vault-slider w-16 xl:w-20"
+                    aria-label="Volume"
+                  />
+                </div>
+
+                <SlowedReverbControl compact popoverAlign="right" />
+
+                <button
+                  type="button"
+                  onClick={() => setLyricCardModalOpen(true)}
+                  className="p-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.15] text-white/85 transition"
+                  title="Lyric Quote Card Studio"
+                >
+                  <ImagePlus size={14.5} />
+                </button>
+              </div>
+            </footer>
+          </div>
+        );
+      })()}
+
+      <LyricRetimeDrawer
+        open={retimeOpen}
+        track={track}
+        lyrics={currentLyrics}
+        onClose={() => setRetimeOpen(false)}
+      />
+    </div>
+  );
+};

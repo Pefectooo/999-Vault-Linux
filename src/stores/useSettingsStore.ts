@@ -1,0 +1,219 @@
+import { create } from 'zustand';
+import { vaultApi } from '../utils/vaultBridge';
+import { runRendererMemorySweep } from '../utils/memoryManager';
+import { audioEngine } from '../audio/AudioEngine';
+import type { AutoTagDiffItem, BatchJobState, MemoryStats, SweepResult } from '../types';
+
+interface SettingsState {
+  geniusToken: string;
+  mprisEnabled: boolean;
+  mprisStatus: { active: boolean; busName: string; error: string | null };
+  discordEnabled: boolean;
+  discordClientId: string;
+  discordStatus: { connected: boolean; socketPath: string | null; clientId: string; error: string | null };
+  outputDeviceId: string;
+  writeSidecarLrc: boolean;
+  desktopNotifications: boolean;
+  silenceTrimmerEnabled: boolean;
+  dbPath: string;
+  gcIntervalMinutes: number;
+  memoryStats: MemoryStats | null;
+  lastSweepResult: SweepResult | null;
+  batchJob: BatchJobState;
+
+  hydrate: () => Promise<void>;
+  persist: () => Promise<void>;
+  setGeniusToken: (token: string) => void;
+  setMprisEnabled: (enabled: boolean) => Promise<void>;
+  setDiscordConfig: (enabled: boolean, clientId?: string) => void;
+  setOutputDevice: (deviceId: string) => Promise<void>;
+  setWriteSidecarLrc: (write: boolean) => void;
+  setDesktopNotifications: (enabled: boolean) => void;
+  setSilenceTrimmerEnabled: (enabled: boolean) => void;
+  setGcIntervalMinutes: (minutes: number) => void;
+  refreshIntegrationStatuses: () => Promise<void>;
+  refreshMemoryStats: () => Promise<void>;
+  cleanRamNow: (aggressive?: boolean) => Promise<SweepResult>;
+  updateBatchJob: (patch: Partial<BatchJobState>) => void;
+  togglePreviewItemApply: (trackId: string) => void;
+  setAllPreviewItemsApply: (apply: boolean) => void;
+  resetBatchJob: () => void;
+}
+
+const IDLE_JOB: BatchJobState = {
+  kind: 'idle',
+  running: false,
+  paused: false,
+  total: 0,
+  done: 0,
+  matched: 0,
+  failed: 0,
+  currentLabel: '',
+  message: '',
+  previewItems: [],
+};
+
+export const useSettingsStore = create<SettingsState>((set, get) => ({
+  geniusToken: '',
+  mprisEnabled: true,
+  mprisStatus: { active: false, busName: 'org.mpris.MediaPlayer2.vault999', error: null },
+  discordEnabled: false,
+  discordClientId: '1320000000000000999',
+  discordStatus: { connected: false, socketPath: null, clientId: '1320000000000000999', error: null },
+  outputDeviceId: '',
+  writeSidecarLrc: true,
+  desktopNotifications: false,
+  silenceTrimmerEnabled: false,
+  dbPath: '~/.config/999-vault-linux/vault-db.json',
+  gcIntervalMinutes: 10,
+  memoryStats: null,
+  lastSweepResult: null,
+  batchJob: { ...IDLE_JOB },
+
+  hydrate: async () => {
+    const saved = await vaultApi.storage.read<{
+      general?: {
+        geniusToken?: string;
+        mprisEnabled?: boolean;
+        discordEnabled?: boolean;
+        discordClientId?: string;
+        outputDeviceId?: string;
+        writeSidecarLrc?: boolean;
+        desktopNotifications?: boolean;
+        silenceTrimmerEnabled?: boolean;
+        gcIntervalMinutes?: number;
+      };
+    }>('settings', {});
+    const g = saved.general;
+    const dbPath = await vaultApi.storage.getDbPath().catch(() => '~/.config/999-vault-linux/vault-db.json');
+    if (g) {
+      const trimmerOn = Boolean(g.silenceTrimmerEnabled);
+      audioEngine.setSilenceTrimmerEnabled(trimmerOn);
+      set({
+        geniusToken: g.geniusToken ?? '',
+        mprisEnabled: g.mprisEnabled ?? true,
+        discordEnabled: g.discordEnabled ?? false,
+        discordClientId: g.discordClientId ?? '1320000000000000999',
+        outputDeviceId: g.outputDeviceId ?? '',
+        writeSidecarLrc: g.writeSidecarLrc ?? true,
+        desktopNotifications: Boolean(g.desktopNotifications),
+        silenceTrimmerEnabled: trimmerOn,
+        gcIntervalMinutes: typeof g.gcIntervalMinutes === 'number' ? g.gcIntervalMinutes : 10,
+        dbPath,
+      });
+      if (g.outputDeviceId) {
+        void audioEngine.setOutputDevice(g.outputDeviceId);
+      }
+    } else {
+      set({ dbPath });
+    }
+    await get().refreshIntegrationStatuses();
+    await get().refreshMemoryStats();
+  },
+
+  persist: async () => {
+    const prev = await vaultApi.storage.read<Record<string, unknown>>('settings', {});
+    const s = get();
+    await vaultApi.storage.write('settings', {
+      ...prev,
+      general: {
+        geniusToken: s.geniusToken,
+        mprisEnabled: s.mprisEnabled,
+        discordEnabled: s.discordEnabled,
+        discordClientId: s.discordClientId,
+        outputDeviceId: s.outputDeviceId,
+        writeSidecarLrc: s.writeSidecarLrc,
+        desktopNotifications: s.desktopNotifications,
+        silenceTrimmerEnabled: s.silenceTrimmerEnabled,
+        gcIntervalMinutes: s.gcIntervalMinutes,
+      },
+    });
+  },
+
+  setGeniusToken: (geniusToken) => {
+    set({ geniusToken });
+    void get().persist();
+  },
+
+  setMprisEnabled: async (mprisEnabled) => {
+    set({ mprisEnabled });
+    const status = await vaultApi.mpris.setEnabled(mprisEnabled);
+    set({ mprisStatus: status });
+    void get().persist();
+  },
+
+  setDiscordConfig: (discordEnabled, clientId) => {
+    const nextId = clientId ?? get().discordClientId;
+    set({ discordEnabled, discordClientId: nextId });
+    void get().persist();
+  },
+
+  setOutputDevice: async (outputDeviceId) => {
+    set({ outputDeviceId });
+    await audioEngine.setOutputDevice(outputDeviceId);
+    void get().persist();
+  },
+
+  setWriteSidecarLrc: (writeSidecarLrc) => {
+    set({ writeSidecarLrc });
+    void get().persist();
+  },
+
+  setDesktopNotifications: (desktopNotifications) => {
+    set({ desktopNotifications });
+    void get().persist();
+  },
+
+  setSilenceTrimmerEnabled: (silenceTrimmerEnabled) => {
+    audioEngine.setSilenceTrimmerEnabled(silenceTrimmerEnabled);
+    set({ silenceTrimmerEnabled });
+    void get().persist();
+  },
+
+  setGcIntervalMinutes: (gcIntervalMinutes) => {
+    set({ gcIntervalMinutes });
+    void get().persist();
+  },
+
+  refreshIntegrationStatuses: async () => {
+    const [mprisStatus, discordStatus] = await Promise.all([
+      vaultApi.mpris.status(),
+      vaultApi.discord.status(),
+    ]);
+    set({ mprisStatus, discordStatus });
+  },
+
+  refreshMemoryStats: async () => {
+    const memoryStats = await vaultApi.memory.stats();
+    set({ memoryStats });
+  },
+
+  cleanRamNow: async (aggressive = true) => {
+    runRendererMemorySweep(aggressive);
+    const res = await vaultApi.memory.sweep();
+    set({ memoryStats: res.after, lastSweepResult: res });
+    return res;
+  },
+
+  updateBatchJob: (patch) => set((s) => ({ batchJob: { ...s.batchJob, ...patch } })),
+
+  togglePreviewItemApply: (trackId) =>
+    set((s) => ({
+      batchJob: {
+        ...s.batchJob,
+        previewItems: s.batchJob.previewItems.map((it: AutoTagDiffItem) =>
+          it.trackId === trackId ? { ...it, apply: !it.apply } : it
+        ),
+      },
+    })),
+
+  setAllPreviewItemsApply: (apply) =>
+    set((s) => ({
+      batchJob: {
+        ...s.batchJob,
+        previewItems: s.batchJob.previewItems.map((it: AutoTagDiffItem) => ({ ...it, apply })),
+      },
+    })),
+
+  resetBatchJob: () => set({ batchJob: { ...IDLE_JOB } }),
+}));

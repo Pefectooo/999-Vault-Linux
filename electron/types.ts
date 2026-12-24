@@ -1,0 +1,237 @@
+export type TrackStatus = 'released' | 'leaked' | 'unsurfaced' | 'session' | 'misc';
+
+export interface CreditPerson {
+  name: string;
+  slug?: string;
+  url?: string;
+}
+
+export interface AlternateCover {
+  id: string;
+  url: string;
+  cacheKey?: string;
+  artist?: string;
+  credit?: string;
+  official?: boolean;
+  tags?: string[];
+  width?: number;
+  height?: number;
+  source: 'embedded' | 'juicewrld' | 'local';
+}
+
+export interface TrackSnippet {
+  id: string;
+  title: string;
+  url: string;
+  tags: string[];
+  tagLabels: string[];
+  category: string;
+  kind: 'audio' | 'video';
+  uploaded: boolean;
+  dateText?: string | null;
+  poster?: string | null;
+  localPath?: string;
+}
+
+export interface AudioTrack {
+  id: string;
+  filePath: string;
+  fileName: string;
+  folderPath: string;
+  title: string;
+  artist: string;
+  album: string;
+  year: number | null;
+  duration: number;
+  codec: string;
+  bitrate: number | null;
+  sampleRate: number | null;
+  channels: number | null;
+  lossless: boolean;
+  fileSize: number;
+  mtimeMs: number;
+  embeddedCoverKey: string | null;
+  customCoverKey: string | null;
+  customCoverUrl: string | null;
+  coverCandidates: AlternateCover[];
+  lrcPath: string | null;
+  hasSyncedLyrics: boolean;
+  // Enriched juicewrld.io metadata
+  juicewrldId: string | null;
+  juicewrldUrl: string | null;
+  eraCode: string | null;
+  eraName: string | null;
+  projectName: string | null;
+  status: TrackStatus | null;
+  statusLabel: string | null;
+  altTitles: string[];
+  producers: CreditPerson[];
+  engineers: CreditPerson[];
+  recordedDate: string | null;
+  releasedDate: string | null;
+  surfacedDate: string | null;
+  bpm: number | null;
+  musicalKey: string | null;
+  quality: string | null;
+  location: string | null;
+  trackType?: string | null;
+  roleLabel?: string | null;
+  versionLabel?: string | null;
+  previewedDate?: string | null;
+  sampleInfo?: string | null;
+  featuredArtists?: string[];
+  syncOffsetMs?: number;
+  chapters?: TrackChapter[];
+  notes: string[];
+  snippetCount: number;
+  customSnippets: TrackSnippet[];
+  autoTaggedAt: number | null;
+  addedAt: number;
+  playCount: number;
+  lastPlayedAt: number | null;
+}
+
+export interface TrackChapter {
+  id: string;
+  timeSec: number;
+  label: string;
+  color?: string;
+  createdAt: number;
+}
+
+export interface ScanProgress {
+  phase: 'discovering' | 'parsing' | 'done' | 'cancelled' | 'error';
+  total: number;
+  scanned: number;
+  added: number;
+  updated: number;
+  currentFile: string;
+  error?: string;
+}
+
+export interface DiskCacheStats {
+  coversBytes: number;
+  coversCount: number;
+  coversMaxBytes: number;
+  apiBytes: number;
+  apiCount: number;
+  apiMaxBytes: number;
+  waveformsBytes: number;
+  waveformsCount: number;
+  waveformsMaxBytes: number;
+  totalBytes: number;
+}
+
+export interface MemoryStats {
+  timestamp: number;
+  mainRssMB: number;
+  mainHeapUsedMB: number;
+  mainHeapTotalMB: number;
+  mainExternalMB: number;
+  totalWorkingSetMB: number;
+  processBreakdown: Array<{ type: string; pid: number; workingSetMB: number }>;
+  gcExposed: boolean;
+  diskCache: DiskCacheStats;
+  lastSweepAt: number | null;
+}
+
+export interface SweepResult {
+  timestamp: number;
+  freedMainMB: number;
+  freedDiskBytes: number;
+  before: MemoryStats;
+  after: MemoryStats;
+}
+
+export interface ApiProxyRequest {
+  url: string;
+  headers?: Record<string, string>;
+  bypassCache?: boolean;
+  ttlMs?: number;
+  provider?: 'juicewrld' | 'genius' | 'generic';
+}
+
+export interface ApiProxyResponse {
+  ok: boolean;
+  status: number;
+  statusText: string;
+  contentType: string;
+  body: string;
+  fromCache: boolean;
+  etag: string | null;
+  rateLimitRemaining: number | null;
+  rateLimitReset: number | null;
+  error?: string;
+}
+
+export interface MprisStatePayload {
+  trackId: string | null;
+  title: string;
+  artist: string;
+  album: string;
+  era?: string | null;
+  lengthSeconds: number;
+  positionSeconds: number;
+  isPlaying: boolean;
+  volume: number;
+  rate: number;
+  shuffle: boolean;
+  repeat: 'off' | 'all' | 'one';
+  artCacheKey: string | null;
+  canGoNext: boolean;
+  canGoPrevious: boolean;
+}
+
+export interface DiscordStatePayload {
+  enabled: boolean;
+  clientId: string;
+  trackTitle: string | null;
+  artist: string | null;
+  album: string | null;
+  eraCode: string | null;
+  eraName: string | null;
+  isPlaying: boolean;
+  positionSeconds: number;
+  durationSeconds: number;
+  slowedReverb: boolean;
+  speed: number;
+}
+
+export interface DiscordStatus {
+  connected: boolean;
+  socketPath: string | null;
+  clientId: string;
+  error: string | null;
+}
+
+export interface MprisStatus {
+  active: boolean;
+  busName: string;
+  error: string | null;
+}
+
+export interface WaveformSamplePayload {
+  kind: 'pcm-peaks' | 'audio-bytes' | 'error';
+  peaks?: number[];
+  bytes?: Uint8Array;
+  fileSize?: number;
+  mimeType?: string;
+  error?: string;
+}
+
+export interface M3u8ExportInput {
+  name: string;
+  tracks: Array<{ title: string; artist: string; duration: number; filePath: string }>;
+}
+
+export interface M3u8ImportResult {
+  name: string;
+  paths: string[];
+  cancelled?: boolean;
+}
+
+export interface CoverSaveResult {
+  cacheKey: string;
+  mediaUrl: string;
+  filePath: string;
+}

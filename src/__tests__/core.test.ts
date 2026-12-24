@@ -1,0 +1,1280 @@
+import { describe, expect, it, vi } from 'vitest';
+vi.mock('electron', () => ({
+  protocol: { registerSchemesAsPrivileged: vi.fn(), handle: vi.fn() },
+}));
+import { LRUCache } from '../utils/lruCache';
+import { cleanTrackTitle, extractAlternateTitles, extractVersionHint, scoreTitleMatch } from '../utils/fuzzyMatch';
+import { parseLrc, parseJuiceWrldLyrics, serializeLrc, findActiveLyricState, synthesizeWordTimings } from '../utils/lrcParser';
+import { PlaySessionTracker } from '../utils/playTracker';
+import { computeListeningStreaks } from '../utils/statsHelpers';
+import { getTrackCoverCandidates, classifyTrackQuality } from '../utils/format';
+import { getNormalizedBaseTitle, getVersionDisplayLabel, findTrackVersions } from '../utils/versionGrouping';
+import { KARAOKE_PRESETS } from '../constants/karaokePresets';
+import { THEME_PRESETS, LAYOUT_PRESETS } from '../constants/themes';
+import { computeResponsiveGridMetrics } from '../utils/gridLayout';
+import { filterCatalogByDate, filterStrictOnThisDaySongs } from '../api/juicewrldApi';
+import { ERA_STATIONS, MOOD_STATIONS, matchTracksForStation } from '../constants/eras';
+import { encodeVaultAudioUrl, extractVaultAudioPath } from '../../electron/protocol';
+import { KaraokeClock } from '../audio/KaraokeClock';
+import {
+  countSyllables,
+  getWordTimingWeight,
+  prepareKaraokeTimeline,
+  evaluateKaraokeFrame,
+  CriticallyDampedSpring,
+  computeCenteredScrollTop,
+} from '../utils/karaokeTiming';
+import { SilenceTrimStateMachine } from '../audio/silenceTrimmer';
+import { pickSmartShuffleIndex } from '../utils/smartShuffle';
+import { scanVaultHealth } from '../utils/vaultHealth';
+import type { AudioTrack, TrackerCatalogSong } from '../types';
+
+function makeTrack(overrides: Partial<AudioTrack>): AudioTrack {
+  return {
+    id: 't1',
+    filePath: '/music/test.mp3',
+    fileName: 'test.mp3',
+    folderPath: '/music',
+    title: 'Test Track',
+    artist: 'Juice WRLD',
+    album: 'Local Vault',
+    year: 2018,
+    duration: 180,
+    codec: 'MP3',
+    bitrate: 320,
+    sampleRate: 44100,
+    channels: 2,
+    lossless: false,
+    fileSize: 5_000_000,
+    mtimeMs: 1,
+    embeddedCoverKey: null,
+    customCoverKey: null,
+    customCoverUrl: null,
+    coverCandidates: [],
+    lrcPath: null,
+    hasSyncedLyrics: false,
+    juicewrldId: null,
+    juicewrldUrl: null,
+    eraCode: null,
+    eraName: null,
+    projectName: null,
+    status: null,
+    statusLabel: null,
+    altTitles: [],
+    producers: [],
+    engineers: [],
+    recordedDate: null,
+    releasedDate: null,
+    surfacedDate: null,
+    bpm: null,
+    musicalKey: null,
+    quality: null,
+    location: null,
+    notes: [],
+    snippetCount: 0,
+    customSnippets: [],
+    autoTaggedAt: null,
+    addedAt: 1,
+    playCount: 0,
+    lastPlayedAt: null,
+    ...overrides,
+  };
+}
+
+describe('LRUCache', () => {
+  it('evicts least recently used entry when exceeding maxEntries', () => {
+    const evicted: string[] = [];
+    const cache = new LRUCache<string, number>({
+      maxEntries: 2,
+      onEvict: (k) => evicted.push(k),
+    });
+    cache.set('a', 1);
+    cache.set('b', 2);
+    expect(cache.get('a')).toBe(1); // refresh 'a'
+    cache.set('c', 3); // should evict 'b'
+    expect(cache.has('b')).toBe(false);
+    expect(cache.has('a')).toBe(true);
+    expect(cache.has('c')).toBe(true);
+    expect(evicted).toEqual(['b']);
+  });
+
+  it('evicts entries when byte budget is exceeded', () => {
+    const cache = new LRUCache<string, string>({
+      maxEntries: 10,
+      maxBytes: 10,
+      sizeOf: (v) => v.length,
+    });
+    cache.set('k1', '123456');
+    cache.set('k2', '123456');
+    expect(cache.size).toBe(1);
+    expect(cache.has('k2')).toBe(true);
+  });
+
+  it('expires entries past TTL', () => {
+    vi.useFakeTimers();
+    const cache = new LRUCache<string, string>({ maxEntries: 5, ttlMs: 100 });
+    cache.set('temp', 'val');
+    expect(cache.get('temp')).toBe('val');
+    vi.advanceTimersByTime(150);
+    expect(cache.get('temp')).toBeUndefined();
+    vi.useRealTimers();
+  });
+});
+
+describe('fuzzyMatch', () => {
+  it('cleans common Juice WRLD leak filename noise', () => {
+    expect(cleanTrackTitle('03 - Juice WRLD - Rental [CDQ] (Prod. Seezyn).flac')).toBe('Rental');
+    expect(cleanTrackTitle('Lucid_Dreams_(Master)_v2.mp3')).toBe('Lucid Dreams');
+  });
+
+  it('scores exact, alt-title, and duration-aligned matches accurately', () => {
+    expect(scoreTitleMatch('Remember Me', 'Lucid Dreams', ['Remember Me'], 239, 239)).toBe(1);
+    expect(scoreTitleMatch('Rental', 'Rental', [], 205, 204)).toBe(1);
+    expect(scoreTitleMatch('Lucid Dream', 'Lucid Dreams')).toBeGreaterThan(0.85);
+    expect(scoreTitleMatch('Autograph', 'Armed and Dangerous')).toBeLessThan(0.5);
+  });
+
+  it('extracts version hints from leak filenames and titles', () => {
+    expect(extractVersionHint('Rental v2 [CDQ].flac')).toBe('v2');
+    expect(extractVersionHint('734 (Session Edit).wav')).toBe('session edit');
+    expect(extractVersionHint('Starstruck (OG).mp3')).toBe('og');
+    expect(extractVersionHint('Lucid Dreams.flac')).toBeNull();
+  });
+});
+
+describe('vault-audio:// protocol URL codec', () => {
+  it('round-trips Linux paths with spaces, brackets, apostrophes, #, ?, &, and Unicode', () => {
+    const weirdPaths = [
+      '/home/user/Music/Juice WRLD/Lucid Dreams (Master) [FLAC].flac',
+      "/home/user/Music/Nothing's Different </3 #1?v=2&mix=og/Céline — Demo.wav",
+      '/home/user/Музыка/999 Vault/track & stem [v3].mp3',
+    ];
+    for (const p of weirdPaths) {
+      const encoded = encodeVaultAudioUrl(p);
+      expect(encoded.startsWith('vault-audio://stream?path=')).toBe(true);
+      expect(extractVaultAudioPath(encoded)).toBe(p);
+    }
+  });
+});
+
+describe('lrcParser', () => {
+  it('parses standard LRC with offset and multi-timestamps', () => {
+    const raw = `[ti:Lucid Dreams]
+[ar:Juice WRLD]
+[offset:250]
+[00:00.00]Enviyon on the mix
+[00:22.68][00:45.76]I still see your shadows in my room`;
+
+    const parsed = parseLrc(raw, 'sidecar');
+    expect(parsed.synced).toBe(true);
+    expect(parsed.offsetMs).toBe(250);
+    expect(parsed.lines.length).toBe(3);
+    expect(parsed.lines[0]?.startMs).toBe(0);
+    expect(parsed.lines[1]?.startMs).toBe(22680);
+    expect(parsed.lines[2]?.startMs).toBe(45760);
+
+    const active = findActiveLyricState(parsed.lines, 24000);
+    expect(active.lineIndex).toBe(1);
+    expect(active.lineProgress).toBeGreaterThan(0);
+  });
+
+  it('parses word-by-word enhanced LRC and round-trips via serializeLrc', () => {
+    const raw = '[00:10.00]<00:10.00>All <00:10.40>girls <00:10.80>are <00:11.10>the <00:11.40>same';
+    const parsed = parseLrc(raw, 'juicewrld');
+    expect(parsed.wordSynced).toBe(true);
+    expect(parsed.lines[0]?.words?.length).toBe(5);
+    const active = findActiveLyricState(parsed.lines, 10900);
+    expect(active.lineIndex).toBe(0);
+    expect(active.wordIndex).toBe(2);
+
+    const serialized = serializeLrc(parsed, { title: 'AGATS' });
+    expect(serialized).toContain('<00:10.00>All');
+    expect(serialized).toContain('[ti:AGATS]');
+  });
+
+  it('parses juicewrld.io JSON lyrics payload cleanly', () => {
+    const parsed = parseJuiceWrldLyrics({
+      synced: true,
+      wordSynced: false,
+      lines: [
+        { text: 'Line 1', startMs: 1000, endMs: 3000 },
+        { text: 'Line 2', startMs: 3000, endMs: 6000 },
+      ],
+    });
+    expect(parsed.synced).toBe(true);
+    expect(parsed.lines).toHaveLength(2);
+    expect(findActiveLyricState(parsed.lines, 4000).lineIndex).toBe(1);
+  });
+});
+
+describe('Radio Era & Mood Stations', () => {
+  it('defines all 12 chronological Juice WRLD era stations and 8 mood/format stations', () => {
+    expect(ERA_STATIONS).toHaveLength(12);
+    expect(ERA_STATIONS.map((e) => e.eraCode)).toEqual([
+      'WIL', 'JUTE', 'AFF', 'HIH', 'JW999', 'BDM', 'ND', 'GBGR', 'WOD', 'DRFL', 'OUT', 'POST',
+    ]);
+    expect(MOOD_STATIONS).toHaveLength(8);
+  });
+
+  it('matches tracks into era, mood, format, surprise, and custom rule stations', () => {
+    const sampleTracks = [
+      makeTrack({ id: '1', title: 'Lucid Dreams', eraCode: 'GBGR', status: 'released' }),
+      makeTrack({ id: '2', title: 'Rental', eraCode: 'OUT', status: 'leaked', producers: [{ name: 'Seezyn' }] }),
+      makeTrack({ id: '3', title: '734 Studio Session', eraCode: 'GBGR', status: 'session' }),
+      makeTrack({ id: '4', title: 'Syphilis', eraCode: 'DRFL', status: 'released' }),
+    ];
+
+    const gbgr = ERA_STATIONS.find((s) => s.eraCode === 'GBGR')!;
+    expect(matchTracksForStation(sampleTracks, gbgr).map((t) => t.id)).toContain('1');
+
+    const hype = MOOD_STATIONS.find((s) => s.id === 'mood-hype')!;
+    expect(matchTracksForStation(sampleTracks, hype).map((t) => t.id)).toContain('4');
+
+    const released = MOOD_STATIONS.find((s) => s.name === 'Released Songs Radio')!;
+    expect(matchTracksForStation(sampleTracks, released).map((t) => t.id)).toEqual(['1', '4']);
+
+    const surprise = MOOD_STATIONS.find((s) => s.name === 'All-Vault Surprise Mix')!;
+    expect(matchTracksForStation(sampleTracks, surprise)).toHaveLength(4);
+
+    const customMatches = matchTracksForStation(sampleTracks, {
+      id: 'c1',
+      name: 'Seezyn Vault',
+      shortName: 'Seezyn',
+      kind: 'custom',
+      description: '',
+      accent: '#f59e0b',
+      gradientFrom: '#000',
+      gradientTo: '#111',
+      icon: 'disc',
+      rules: { producers: ['seezyn'] },
+    });
+    expect(customMatches.map((t) => t.id)).toEqual(['2']);
+  });
+});
+
+describe('PlaySessionTracker (anti-cheat 70% play counter)', () => {
+  it('ignores seeking forward and counts a play strictly after >= 70% genuine listening', () => {
+    const tracker = new PlaySessionTracker();
+    tracker.startSession('track-1', 100, 0);
+
+    // Play 5 genuine seconds
+    for (let s = 1; s <= 5; s++) {
+      const r = tracker.onTick(true, s, 100, 1, s * 1000);
+      expect(r.justCounted).toBe(false);
+    }
+    expect(tracker.getAccumulatedSec()).toBeCloseTo(5, 1);
+
+    // Seek forward from 0:05 straight to 2:30 (90s) — MUST NOT add seconds or count!
+    tracker.onSeek(90, 5500);
+    const afterSeek = tracker.onTick(true, 91, 100, 1, 6500);
+    expect(afterSeek.addedSec).toBeCloseTo(1, 1);
+    expect(afterSeek.justCounted).toBe(false);
+    expect(tracker.isCounted()).toBe(false);
+
+    // Also guard against unannounced jump (without onSeek)
+    const sneakyJump = tracker.onTick(true, 180, 100, 1, 7500);
+    expect(sneakyJump.addedSec).toBe(0);
+    expect(sneakyJump.justCounted).toBe(false);
+
+    // Play genuine remaining time to reach 70s total
+    tracker.onSeek(10, 8000);
+    let countedTimes = 0;
+    for (let i = 1; i <= 70; i++) {
+      const r = tracker.onTick(true, 10 + i, 100, 1, 8000 + i * 1000);
+      if (r.justCounted) countedTimes++;
+    }
+    expect(countedTimes).toBe(1);
+    expect(tracker.isCounted()).toBe(true);
+
+    // Paused state adds zero seconds
+    const pausedTick = tracker.onTick(false, 82, 100, 1, 80000);
+    expect(pausedTick.addedSec).toBe(0);
+
+    // Loop resets session so replay can verify a second play
+    tracker.resetForLoop(100, 81000);
+    expect(tracker.isCounted()).toBe(false);
+    expect(tracker.getAccumulatedSec()).toBe(0);
+  });
+
+  it('tracks slowed 0.80x playback accurately without discarding ticks', () => {
+    const tracker = new PlaySessionTracker();
+    tracker.startSession('slowed-1', 100, 0);
+    let counted = false;
+    for (let sec = 1; sec <= 90; sec++) {
+      const r = tracker.onTick(true, sec * 0.8, 100, 0.8, sec * 1000);
+      if (r.justCounted) counted = true;
+    }
+    expect(counted).toBe(true);
+    expect(tracker.getAccumulatedSec()).toBeGreaterThanOrEqual(70);
+  });
+});
+
+describe('Alternate title matching (Auto-Tagger fix)', () => {
+  it('extracts alternate titles defensively from multiple API field shapes', () => {
+    expect(
+      extractAlternateTitles({ altTitles: ['NLMB What I Claim'], alternate_titles: ['What I Claim'] })
+    ).toEqual(['NLMB What I Claim', 'What I Claim']);
+    expect(extractAlternateTitles({ aka: 'Old Name; Other Name' })).toEqual(['Old Name', 'Other Name']);
+  });
+
+  it('matches "NLMB What I Claim.mp3" and "What I Claim.mp3" to Wraith via alt titles', () => {
+    const full = scoreTitleMatch('NLMB What I Claim.mp3', 'Wraith', ['NLMB What I Claim']);
+    const short = scoreTitleMatch('What I Claim.mp3', 'Wraith', ['NLMB What I Claim']);
+    expect(full).toBeGreaterThanOrEqual(0.95);
+    expect(short).toBeGreaterThanOrEqual(0.9);
+  });
+});
+
+describe('Strict On This Day filter', () => {
+  const baseSong = (id: string, dates: Partial<TrackerCatalogSong['dates']>): TrackerCatalogSong => ({
+    id,
+    title: id,
+    url: `https://juicewrld.io/songs/${id}`,
+    era: 'DRFL',
+    status: 'leaked',
+    project: null,
+    family: null,
+    versionLabel: null,
+    dates: {
+      recorded: dates.recorded ?? null,
+      previewed: dates.previewed ?? null,
+      released: dates.released ?? null,
+      surfaced: dates.surfaced ?? null,
+    },
+    duration: null,
+    cover: null,
+    hasAudio: false,
+    hasLyrics: false,
+  });
+
+  it('keeps ONLY exact MM-DD recorded or released anniversaries from previous years', () => {
+    const songs: TrackerCatalogSong[] = [
+      baseSong('exact-rec', { recorded: { date: '2018-12-23', text: 'December 23, 2018' } }),
+      baseSong('exact-rel', { released: { date: '2019-12-23', text: 'December 23, 2019' } }),
+      baseSong('same-year', { recorded: { date: '2026-12-23', text: 'December 23, 2026' } }),
+      baseSong('nearby-minus-1', { recorded: { date: '2018-12-22', text: 'December 22, 2018' } }),
+      baseSong('nearby-minus-4', { recorded: { date: '2018-12-19', text: 'December 19, 2018' } }),
+      baseSong('leaked-only', { surfaced: { date: '2021-12-23', text: 'December 23, 2021' } }),
+    ];
+
+    const out = filterStrictOnThisDaySongs(songs, new Date(2026, 11, 23));
+    expect(out.map((i) => i.song.id)).toEqual(['exact-rec', 'exact-rel']);
+    expect(out.map((i) => i.eventKind)).toEqual(['Recorded', 'Released']);
+  });
+});
+
+describe('computeListeningStreaks', () => {
+  it('computes current and longest consecutive day streaks accurately', () => {
+    const res = computeListeningStreaks(
+      {
+        '2026-12-10': { seconds: 120, plays: 1 },
+        '2026-12-11': { seconds: 120, plays: 1 },
+        '2026-12-12': { seconds: 120, plays: 1 },
+        '2026-12-13': { seconds: 120, plays: 1 },
+        '2026-12-21': { seconds: 10, plays: 0 }, // below threshold
+        '2026-12-22': { seconds: 60, plays: 0 },
+        '2026-12-23': { seconds: 200, plays: 1 },
+      },
+      new Date(2026, 11, 23)
+    );
+    expect(res.currentStreak).toBe(2);
+    expect(res.longestStreak).toBe(4);
+  });
+});
+
+describe('synthesizeWordTimings & interpolated line-only LRC', () => {
+  it('distributes word durations proportionally by character length across a line-only LRC cue', () => {
+    const words = synthesizeWordTimings({
+      index: 0,
+      text: 'I still extraordinarily love it,',
+      startMs: 1000,
+      endMs: 5000,
+      section: null,
+      words: null,
+    });
+    expect(words).toHaveLength(5);
+    expect(words[0]?.startMs).toBe(1000);
+    expect(words[4]?.endMs).toBe(5000);
+    // Long word ("extraordinarily") must take strictly more time than short word ("I")
+    const shortDur = (words[0]?.endMs ?? 0) - (words[0]?.startMs ?? 0);
+    const longDur = (words[2]?.endMs ?? 0) - (words[2]?.startMs ?? 0);
+    expect(longDur).toBeGreaterThan(shortDur * 3);
+
+    const midState = findActiveLyricState(
+      [
+        {
+          index: 0,
+          text: 'I still extraordinarily love it,',
+          startMs: 1000,
+          endMs: 5000,
+          section: null,
+          words: null,
+        },
+      ],
+      2800
+    );
+    expect(midState.lineIndex).toBe(0);
+    expect(midState.wordIndex).toBeGreaterThanOrEqual(1);
+    expect(midState.wordIndex).toBeLessThanOrEqual(3);
+    expect(midState.wordProgress).toBeGreaterThanOrEqual(0);
+    expect(midState.wordProgress).toBeLessThanOrEqual(1);
+  });
+});
+
+describe('filterCatalogByDate', () => {
+  const makeSong = (id: string, dates: Partial<TrackerCatalogSong['dates']>): TrackerCatalogSong => ({
+    id,
+    title: id,
+    url: `https://juicewrld.io/songs/${id}`,
+    era: 'GBGR',
+    status: 'released',
+    project: null,
+    family: null,
+    versionLabel: null,
+    dates: {
+      recorded: dates.recorded ?? null,
+      previewed: dates.previewed ?? null,
+      released: dates.released ?? null,
+      surfaced: dates.surfaced ?? null,
+    },
+    duration: null,
+    cover: null,
+    hasAudio: false,
+    hasLyrics: false,
+  });
+
+  it('matches ISO dates, ISO year-months, and human-readable date text', () => {
+    const songs = [
+      makeSong('iso-day', { recorded: { date: '2018-05-21', text: 'May 21, 2018' } }),
+      makeSong('iso-month', { recorded: { date: '2018-05-29', text: 'May 29, 2018' } }),
+      makeSong('range-text', { recorded: { date: null, text: 'May 21-22, 2018' } }),
+      makeSong('rel-day', { released: { date: '2021-05-28', text: 'May 28, 2021' } }),
+      makeSong('surf-day', { surfaced: { date: '2021-05-28', text: 'May 28, 2021' } }),
+    ];
+
+    expect(filterCatalogByDate(songs, '2018-05-21', 'recordedDate').map((s) => s.id)).toEqual(['iso-day']);
+    expect(filterCatalogByDate(songs, '2018-05', 'recordedDate').map((s) => s.id)).toEqual([
+      'iso-day',
+      'iso-month',
+    ]);
+    expect(filterCatalogByDate(songs, 'May 21-22, 2018', 'recordedDate').map((s) => s.id)).toEqual([
+      'range-text',
+    ]);
+    expect(filterCatalogByDate(songs, '2021-05-28', 'releaseDate').map((s) => s.id)).toEqual([
+      'rel-day',
+      'surf-day',
+    ]);
+  });
+});
+
+describe('getTrackCoverCandidates', () => {
+  it('orders cover candidates properly and filters custom protocols outside Electron', () => {
+    const track = {
+      filePath: '/music/Lucid Dreams.flac',
+      customCoverKey: 'custom.png',
+      customCoverUrl: 'https://cdn.example.com/custom.jpg',
+      embeddedCoverKey: 'emb.jpg',
+      coverCandidates: [
+        { url: 'vault-media://art/old-cached.jpg', source: 'local' },
+        { url: 'https://cdn.example.com/alt1.jpg', source: 'juicewrld' },
+        { url: 'https://cdn.example.com/custom.jpg', source: 'juicewrld' },
+      ],
+    };
+
+    const webCandidates = getTrackCoverCandidates(track, false);
+    expect(webCandidates).toEqual([
+      'https://cdn.example.com/custom.jpg',
+      'https://cdn.example.com/alt1.jpg',
+    ]);
+
+    const electronCandidates = getTrackCoverCandidates(track, true);
+    expect(electronCandidates[0]).toBe('vault-media://art/custom.png');
+    expect(electronCandidates[1]).toBe('https://cdn.example.com/custom.jpg');
+    expect(electronCandidates[2]).toBe(
+      `vault-media://art/emb.jpg?trackPath=${encodeURIComponent('/music/Lucid Dreams.flac')}`
+    );
+    expect(electronCandidates).toContain('vault-media://art/old-cached.jpg');
+    expect(electronCandidates).toContain('https://cdn.example.com/alt1.jpg');
+  });
+
+  it('detects Electron runtime via window.vaultApi.isElectron when allowCustomProtocol is omitted', () => {
+    vi.stubGlobal('window', { vaultApi: { isElectron: true } });
+    try {
+      const candidates = getTrackCoverCandidates({
+        filePath: '/music/734.flac',
+        customCoverKey: 'remote_abc.jpg',
+        customCoverUrl: 'https://juicewrld.io/covers/734.jpg',
+        embeddedCoverKey: 'emb_734.jpg',
+      });
+      expect(candidates[0]).toBe('vault-media://art/remote_abc.jpg');
+      expect(candidates[1]).toBe('https://juicewrld.io/covers/734.jpg');
+      expect(candidates[2]).toBe(`vault-media://art/emb_734.jpg?trackPath=${encodeURIComponent('/music/734.flac')}`);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('preserves remote customCoverUrl in setTrackCover and clears custom fields on embedded', async () => {
+    vi.stubGlobal('window', {
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      vaultApi: {
+        isElectron: true,
+        api: {
+          downloadCover: vi.fn(async () => ({
+            cacheKey: 'remote_deadbeef.jpg',
+            mediaUrl: 'vault-media://art/remote_deadbeef.jpg',
+            filePath: '/cache/remote_deadbeef.jpg',
+          })),
+        },
+        storage: {
+          read: vi.fn(async () => ({})),
+          write: vi.fn(async () => true),
+        },
+      },
+    });
+    try {
+      vi.resetModules();
+      const { useLibraryStore } = await import('../stores/useLibraryStore');
+      const track = makeTrack({
+        id: 't-cover',
+        embeddedCoverKey: 'emb_1.jpg',
+        customCoverKey: null,
+        customCoverUrl: null,
+        coverCandidates: [],
+      });
+      useLibraryStore.setState({ tracks: [track] });
+
+      await useLibraryStore.getState().setTrackCover('t-cover', {
+        id: 'jw-1',
+        url: 'https://juicewrld.io/covers/alt.jpg',
+        source: 'juicewrld',
+      });
+      const afterRemote = useLibraryStore.getState().tracks[0]!;
+      expect(afterRemote.customCoverKey).toBe('remote_deadbeef.jpg');
+      expect(afterRemote.customCoverUrl).toBe('https://juicewrld.io/covers/alt.jpg');
+
+      await useLibraryStore.getState().setTrackCover('t-cover', {
+        id: 'emb-1',
+        url: 'vault-media://art/emb_1.jpg',
+        cacheKey: 'emb_1.jpg',
+        source: 'embedded',
+      });
+      const afterEmbedded = useLibraryStore.getState().tracks[0]!;
+      expect(afterEmbedded.customCoverKey).toBeNull();
+      expect(afterEmbedded.customCoverUrl).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('uses invariant 1px border with inset boxShadow for left-accent-bar active card style', async () => {
+    const { getActiveCardStyles } = await import('../components/KaraokeLineRenderer');
+    const style = getActiveCardStyles(
+      { activeCardStyle: 'left-accent-bar', pillBgColor: '#000000', pillOpacity: 0.2, adaptiveColor: false, wordHighlightColor: '#f59e0b' } as never,
+      true,
+      '#f59e0b',
+      'rgba(0,0,0,0.2)'
+    );
+    expect(style.border).toBe('1px solid transparent');
+    expect(style.borderLeft).toBeUndefined();
+    expect(style.boxShadow).toBe('inset 3px 0 0 0 #f59e0b');
+  });
+});
+
+describe('Strict LRC & JuiceWRLD lyrics boundary / casing guards', () => {
+  it('drops cross-line leaked trailing word when its timestamp >= next line startMs and matches opening word', () => {
+    const raw = [
+      '[00:10.00]<00:10.00>I <00:10.50>still <00:11.00>see <00:12.00>One',
+      '[00:12.00]<00:12.00>One <00:12.50>chance <00:13.00>left',
+    ].join('\n');
+    const parsed = parseLrc(raw, 'juicewrld');
+    expect(parsed.lines).toHaveLength(2);
+    expect(parsed.lines[0]?.text).toBe('I still see');
+    expect(parsed.lines[0]?.words?.map((w) => w.text)).toEqual(['I', 'still', 'see']);
+    expect(parsed.lines[1]?.text).toBe('One chance left');
+    expect(parsed.lines[0]!.endMs).toBeLessThanOrEqual(parsed.lines[1]!.startMs);
+  });
+
+  it('splits mid-line embedded timestamps cleanly and preserves exact original casing', () => {
+    const raw = '[00:05.00]I still see Your shadows in My Room [00:08.50]Can’t take Back the Love';
+    const parsed = parseLrc(raw, 'sidecar');
+    expect(parsed.lines).toHaveLength(2);
+    expect(parsed.lines[0]?.text).toBe('I still see Your shadows in My Room');
+    expect(parsed.lines[1]?.text).toBe('Can’t take Back the Love');
+    expect(parsed.lines[1]?.startMs).toBe(8500);
+  });
+
+  it('repairs shifted opening words in JuiceWRLD JSON payloads (Whistles case)', () => {
+    const payload = {
+      synced: true,
+      wordSynced: true,
+      lines: [
+        {
+          index: 14,
+          text: 'Really, really wanna get behind (Smash, smash, smash)',
+          startMs: 44380,
+          endMs: 47260,
+          words: [
+            { text: 'Really,', startMs: 44200, endMs: 44580 },
+            { text: 'really', startMs: 44580, endMs: 44760 },
+            { text: 'wanna', startMs: 44760, endMs: 45100 },
+            { text: 'get', startMs: 45100, endMs: 45420 },
+            { text: 'behind', startMs: 45420, endMs: 45820 },
+            { text: 'Took', startMs: 47080, endMs: 47260 },
+          ],
+        },
+        {
+          index: 15,
+          text: 'Took her to my lair, in the Himalayas (Uh, uh, yeah)',
+          startMs: 47280,
+          endMs: 50300,
+          words: [
+            { text: 'her', startMs: 47260, endMs: 47440 },
+            { text: 'to', startMs: 47440, endMs: 47640 },
+            { text: 'my', startMs: 47640, endMs: 47840 },
+            { text: 'lair,', startMs: 47840, endMs: 48780 },
+            { text: 'in', startMs: 48780, endMs: 48860 },
+            { text: 'the', startMs: 48860, endMs: 49020 },
+            { text: 'Himalayas', startMs: 49020, endMs: 49980 },
+            { text: '.40', startMs: 50040, endMs: 50300 },
+          ],
+        },
+        {
+          index: 16,
+          text: ".40 like it's Halo, bitch I'm a slayer (Uh, uh, bitch)",
+          startMs: 50260,
+          endMs: 53180,
+          words: [
+            { text: 'like', startMs: 50300, endMs: 50600 },
+            { text: "it's", startMs: 50600, endMs: 50900 },
+            { text: 'Halo,', startMs: 50900, endMs: 51740 },
+            { text: 'bitch', startMs: 51740, endMs: 51920 },
+            { text: "I'm", startMs: 51920, endMs: 52160 },
+            { text: 'a', startMs: 52160, endMs: 52260 },
+            { text: 'slayer', startMs: 52260, endMs: 52620 },
+            { text: 'This', startMs: 52620, endMs: 53180 },
+          ],
+        },
+        {
+          index: 17,
+          text: "This is not an Xbox, but I'm still a player (Uh, uh, yeah)",
+          startMs: 53040,
+          endMs: 55520,
+          words: [
+            { text: 'is', startMs: 53180, endMs: 53340 },
+            { text: 'not', startMs: 53340, endMs: 53580 },
+            { text: 'player', startMs: 55260, endMs: 55520 },
+          ],
+        },
+      ],
+    };
+    const parsed = parseJuiceWrldLyrics(payload);
+    expect(parsed.lines[0]?.words?.at(-1)?.text).toBe('behind');
+    expect(parsed.lines[1]?.words?.[0]?.text).toBe('Took');
+    expect(parsed.lines[1]?.words?.[0]?.startMs).toBe(47080);
+    expect(parsed.lines[1]?.words?.at(-1)?.text).toBe('Himalayas');
+    expect(parsed.lines[2]?.words?.[0]?.text).toBe('.40');
+    expect(parsed.lines[2]?.words?.[0]?.startMs).toBe(50040);
+    expect(parsed.lines[2]?.words?.at(-1)?.text).toBe('slayer');
+    expect(parsed.lines[3]?.words?.[0]?.text).toBe('This');
+    expect(parsed.lines[3]?.words?.[0]?.startMs).toBe(52620);
+  });
+
+  it('repairs shifted opening words in already-cached serialized word-synced LRC', () => {
+    const raw = [
+      '[00:44.38]<00:44.20>Really, <00:44.58>really <00:44.76>wanna <00:45.10>get <00:45.42>behind <00:47.08>Took',
+      '[00:47.28]<00:47.26>her <00:47.44>to <00:47.64>my <00:47.84>lair, <00:48.78>in <00:48.86>the <00:49.02>Himalayas <00:50.04>.40',
+      "[00:50.26]<00:50.30>like <00:50.60>it's <00:50.90>Halo, <00:51.74>bitch <00:51.92>I'm <00:52.16>a <00:52.26>slayer <00:52.62>This",
+      '[00:53.04]<00:53.18>is <00:53.34>not <00:53.58>an <00:53.80>Xbox',
+    ].join('\n');
+    const parsed = parseLrc(raw, 'vault');
+    expect(parsed.lines[0]?.text).toBe('Really, really wanna get behind');
+    expect(parsed.lines[1]?.words?.[0]?.text).toBe('Took');
+    expect(parsed.lines[1]?.words?.at(-1)?.text).toBe('Himalayas');
+    expect(parsed.lines[2]?.words?.[0]?.text).toBe('.40');
+    expect(parsed.lines[2]?.words?.at(-1)?.text).toBe('slayer');
+    expect(parsed.lines[3]?.words?.[0]?.text).toBe('This');
+  });
+
+  it('splits embedded newlines inside parseJuiceWrldLyrics and guards cross-line bleed', () => {
+    const parsed = parseJuiceWrldLyrics({
+      synced: true,
+      wordSynced: true,
+      lines: [
+        {
+          text: 'First line text\nSecond line text',
+          startMs: 1000,
+          endMs: 5000,
+        },
+        {
+          text: 'Third line One',
+          startMs: 5000,
+          endMs: 8000,
+          words: [
+            { text: 'Third', startMs: 5000, endMs: 5500 },
+            { text: 'line', startMs: 5500, endMs: 6000 },
+            { text: 'One', startMs: 8000, endMs: 8400 },
+          ],
+        },
+        {
+          text: 'One more verse',
+          startMs: 8000,
+          endMs: 11000,
+          words: [
+            { text: 'One', startMs: 8000, endMs: 8400 },
+            { text: 'more', startMs: 8400, endMs: 9000 },
+            { text: 'verse', startMs: 9000, endMs: 11000 },
+          ],
+        },
+      ],
+    });
+    expect(parsed.lines.map((l) => l.text)).toEqual([
+      'First line text',
+      'Second line text',
+      'Third line',
+      'One more verse',
+    ]);
+  });
+});
+
+describe('16 Curated Karaoke Presets & 16 Curated UI Themes', () => {
+  it('defines 16 unique Karaoke presets with 3-line cinema default and original casing', () => {
+    expect(KARAOKE_PRESETS).toHaveLength(16);
+    expect(new Set(KARAOKE_PRESETS.map((p) => p.id)).size).toBe(16);
+    const apple = KARAOKE_PRESETS.find((p) => p.id === 'apple-fluid');
+    expect(apple?.visibleLinesMode).toBe('5-line');
+    expect(apple?.textTransform).toBe('none');
+    for (const preset of KARAOKE_PRESETS) {
+      expect(preset.alignment).toBe('center');
+    }
+    expect(KARAOKE_PRESETS.map((p) => p.name)).toEqual([
+      'Apple Music Fluid',
+      'DRFL Ember Fire Glow',
+      '999 Liquid Chrome',
+      'GB&GR Comic Ink',
+      'WOD Toxic Neon',
+      'Outsiders Abyssal Mist',
+      'Fighting Demons Noir',
+      'Neon Pulse',
+      'Minimalist Studio',
+      'Cinematic Blur',
+      'Adaptive Aura',
+      'Typewriter Fill',
+      'VHS Retro Glow',
+      'Gold Record Luxury',
+      'Ghost Fade Minimal',
+      'Spotify Clean Bold',
+    ]);
+  });
+
+  it('defines 16 unique UI themes with expected layout overrides', () => {
+    expect(THEME_PRESETS).toHaveLength(16);
+    expect(new Set(THEME_PRESETS.map((t) => t.id)).size).toBe(16);
+    const cyber = THEME_PRESETS.find((t) => t.id === 'cyber-glass-minimal');
+    expect(cyber?.tokens.radiusPx).toBe(4);
+    const editorial = THEME_PRESETS.find((t) => t.id === 'editorial-gallery');
+    expect(editorial?.tokens.fontFamily).toContain('Playfair Display');
+    const capsule = THEME_PRESETS.find((t) => t.id === 'floating-capsule-pro');
+    expect(capsule?.layoutDefaults?.playerDockStyle).toBe('floating');
+  });
+});
+
+describe('Smart Local Version Grouping', () => {
+  it('normalizes base titles, extracts version labels, and groups related local mixes', () => {
+    expect(getNormalizedBaseTitle({ title: '734', fileName: '734.flac' })).toBe('734');
+    expect(getNormalizedBaseTitle({ title: '734 (v2)', fileName: '734 (v2).mp3' })).toBe('734');
+    expect(getNormalizedBaseTitle({ title: '734 [Session Edit]', fileName: '734 [Session Edit].wav' })).toBe('734');
+
+    const t1 = makeTrack({ id: 'v1', title: '734', fileName: '734.flac', lossless: true, codec: 'FLAC' });
+    const t2 = makeTrack({ id: 'v2', title: '734 (v2)', fileName: '734 (v2).mp3', bitrate: 320, codec: 'MP3' });
+    const t3 = makeTrack({ id: 'v3', title: '734 [Session Edit]', fileName: '734 [Session Edit].wav', lossless: true, codec: 'WAV' });
+    const other = makeTrack({ id: 'other', title: 'Lucid Dreams', fileName: 'Lucid Dreams.flac' });
+
+    const group = findTrackVersions(t1, [t1, t2, t3, other]);
+    expect(group.map((t) => t.id)).toEqual(['v1', 'v3', 'v2']);
+    expect(getVersionDisplayLabel(t2).toLowerCase()).toContain('v2');
+    expect(getVersionDisplayLabel(t3).toLowerCase()).toContain('session');
+  });
+});
+
+describe('classifyTrackQuality', () => {
+  it('classifies lossless, 320k, standard, and low bitrate tracks accurately', () => {
+    expect(classifyTrackQuality({ codec: 'FLAC', lossless: true, bitrate: 980 }).tier).toBe('lossless');
+    expect(classifyTrackQuality({ codec: 'WAV', lossless: false, bitrate: 1411 }).tier).toBe('lossless');
+    expect(classifyTrackQuality({ codec: 'MP3', lossless: false, bitrate: 320 }).tier).toBe('high-320');
+    expect(classifyTrackQuality({ codec: 'MP3', lossless: false, bitrate: 256 }).tier).toBe('standard');
+    expect(classifyTrackQuality({ codec: 'MP3', lossless: false, bitrate: 128 }).tier).toBe('low');
+  });
+});
+
+describe('KaraokeClock (interpolated RAF clock)', () => {
+  it('interpolates smoothly between raw ticks, applies gentle drift vs hard snap, scales rate, stays monotonic, and applies sync offset', () => {
+    const clock = new KaraokeClock();
+    clock.anchor(10.0, 1000, 1.0);
+
+    // 100ms elapsed with unchanged raw audio time -> smooth extrapolated forward
+    const f1 = clock.computeSmoothTime(10.0, true, 1.0, 1100);
+    expect(f1.smoothTimeSec).toBeCloseTo(10.1, 2);
+    expect(f1.rateScale).toBeCloseTo(1.0, 3);
+
+    // Slight backward raw report shouldn't cause backward flicker (monotonic guard)
+    const f2 = clock.computeSmoothTime(10.05, true, 1.0, 1116);
+    expect(f2.smoothTimeSec).toBeGreaterThanOrEqual(f1.smoothTimeSec);
+
+    // Medium drift (>0.08s, <=0.45s) corrects gently instead of snapping harshly
+    const fDrift = clock.computeSmoothTime(10.32, true, 1.0, 1132);
+    expect(fDrift.smoothTimeSec).toBeGreaterThan(f2.smoothTimeSec);
+    expect(fDrift.smoothTimeSec).toBeLessThan(10.32);
+
+    // Hard seek (>0.45s) snaps cleanly
+    const fSeek = clock.computeSmoothTime(42.0, true, 1.0, 1150);
+    expect(fSeek.smoothTimeSec).toBeCloseTo(42.0, 2);
+
+    // Slowed + Reverb (0.80x) scales rateScale to 1.25 and slows extrapolation
+    const fSlow1 = clock.computeSmoothTime(42.0, true, 0.8, 1250);
+    expect(fSlow1.rateScale).toBeCloseTo(1.25, 2);
+    const fSlow2 = clock.computeSmoothTime(42.0, true, 0.8, 1350);
+    expect(fSlow2.smoothTimeSec - fSlow1.smoothTimeSec).toBeCloseTo(0.08, 2);
+
+    // Per-song persistent sync offset
+    clock.setTrackSyncOffsetMs(150);
+    const fOffset = clock.computeSmoothTime(42.0, false, 1.0, 1400);
+    expect(fOffset.smoothTimeSec).toBeCloseTo(42.15, 2);
+  });
+});
+
+describe('karaokeTiming (Ultra-Precision Karaoke Engine)', () => {
+  it('counts English syllables and assigns punctuation & adlib micro-pauses', () => {
+    expect(countSyllables('shadows')).toBe(2);
+    expect(countSyllables('I')).toBe(1);
+    expect(countSyllables('lucid')).toBe(2);
+    expect(countSyllables('paradise')).toBeGreaterThanOrEqual(2);
+
+    const comma = getWordTimingWeight('room,');
+    expect(comma.punctPauseSec).toBeCloseTo(0.18, 2);
+    const dash = getWordTimingWeight('wait—');
+    expect(dash.punctPauseSec).toBeCloseTo(0.25, 2);
+    const adlib = getWordTimingWeight('(yeah)');
+    expect(adlib.isAdlib).toBe(true);
+    expect(adlib.punctPauseSec).toBeCloseTo(0.12, 2);
+  });
+
+  it('skips 3-dot indicator on short 2s pause and triggers sequential Dot 1->2->3 + 200ms fade-out on 6s break for fast 160 BPM track', () => {
+    const lines = [
+      { index: 0, text: 'I still see your shadows in my room', startMs: 5000, endMs: 9000 },
+      // Short 2s pause after ~1.8s vocal -> silent gap < 4.5s (should NOT trigger break)
+      { index: 1, text: 'Cant take back the love that I gave you', startMs: 9000, endMs: 17000 },
+      // Long ~6s instrumental break after line 1 vocal ends (~11s -> 17s)
+      { index: 2, text: 'To the point where I love and I hate you', startMs: 17500, endMs: 21000 },
+    ];
+    const timeline = prepareKaraokeTimeline(lines, { bpm: 160, vocalPacingMultiplier: 1.0 });
+
+    // Intro >= 4.0s triggers intro break
+    const intro = timeline.breaks.find((b) => b.id === 'intro');
+    expect(intro).toBeDefined();
+    expect(intro?.endMs).toBe(5000);
+
+    // Line 0 -> Line 1 gap is too short for a mid-song 3-dot indicator
+    expect(timeline.breaks.find((b) => b.afterLineIndex === 0)).toBeUndefined();
+
+    // Line 1 -> Line 2 has a >=4.5s instrumental gap and triggers sequential countdown
+    const midBreak = timeline.breaks.find((b) => b.afterLineIndex === 1);
+    expect(midBreak).toBeDefined();
+    const start = midBreak!.startMs;
+    const activeSpan = midBreak!.fadeOutMs - start;
+
+    const e1 = evaluateKaraokeFrame(timeline, start + activeSpan * 0.25);
+    expect(e1.dot1).toBeGreaterThan(0.5);
+    expect(e1.dot2).toBe(0);
+    expect(e1.dot3).toBe(0);
+
+    const e2 = evaluateKaraokeFrame(timeline, start + activeSpan * 0.55);
+    expect(e2.dot1).toBe(1);
+    expect(e2.dot2).toBeGreaterThan(0.5);
+    expect(e2.dot3).toBe(0);
+
+    const e3 = evaluateKaraokeFrame(timeline, start + activeSpan * 0.9);
+    expect(e3.dot1).toBe(1);
+    expect(e3.dot2).toBe(1);
+    expect(e3.dot3).toBeGreaterThan(0.5);
+
+    // Final 200ms collapses breakOpacity smoothly toward 0
+    const eFade = evaluateKaraokeFrame(timeline, midBreak!.endMs - 50);
+    expect(eFade.breakOpacity).toBeLessThan(0.35);
+
+    // Lookahead pre-warm activates during final 250ms before next vocal enters
+    const ePre = evaluateKaraokeFrame(timeline, 17500 - 100);
+    expect(ePre.prewarmLineIndex).toBe(2);
+    expect(ePre.nextLinePrewarm).toBeGreaterThan(0.5);
+  });
+
+  it('scales vocal duration with vocalPacingMultiplier and preserves native word timestamps verbatim', () => {
+    const lineOnly = [{ index: 0, text: 'All girls are the same they rotting my brain', startMs: 0, endMs: 8000 }];
+    const tight = prepareKaraokeTimeline(lineOnly, { bpm: 130, vocalPacingMultiplier: 0.75 });
+    const relaxed = prepareKaraokeTimeline(lineOnly, { bpm: 130, vocalPacingMultiplier: 1.35 });
+    expect(relaxed.lines[0]!.vocalEndMs).toBeGreaterThan(tight.lines[0]!.vocalEndMs);
+
+    const nativeLine = [
+      {
+        index: 0,
+        text: 'Hello world',
+        startMs: 1000,
+        endMs: 4000,
+        words: [
+          { text: 'Hello', startMs: 1000, endMs: 1450 },
+          { text: 'world', startMs: 1500, endMs: 2200 },
+        ],
+      },
+    ];
+    const nativeTimeline = prepareKaraokeTimeline(nativeLine, { bpm: 150 });
+    expect(nativeTimeline.lines[0]!.nativeWordSynced).toBe(true);
+    expect(nativeTimeline.lines[0]!.words[0]!.startMs).toBe(1000);
+    expect(nativeTimeline.lines[0]!.words[1]!.endMs).toBe(2200);
+  });
+
+  it('never rushes melodic chorus lines or spawns mid-chorus 3-dot breaks on fast double-time BPM tracks', () => {
+    const chorusLines = [
+      { index: 0, text: 'All girls are the same', startMs: 10000, endMs: 15800, section: 'Chorus' },
+      { index: 1, text: 'They rotting my brain, love', startMs: 15800, endMs: 22200, section: 'Chorus' },
+      { index: 2, text: 'Think I need a change', startMs: 22200, endMs: 28000, section: 'Chorus' },
+      { index: 3, text: 'Before I go insane, love', startMs: 28000, endMs: 36500, section: 'Chorus' },
+      { index: 4, text: 'Ten minutes she told me it would take ten minutes', startMs: 36500, endMs: 41000, section: 'Chorus' },
+    ];
+    const timeline = prepareKaraokeTimeline(chorusLines, { bpm: 168, vocalPacingMultiplier: 1.0 });
+
+    // Every chorus line should span naturally across the bar (never racing through in ~1s)
+    const line0Dur = timeline.lines[0]!.vocalEndMs - timeline.lines[0]!.startMs;
+    expect(line0Dur).toBeGreaterThanOrEqual(4000);
+
+    // Zero mid-chorus 3-dot breaks (only intro before 10s is allowed)
+    const midBreaks = timeline.breaks.filter((b) => b.afterLineIndex >= 0);
+    expect(midBreaks).toHaveLength(0);
+  });
+
+  it('auto-heals pathologically compressed native word-synced lines and blocks false 3-dot breaks', () => {
+    const corruptedNative = [
+      {
+        index: 0,
+        text: 'I still see your shadows in my room',
+        startMs: 20000,
+        endMs: 26000,
+        section: 'Chorus',
+        // Corrupted forced-alignment: all 8 words crammed into 600ms inside a 6000ms chorus bar!
+        words: [
+          { text: 'I', startMs: 20000, endMs: 20070 },
+          { text: 'still', startMs: 20070, endMs: 20150 },
+          { text: 'see', startMs: 20150, endMs: 20220 },
+          { text: 'your', startMs: 20220, endMs: 20300 },
+          { text: 'shadows', startMs: 20300, endMs: 20420 },
+          { text: 'in', startMs: 20420, endMs: 20480 },
+          { text: 'my', startMs: 20480, endMs: 20540 },
+          { text: 'room', startMs: 20540, endMs: 20600 },
+        ],
+      },
+      {
+        index: 1,
+        text: 'Cant take back the love that I gave you',
+        startMs: 26000,
+        endMs: 31500,
+        section: 'Chorus',
+      },
+    ];
+    const timeline = prepareKaraokeTimeline(corruptedNative, { bpm: 160 });
+    expect(timeline.lines[0]!.nativeWordSynced).toBe(false);
+    expect(timeline.lines[0]!.vocalEndMs - timeline.lines[0]!.startMs).toBeGreaterThanOrEqual(4200);
+    expect(timeline.breaks.filter((b) => b.afterLineIndex >= 0)).toHaveLength(0);
+  });
+
+  it('does not fabricate a 3-dot break when hideAdlibs strips trailing parenthetical adlibs', () => {
+    const lines = [
+      {
+        index: 0,
+        text: 'Shadows in my room (oh, yeah, yeah)',
+        startMs: 10000,
+        endMs: 17000,
+        words: [
+          { text: 'Shadows', startMs: 10000, endMs: 10600 },
+          { text: 'in', startMs: 10600, endMs: 10850 },
+          { text: 'my', startMs: 10850, endMs: 11100 },
+          { text: 'room', startMs: 11100, endMs: 11600 },
+          { text: '(oh,', startMs: 12000, endMs: 13200 },
+          { text: 'yeah,', startMs: 13200, endMs: 14500 },
+          { text: 'yeah)', startMs: 14500, endMs: 16200 },
+        ],
+      },
+      {
+        index: 1,
+        text: 'Next bar right after',
+        startMs: 17000,
+        endMs: 20500,
+      },
+    ];
+    const timeline = prepareKaraokeTimeline(lines, { bpm: 140, hideAdlibs: true });
+    expect(timeline.breaks.filter((b) => b.afterLineIndex === 0)).toHaveLength(0);
+  });
+
+  it('distributes shared multi-word phrase tags smoothly instead of jumping to the last word', () => {
+    const raw = '[00:10.00]<00:10.00>I still see your <00:12.00>shadows <00:13.00>in my room';
+    const parsed = parseLrc(raw, 'sidecar');
+    const words = parsed.lines[0]!.words!;
+    expect(words.map((w) => w.text)).toEqual(['I', 'still', 'see', 'your', 'shadows', 'in', 'my', 'room']);
+    // First 4 words share <00:10.00>..12.00 and must have strictly increasing startMs
+    expect(words[1]!.startMs).toBeGreaterThan(words[0]!.startMs);
+    expect(words[2]!.startMs).toBeGreaterThan(words[1]!.startMs);
+    expect(words[3]!.startMs).toBeGreaterThan(words[2]!.startMs);
+    expect(words[3]!.endMs).toBe(12000);
+  });
+
+  it('caps KaraokeClock runaway extrapolation during buffering stalls', () => {
+    const clock = new KaraokeClock();
+    clock.anchor(10.0, 1000, 1.0);
+    // Simulate 500ms audio stall where rawAudioTime stays stuck at 10.0s
+    const stalled = clock.computeSmoothTime(10.0, true, 1.0, 1500);
+    expect(stalled.smoothTimeSec).toBeLessThanOrEqual(10.3);
+  });
+});
+
+describe('CriticallyDampedSpring', () => {
+  it('converges smoothly without overshoot and slows down at 0.8x playbackRate', () => {
+    const normal = new CriticallyDampedSpring();
+    const slowed = new CriticallyDampedSpring();
+    normal.snap(0);
+    slowed.snap(0);
+
+    let maxPos = 0;
+    for (let i = 0; i < 6; i++) {
+      normal.step(300, 0.016, 0.14, 1.0);
+      slowed.step(300, 0.016, 0.14, 0.8);
+    }
+    expect(slowed.getPosition()).toBeLessThan(normal.getPosition());
+
+    for (let i = 0; i < 120; i++) {
+      const p = normal.step(300, 0.016, 0.14, 1.0);
+      if (p > maxPos) maxPos = p;
+    }
+    expect(maxPos).toBeLessThanOrEqual(300.5);
+    expect(normal.getPosition()).toBeCloseTo(300, 0);
+  });
+});
+
+describe('SilenceTrimStateMachine', () => {
+  it('ignores short dips, skips leading dead silence >1.5s, and trims trailing dead silence >1.5s', () => {
+    const sm = new SilenceTrimStateMachine();
+    // 1.2s of silence is below threshold
+    expect(sm.evaluate(-65, 0.5, 180, 1200)).toBe('none');
+    // Crossing >1.5s triggers skip-leading
+    expect(sm.evaluate(-65, 1.0, 180, 500)).toBe('skip-leading');
+
+    // Loud audio marks heardAudio = true and resets timers
+    expect(sm.evaluate(-18, 5, 180, 500)).toBe('none');
+    // Mid-song silence does not trigger trailing trim
+    expect(sm.evaluate(-70, 60, 180, 2000)).toBe('none');
+
+    // Loud audio again, then near end with >1.5s of <-55 dB triggers trim-trailing
+    expect(sm.evaluate(-20, 165, 180, 500)).toBe('none');
+    expect(sm.evaluate(-62, 168, 180, 1000)).toBe('none');
+    expect(sm.evaluate(-62, 169, 180, 700)).toBe('trim-trailing');
+  });
+});
+
+describe('pickSmartShuffleIndex', () => {
+  it('avoids repeating recent 50 track IDs and same normalized base title, and favors unplayed rare gems', () => {
+    const tracks = [
+      makeTrack({ id: 'a1', title: '734', fileName: '734.flac', playCount: 0 }),
+      makeTrack({ id: 'a2', title: '734 (v2)', fileName: '734 (v2).mp3', playCount: 0 }),
+      makeTrack({ id: 'played', title: 'Lucid Dreams', fileName: 'Lucid Dreams.flac', playCount: 25 }),
+      makeTrack({ id: 'gem', title: 'K Like a Russian', fileName: 'K Like a Russian.flac', playCount: 0 }),
+    ];
+    const byId = new Map(tracks.map((t) => [t.id, t]));
+    const queueIds = tracks.map((t) => t.id);
+
+    // Even with a2 not in recentTrackIds, its base title '734' matches current track 'a1'
+    const pick = pickSmartShuffleIndex({
+      queueIds,
+      currentIndex: 0,
+      recentTrackIds: ['a1'],
+      recentBaseTitles: ['734'],
+      tracksById: byId,
+      favorRareGems: false,
+      rng: () => 0.0,
+    });
+    expect(pick).not.toBe(0);
+    expect(pick).not.toBe(1);
+
+    // Rare gems weighting favors unplayed 'gem' (weight 1.0) strongly over heavily played 'played' (weight ~0.024)
+    const rarePick = pickSmartShuffleIndex({
+      queueIds,
+      currentIndex: 0,
+      recentTrackIds: ['a1'],
+      recentBaseTitles: ['734'],
+      tracksById: byId,
+      favorRareGems: true,
+      rng: () => 0.5,
+    });
+    expect(queueIds[rarePick]).toBe('gem');
+  });
+});
+
+describe('scanVaultHealth', () => {
+  it('detects exact/near duplicates, untagged/missing-art tracks, and orphaned or empty .LRC entries', () => {
+    const tracks = [
+      makeTrack({ id: 'd1', title: 'Rental', fileName: 'Rental.flac', fileSize: 1000, duration: 205, juicewrldId: '123', eraCode: 'OUT', customCoverUrl: 'https://example.com/c.jpg' }),
+      makeTrack({ id: 'd2', title: 'Rental', fileName: 'Rental Copy.flac', fileSize: 1000, duration: 205.4, juicewrldId: null, eraCode: null }),
+      makeTrack({ id: 'u1', title: 'Untagged Leak', fileName: 'Untagged Leak.mp3', fileSize: 5000, duration: 150 }),
+    ];
+    const report = scanVaultHealth(tracks, [
+      { key: 'd1', fileName: 'd1.lrc', sizeBytes: 1200, empty: false },
+      { key: 'ghost_deleted_track', fileName: 'ghost_deleted_track.lrc', sizeBytes: 900, empty: false },
+      { key: 'u1', fileName: 'u1.lrc', sizeBytes: 0, empty: true },
+    ]);
+
+    expect(report.duplicateGroups).toHaveLength(1);
+    expect(report.duplicateGroups[0]!.kind).toBe('exact-size');
+    expect(report.untaggedTracks.map((u) => u.track.id)).toContain('d2');
+    expect(report.untaggedTracks.map((u) => u.track.id)).toContain('u1');
+    expect(report.orphanedLyrics.map((l) => l.key)).toContain('ghost_deleted_track');
+    expect(report.orphanedLyrics.map((l) => l.key)).toContain('u1');
+  });
+});
+
+describe('UI Overhaul: Layout Presets, Grid Scaling, Punctuation Merge & playOrToggleTrack', () => {
+  it('replaces workspace presets with 6 clean practical styles (none placing lyrics panel on the left)', () => {
+    expect(LAYOUT_PRESETS).toHaveLength(6);
+    expect(LAYOUT_PRESETS.map((p) => p.id)).toEqual([
+      'liquid-glass',
+      'clean-dark',
+      'midnight-oled',
+      'compact-studio',
+      'spacious-glass',
+      'classic-minimal',
+    ]);
+    const validThemeIds = new Set(THEME_PRESETS.map((t) => t.id));
+    for (const preset of LAYOUT_PRESETS) {
+      expect(preset.config.lyricsPanelPosition).not.toBe('left');
+      expect(validThemeIds.has(preset.themePresetId)).toBe(true);
+      expect(preset.swatch).toHaveLength(3);
+    }
+  });
+
+  it('computes non-overlapping responsive grid metrics across narrow, standard, and wide viewports and scales', () => {
+    for (const width of [380, 860, 1440]) {
+      for (const uiScalePct of [85, 100, 115]) {
+        const metrics = computeResponsiveGridMetrics(width, {
+          paddingPx: 32,
+          gapPx: 16,
+          cardPaddingPx: 24,
+          metaHeightPx: 82,
+          rowGapPx: 16,
+          minCardWidth: 176,
+          maxCols: 6,
+          uiScalePct,
+        });
+        expect(metrics.cols).toBeGreaterThanOrEqual(1);
+        expect(metrics.cols).toBeLessThanOrEqual(6);
+        expect(metrics.cardWidth).toBeGreaterThan(0);
+        expect(metrics.rowHeight).toBeGreaterThan(metrics.cardWidth);
+      }
+    }
+  });
+
+  it('merges standalone punctuation tokens onto the preceding word token with zero floating punctuation', () => {
+    const timeline = prepareKaraokeTimeline([
+      {
+        index: 0,
+        startMs: 0,
+        endMs: 4000,
+        text: 'All this fame , yeah !',
+        words: [
+          { text: 'All', startMs: 0, endMs: 500 },
+          { text: 'this', startMs: 500, endMs: 1000 },
+          { text: 'fame', startMs: 1000, endMs: 1600 },
+          { text: ',', startMs: 1600, endMs: 1750 },
+          { text: 'yeah', startMs: 1800, endMs: 2500 },
+          { text: '!', startMs: 2500, endMs: 2700 },
+        ],
+      },
+    ]);
+    expect(timeline.lines[0]?.words.map((w) => w.text)).toEqual(['All', 'this', 'fame,', 'yeah!']);
+    expect(timeline.lines[0]?.text).toBe('All this fame, yeah!');
+  });
+
+  it('playOrToggleTrack toggles pause/resume for the active track without reloading, and plays a new track otherwise', async () => {
+    class FakeAudio {
+      crossOrigin = '';
+      preload = '';
+      preservesPitch = true;
+      currentTime = 0;
+      duration = 180;
+      paused = true;
+      playbackRate = 1;
+      src = '';
+      addEventListener = vi.fn();
+      removeEventListener = vi.fn();
+      pause = vi.fn(() => { this.paused = true; });
+      play = vi.fn(async () => { this.paused = false; });
+      load = vi.fn();
+    }
+    vi.stubGlobal('Audio', FakeAudio);
+    try {
+      const { usePlayerStore } = await import('../stores/usePlayerStore');
+      const toggleSpy = vi.spyOn(usePlayerStore.getState(), 'togglePlayPause').mockResolvedValue();
+      const playSpy = vi.spyOn(usePlayerStore.getState(), 'playTrack').mockResolvedValue();
+
+      const active = makeTrack({ id: 'track-active', title: 'Wishing Well' });
+      const other = makeTrack({ id: 'track-other', title: 'Righteous' });
+
+      usePlayerStore.setState({ currentTrackId: active.id, isPlaying: true, currentTime: 42.5 });
+      await usePlayerStore.getState().playOrToggleTrack(active, [active, other]);
+      expect(toggleSpy).toHaveBeenCalledTimes(1);
+      expect(playSpy).not.toHaveBeenCalled();
+
+      await usePlayerStore.getState().playOrToggleTrack(other, [active, other]);
+      expect(playSpy).toHaveBeenCalledTimes(1);
+      expect(playSpy).toHaveBeenCalledWith(other, [active, other], null, false);
+
+      toggleSpy.mockRestore();
+      playSpy.mockRestore();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('computeCenteredScrollTop', () => {
+  it('centers target element inside scroll container regardless of offsetParent or offsetTop', () => {
+    const container = {
+      scrollTop: 120,
+      clientHeight: 600,
+      scrollHeight: 2400,
+      getBoundingClientRect: () => ({ top: 100, height: 600 }),
+    } as unknown as HTMLElement;
+
+    // Simulates a button inside a position:relative row where targetEl.offsetTop === 0
+    const targetEl = {
+      offsetTop: 0,
+      getBoundingClientRect: () => ({ top: 900, height: 80 }),
+    } as unknown as HTMLElement;
+
+    // targetCenterInContent = (900 - 100) + 120 + 40 = 960
+    // focusOffset = 600 * 0.46 = 276 -> desired = 684
+    expect(computeCenteredScrollTop(container, targetEl, 0.46)).toBe(684);
+
+    // Clamps cleanly at 0 and maxScroll (2400 - 600 = 1800)
+    const topTarget = {
+      offsetTop: 0,
+      getBoundingClientRect: () => ({ top: 20, height: 40 }),
+    } as unknown as HTMLElement;
+    expect(computeCenteredScrollTop(container, topTarget, 0.5)).toBe(0);
+
+    const bottomTarget = {
+      offsetTop: 0,
+      getBoundingClientRect: () => ({ top: 2500, height: 60 }),
+    } as unknown as HTMLElement;
+    expect(computeCenteredScrollTop(container, bottomTarget, 0.5)).toBe(1800);
+  });
+});
+
+
+
+
