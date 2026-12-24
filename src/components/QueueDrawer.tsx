@@ -1,12 +1,13 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { X, Trash2, ArrowUp, ArrowDown, Play, Pause, GripVertical, ListPlus } from 'lucide-react';
+import { X, Trash2, ArrowUp, ArrowDown, Play, Pause, GripVertical, ListPlus, Disc3 } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { usePlaylistStore } from '../stores/usePlaylistStore';
 import { getEraAccent } from '../constants/eras';
 import { formatDuration } from '../utils/format';
+import { parseMusicalKeyToCamelot, sortTracksHarmonically } from '../utils/harmonicMix';
 import { TrackCover } from './TrackCover';
 import type { AudioTrack } from '../types';
 
@@ -26,6 +27,7 @@ export const QueueDrawer: React.FC = () => {
   const removeFromQueue = usePlayerStore((s) => s.removeFromQueue);
   const moveQueueItem = usePlayerStore((s) => s.moveQueueItem);
   const clearQueue = usePlayerStore((s) => s.clearQueue);
+  const setQueueOrder = usePlayerStore((s) => s.setQueueOrder);
   const tracks = useLibraryStore((s) => s.tracks);
   const createPlaylist = usePlaylistStore((s) => s.createPlaylist);
 
@@ -64,6 +66,21 @@ export const QueueDrawer: React.FC = () => {
     pushToast('Saved Queue as Playlist', `${pl.name} (${validIds.length} tracks)`, 'success');
   };
 
+  const handleHarmonicQueue = () => {
+    const pool = queueIds.map((id) => byId.get(id)).filter((t): t is AudioTrack => Boolean(t));
+    if (pool.length < 2) {
+      pushToast('Need at least 2 tracks in queue', undefined, 'info');
+      return;
+    }
+    const res = sortTracksHarmonically(pool, currentTrackId);
+    setQueueOrder(res.tracks.map((t) => t.id));
+    pushToast(
+      'Queue sorted harmonically',
+      `${res.smoothTransitions}/${res.totalTransitions} smooth Camelot & BPM transitions`,
+      'success'
+    );
+  };
+
   return (
     <aside className="fixed top-0 right-0 bottom-[78px] z-30 w-96 max-w-full vault-glass bg-[#0e1017]/95 backdrop-blur-2xl border-l border-white/12 flex flex-col shadow-2xl animate-pop-in">
       <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-subtle)] shrink-0">
@@ -76,9 +93,19 @@ export const QueueDrawer: React.FC = () => {
         <div className="flex items-center gap-1">
           <button
             type="button"
+            disabled={queueIds.length < 2}
+            onClick={handleHarmonicQueue}
+            className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] text-[10.5px] font-semibold text-white disabled:opacity-35 transition"
+            title="Sort queue by Camelot Wheel musical key & BPM"
+          >
+            <Disc3 size={12.5} style={{ color: 'var(--accent)' }} />
+            <span>Mix</span>
+          </button>
+          <button
+            type="button"
             disabled={queueIds.length === 0}
             onClick={handleSaveAsPlaylist}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] text-[10.5px] font-semibold text-white disabled:opacity-35 transition"
+            className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] text-[10.5px] font-semibold text-white disabled:opacity-35 transition"
             title="Save entire queue as a playlist"
           >
             <ListPlus size={12.5} style={{ color: 'var(--accent)' }} />
@@ -88,7 +115,7 @@ export const QueueDrawer: React.FC = () => {
             type="button"
             disabled={queueIds.length === 0}
             onClick={clearQueue}
-            className="px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[10.5px] text-[var(--text-secondary)] hover:text-white disabled:opacity-35 transition"
+            className="px-2 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[10.5px] text-[var(--text-secondary)] hover:text-white disabled:opacity-35 transition"
           >
             Clear
           </button>
@@ -231,8 +258,15 @@ export const QueueDrawer: React.FC = () => {
 
                     <div className="min-w-0 flex-1 cursor-pointer" onClick={() => void playQueueAtIndex(idx)}>
                       <div className="text-xs font-medium truncate text-white">{track.title}</div>
-                      <div className="text-[10.5px] text-[var(--text-muted)] truncate">
-                        {track.artist} · {formatDuration(track.duration)}
+                      <div className="text-[10.5px] text-[var(--text-muted)] truncate tabular-nums">
+                        {[
+                          track.artist,
+                          parseMusicalKeyToCamelot(track.musicalKey)?.code ?? null,
+                          track.bpm ? `${track.bpm} BPM` : null,
+                          formatDuration(track.duration),
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
                       </div>
                     </div>
 

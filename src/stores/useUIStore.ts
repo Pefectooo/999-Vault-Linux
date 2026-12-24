@@ -3,8 +3,10 @@ import { makeId } from '../utils/format';
 import type {
   ActiveView,
   AudioTrack,
+  CinemaSceneId,
   GeniusSongData,
   HudToastMessage,
+  Playlist,
   RadioStation,
   RightSidebarTab,
   ToastMessage,
@@ -51,6 +53,12 @@ interface UIState {
   settingsTab: string;
   showSplash: boolean;
   karaokeOpen: boolean;
+  cinemaOpen: boolean;
+  cinemaScene: CinemaSceneId;
+  cinemaShowLyrics: boolean;
+  studioFxOpen: boolean;
+  abCompareTrackIds: [string, string] | null;
+  smartPlaylistModal: { open: boolean; editing: Playlist | null };
   queueOpen: boolean;
   eqModalOpen: boolean;
   commandSearchOpen: boolean;
@@ -76,6 +84,14 @@ interface UIState {
   setSettingsTab: (tab: string) => void;
   dismissSplash: () => void;
   setKaraokeOpen: (open: boolean) => void;
+  setCinemaOpen: (open: boolean) => void;
+  setCinemaScene: (scene: CinemaSceneId) => void;
+  setCinemaShowLyrics: (show: boolean) => void;
+  setStudioFxOpen: (open: boolean) => void;
+  openAbCompare: (trackAId: string, trackBId?: string | null) => void;
+  closeAbCompare: () => void;
+  openSmartPlaylistModal: (editing?: Playlist | null) => void;
+  closeSmartPlaylistModal: () => void;
   setQueueOpen: (open: boolean) => void;
   setEqModalOpen: (open: boolean) => void;
   setCommandSearchOpen: (open: boolean) => void;
@@ -106,6 +122,12 @@ export const useUIStore = create<UIState>((set, get) => ({
   settingsTab: 'layout',
   showSplash: true,
   karaokeOpen: false,
+  cinemaOpen: false,
+  cinemaScene: 'vinyl',
+  cinemaShowLyrics: true,
+  studioFxOpen: false,
+  abCompareTrackIds: null,
+  smartPlaylistModal: { open: false, editing: null },
   queueOpen: false,
   eqModalOpen: false,
   commandSearchOpen: false,
@@ -125,6 +147,7 @@ export const useUIStore = create<UIState>((set, get) => ({
     set({
       activeView: 'tracker',
       karaokeOpen: false,
+      cinemaOpen: false,
       contextMenu: null,
       trackerFilter,
     }),
@@ -133,18 +156,42 @@ export const useUIStore = create<UIState>((set, get) => ({
     set({
       activeView: 'snippets',
       karaokeOpen: false,
+      cinemaOpen: false,
       contextMenu: null,
       snippetsSearchQuery,
     }),
   clearSnippetsSearchQuery: () => set({ snippetsSearchQuery: null }),
   openPlaylist: (activePlaylistId) => set({ activeView: 'playlist', activePlaylistId, contextMenu: null }),
   openSongInfo: (songInfoTrackId) =>
-    set({ activeView: 'song-info', songInfoTrackId, songInfoCatalogId: null, karaokeOpen: false, contextMenu: null }),
+    set({
+      activeView: 'song-info',
+      songInfoTrackId,
+      songInfoCatalogId: null,
+      karaokeOpen: false,
+      cinemaOpen: false,
+      contextMenu: null,
+    }),
   openCatalogSongInfo: (songInfoCatalogId) =>
-    set({ activeView: 'song-info', songInfoTrackId: null, songInfoCatalogId, karaokeOpen: false, contextMenu: null }),
+    set({
+      activeView: 'song-info',
+      songInfoTrackId: null,
+      songInfoCatalogId,
+      karaokeOpen: false,
+      cinemaOpen: false,
+      contextMenu: null,
+    }),
   setSettingsTab: (settingsTab) => set({ activeView: 'settings', settingsTab, contextMenu: null }),
   dismissSplash: () => set({ showSplash: false }),
-  setKaraokeOpen: (karaokeOpen) => set({ karaokeOpen, contextMenu: null }),
+  setKaraokeOpen: (karaokeOpen) => set({ karaokeOpen, cinemaOpen: karaokeOpen ? false : get().cinemaOpen, contextMenu: null }),
+  setCinemaOpen: (cinemaOpen) => set({ cinemaOpen, karaokeOpen: cinemaOpen ? false : get().karaokeOpen, contextMenu: null }),
+  setCinemaScene: (cinemaScene) => set({ cinemaScene }),
+  setCinemaShowLyrics: (cinemaShowLyrics) => set({ cinemaShowLyrics }),
+  setStudioFxOpen: (studioFxOpen) => set({ studioFxOpen, contextMenu: null }),
+  openAbCompare: (trackAId, trackBId = null) =>
+    set({ abCompareTrackIds: [trackAId, trackBId ?? ''], contextMenu: null }),
+  closeAbCompare: () => set({ abCompareTrackIds: null }),
+  openSmartPlaylistModal: (editing = null) => set({ smartPlaylistModal: { open: true, editing }, contextMenu: null }),
+  closeSmartPlaylistModal: () => set({ smartPlaylistModal: { open: false, editing: null } }),
   setQueueOpen: (queueOpen) => set({ queueOpen }),
   setEqModalOpen: (eqModalOpen) => set({ eqModalOpen }),
   setCommandSearchOpen: (commandSearchOpen) => set({ commandSearchOpen }),

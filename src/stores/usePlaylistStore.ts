@@ -1,8 +1,9 @@
 import { create } from 'zustand';
 import { vaultApi } from '../utils/vaultBridge';
 import { makeId } from '../utils/format';
+import { evaluateSmartPlaylist } from '../utils/harmonicMix';
 import { useLibraryStore } from './useLibraryStore';
-import type { AudioTrack, Playlist } from '../types';
+import type { AudioTrack, Playlist, SmartPlaylistRules } from '../types';
 
 interface PlaylistState {
   playlists: Playlist[];
@@ -11,11 +12,14 @@ interface PlaylistState {
   hydrate: () => Promise<void>;
   persist: () => Promise<void>;
   createPlaylist: (name: string, description?: string, initialTrackIds?: string[]) => Playlist;
+  createSmartPlaylist: (name: string, description: string, rules: SmartPlaylistRules) => Playlist;
+  updateSmartPlaylistRules: (id: string, name: string, description: string, rules: SmartPlaylistRules) => void;
   updatePlaylist: (id: string, patch: Partial<Pick<Playlist, 'name' | 'description' | 'coverKey' | 'coverUrl'>>) => void;
   deletePlaylist: (id: string) => void;
   addTrackToPlaylist: (playlistId: string, trackId: string) => void;
   removeTrackFromPlaylist: (playlistId: string, index: number) => void;
   reorderPlaylistTracks: (playlistId: string, fromIndex: number, toIndex: number) => void;
+  setPlaylistTrackOrder: (playlistId: string, trackIds: string[]) => void;
   exportTracksAsM3u8: (name: string, tracks: AudioTrack[]) => Promise<string | null>;
   exportPlaylistM3u8: (playlistId: string) => Promise<string | null>;
   importPlaylistM3u8: () => Promise<{ playlist: Playlist | null; matchedCount: number; cancelled?: boolean }>;
@@ -50,6 +54,42 @@ export const usePlaylistStore = create<PlaylistState>((set, get) => ({
     return pl;
   },
 
+  createSmartPlaylist: (name, description, rules) => {
+    const pl: Playlist = {
+      id: makeId('spl'),
+      name: name.trim() || 'Smart Playlist',
+      description: description.trim(),
+      coverKey: null,
+      coverUrl: null,
+      trackIds: [],
+      isSmart: true,
+      smartRules: rules,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    set((s) => ({ playlists: [...s.playlists, pl] }));
+    void get().persist();
+    return pl;
+  },
+
+  updateSmartPlaylistRules: (id, name, description, rules) => {
+    set((s) => ({
+      playlists: s.playlists.map((p) =>
+        p.id === id
+          ? {
+              ...p,
+              name: name.trim() || p.name,
+              description: description.trim(),
+              isSmart: true,
+              smartRules: rules,
+              updatedAt: Date.now(),
+            }
+          : p
+      ),
+    }));
+    void get().persist();
+  },
+
   updatePlaylist: (id, patch) => {
     set((s) => ({
       playlists: s.playlists.map((p) => (p.id === id ? { ...p, ...patch, updatedAt: Date.now() } : p)),
@@ -65,7 +105,9 @@ export const usePlaylistStore = create<PlaylistState>((set, get) => ({
   addTrackToPlaylist: (playlistId, trackId) => {
     set((s) => ({
       playlists: s.playlists.map((p) =>
-        p.id === playlistId ? { ...p, trackIds: [...p.trackIds, trackId], updatedAt: Date.now() } : p
+        p.id === playlistId && !p.isSmart
+          ? { ...p, trackIds: [...p.trackIds, trackId], updatedAt: Date.now() }
+          : p
       ),
     }));
     void get().persist();
@@ -74,7 +116,7 @@ export const usePlaylistStore = create<PlaylistState>((set, get) => ({
   removeTrackFromPlaylist: (playlistId, index) => {
     set((s) => ({
       playlists: s.playlists.map((p) => {
-        if (p.id !== playlistId) return p;
+        if (p.id !== playlistId || p.isSmart) return p;
         const next = [...p.trackIds];
         next.splice(index, 1);
         return { ...p, trackIds: next, updatedAt: Date.now() };
@@ -86,13 +128,22 @@ export const usePlaylistStore = create<PlaylistState>((set, get) => ({
   reorderPlaylistTracks: (playlistId, fromIndex, toIndex) => {
     set((s) => ({
       playlists: s.playlists.map((p) => {
-        if (p.id !== playlistId) return p;
+        if (p.id !== playlistId || p.isSmart) return p;
         const next = [...p.trackIds];
         const [moved] = next.splice(fromIndex, 1);
         if (!moved) return p;
         next.splice(toIndex, 0, moved);
         return { ...p, trackIds: next, updatedAt: Date.now() };
       }),
+    }));
+    void get().persist();
+  },
+
+  setPlaylistTrackOrder: (playlistId, trackIds) => {
+    set((s) => ({
+      playlists: s.playlists.map((p) =>
+        p.id === playlistId ? { ...p, trackIds: [...trackIds], updatedAt: Date.now() } : p
+      ),
     }));
     void get().persist();
   },
@@ -111,10 +162,15 @@ export const usePlaylistStore = create<PlaylistState>((set, get) => ({
     const pl = get().playlists.find((p) => p.id === playlistId);
     if (!pl) return null;
     const allTracks = useLibraryStore.getState().tracks;
-    const byId = new Map<string, AudioTrack>(allTracks.map((t) => [t.id, t]));
-    const resolved = pl.trackIds
-      .map((id) => byId.get(id))
-      .filter((t): t is AudioTrack => Boolean(t));
+    let resolved: AudioTrack[];
+    if (pl.isSmart && pl.smartRules) {
+      resolved = evaluateSmartPlaylist(allTracks, pl.smartRules);
+    } else {
+      const byId = new Map<string, AudioTrack>(allTracks.map((t) => [t.id, t]));
+      resolved = pl.trackIds
+        .map((id) => byId.get(id))
+        .filter((t): t is AudioTrack => Boolean(t));
+    }
     return get().exportTracksAsM3u8(pl.name, resolved);
   },
 

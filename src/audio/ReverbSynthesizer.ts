@@ -22,7 +22,7 @@ function seededNoise(seed: number): () => number {
 }
 
 export function getSyntheticImpulseResponse(
-  ctx: AudioContext,
+  ctx: BaseAudioContext,
   decaySeconds: number
 ): AudioBuffer {
   const clampedDecay = Math.max(0.5, Math.min(8.0, Math.round(decaySeconds * 10) / 10));

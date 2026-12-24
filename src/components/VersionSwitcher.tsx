@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Layers, Check } from 'lucide-react';
+import { Layers, Check, GitCompareArrows } from 'lucide-react';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useUIStore } from '../stores/useUIStore';
@@ -22,6 +22,7 @@ export const VersionSwitcher: React.FC<VersionSwitcherProps> = ({
   const currentTrackId = usePlayerStore((s) => s.currentTrackId);
   const playTrack = usePlayerStore((s) => s.playTrack);
   const pushHudToast = useUIStore((s) => s.pushHudToast);
+  const openAbCompare = useUIStore((s) => s.openAbCompare);
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
@@ -99,6 +100,20 @@ export const VersionSwitcher: React.FC<VersionSwitcherProps> = ({
                 </button>
               );
             })}
+          </div>
+          <div className="pt-1 border-t border-white/[0.08]">
+            <button
+              type="button"
+              onClick={() => {
+                const sibling = versions.find((v) => v.id !== track.id) ?? versions[1];
+                openAbCompare(track.id, sibling?.id ?? null);
+                setOpen(false);
+              }}
+              className="w-full flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs font-semibold text-white transition"
+            >
+              <GitCompareArrows size={13} style={{ color: 'var(--accent)' }} />
+              <span>Compare A/B Synced</span>
+            </button>
           </div>
         </div>
       )}

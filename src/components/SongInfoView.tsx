@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Play,
@@ -26,6 +26,7 @@ import {
   Disc3,
   Users,
   Bookmark,
+  GitCompareArrows,
 } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
@@ -33,23 +34,28 @@ import { usePlayerStore } from '../stores/usePlayerStore';
 import { useRadioStore } from '../stores/useRadioStore';
 import { useTrackEnrichment } from '../hooks/useTrackEnrichment';
 import { autoTagSingleTrack } from '../api/autoTagger';
+import { fetchAllCatalogSongsCached } from '../api/juicewrldApi';
 import { vaultApi } from '../utils/vaultBridge';
 import { formatBytes, formatDuration, formatSampleRate } from '../utils/format';
+import { findSameSessionSongs } from '../utils/vaultExplorer';
 import { ERA_STATIONS, getEraAccent } from '../constants/eras';
 import { TrackCover } from './TrackCover';
 import { SnippetPlayer } from './SnippetPlayer';
 import { ManualMatchModal } from './ManualMatchModal';
 import { VersionSwitcher } from './VersionSwitcher';
+import type { TrackerCatalogSong } from '../types';
 
 export const SongInfoView: React.FC = () => {
   const songInfoTrackId = useUIStore((s) => s.songInfoTrackId);
   const songInfoCatalogId = useUIStore((s) => s.songInfoCatalogId);
+  const openSongInfo = useUIStore((s) => s.openSongInfo);
   const openCatalogSongInfo = useUIStore((s) => s.openCatalogSongInfo);
   const openTrackerWithFilter = useUIStore((s) => s.openTrackerWithFilter);
   const setActiveView = useUIStore((s) => s.setActiveView);
   const openCoverPicker = useUIStore((s) => s.openCoverPicker);
   const openLyricsSync = useUIStore((s) => s.openLyricsSync);
   const openGeniusDrawer = useUIStore((s) => s.openGeniusDrawer);
+  const openAbCompare = useUIStore((s) => s.openAbCompare);
   const setKaraokeOpen = useUIStore((s) => s.setKaraokeOpen);
   const setSettingsTab = useUIStore((s) => s.setSettingsTab);
   const pushToast = useUIStore((s) => s.pushToast);
@@ -96,6 +102,49 @@ export const SongInfoView: React.FC = () => {
   const [manualMatchOpen, setManualMatchOpen] = useState(false);
   const [noteInput, setNoteInput] = useState('');
   const [chapterInput, setChapterInput] = useState('');
+  const [catalogSongs, setCatalogSongs] = useState<TrackerCatalogSong[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    void fetchAllCatalogSongsCached()
+      .then((songs) => {
+        if (active) setCatalogSongs(songs);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const recordedIsoForSession = detail?.dates?.recorded?.date ?? null;
+  const recordedTextForSession = detail?.dates?.recorded?.text ?? track?.recordedDate ?? null;
+  const locationForSession = detail?.location ?? track?.location ?? null;
+
+  const sameSession = useMemo(
+    () =>
+      findSameSessionSongs(
+        {
+          localTrackId: track?.id ?? null,
+          juicewrldId: detail?.id ?? track?.juicewrldId ?? songInfoCatalogId,
+          recordedIso: recordedIsoForSession,
+          recordedText: recordedTextForSession,
+          location: locationForSession,
+        },
+        tracks,
+        catalogSongs
+      ),
+    [
+      track?.id,
+      track?.juicewrldId,
+      detail?.id,
+      songInfoCatalogId,
+      recordedIsoForSession,
+      recordedTextForSession,
+      locationForSession,
+      tracks,
+      catalogSongs,
+    ]
+  );
 
   if (!track && !songInfoCatalogId) {
     return (
@@ -426,6 +475,13 @@ export const SongInfoView: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  onClick={() => openAbCompare(track.id)}
+                  className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-medium text-white transition"
+                >
+                  <GitCompareArrows size={14} style={{ color: 'var(--accent)' }} /> Compare A/B
+                </button>
+                <button
+                  type="button"
                   onClick={() => void vaultApi.shell.showInFolder(track.filePath)}
                   className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/10 text-xs text-[var(--text-secondary)] hover:text-white transition"
                 >
@@ -551,6 +607,104 @@ export const SongInfoView: React.FC = () => {
                         <div className="text-xs font-medium text-white truncate">{s.title}</div>
                         <div className="text-[10.5px] text-[var(--text-muted)] truncate">{s.roleLabel || s.label}</div>
                       </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Same Studio Night & Session Explorer */}
+          {(sameSession.sameNight.length > 0 || sameSession.sameStudio.length > 0) && (
+            <section className="vault-glass rounded-2xl border p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Calendar size={17} style={{ color: eraAccent }} />
+                  <h2 className="text-lg font-bold text-white">Same Studio Night &amp; Session</h2>
+                </div>
+                <span className="font-mono text-xs text-[var(--text-muted)] tabular-nums">
+                  {[sameSession.dateKey, sameSession.studioKey].filter(Boolean).join(' · ')}
+                </span>
+              </div>
+
+              {sameSession.sameNight.length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-[10.5px] uppercase tracking-wider text-[var(--text-muted)]">
+                    Recorded Same Day ({sameSession.sameNight.length})
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {sameSession.sameNight.slice(0, 12).map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.03] px-3 py-2.5 hover:bg-white/[0.06] transition"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (item.localTrack) openSongInfo(item.localTrack.id);
+                            else if (item.catalogSong) openCatalogSongInfo(item.catalogSong.id);
+                          }}
+                          className="min-w-0 flex-1 text-left"
+                        >
+                          <div className="truncate text-xs font-semibold text-white">{item.title}</div>
+                          <div className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
+                            {[
+                              item.localTrack ? 'In Vault' : 'Catalog',
+                              item.eraCode,
+                              item.status,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </div>
+                        </button>
+                        {item.localTrack && (
+                          <button
+                            type="button"
+                            onClick={() => void playOrToggleTrack(item.localTrack!, tracks)}
+                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/[0.08] text-white hover:bg-white/[0.16] transition"
+                            title="Play from vault"
+                          >
+                            <Play size={12} fill="currentColor" className="ml-0.5" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {sameSession.sameStudio.length > 0 && (
+                <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
+                  <div className="text-[10.5px] uppercase tracking-wider text-[var(--text-muted)]">
+                    Also Recorded at {sameSession.studioKey} ({sameSession.sameStudio.length})
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {sameSession.sameStudio.slice(0, 8).map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2 hover:bg-white/[0.06] transition"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => item.localTrack && openSongInfo(item.localTrack.id)}
+                          className="min-w-0 flex-1 text-left"
+                        >
+                          <div className="truncate text-xs font-medium text-white">{item.title}</div>
+                          <div className="mt-0.5 truncate text-[10.5px] text-[var(--text-muted)]">
+                            {[item.recordedText, item.eraCode].filter(Boolean).join(' · ')}
+                          </div>
+                        </button>
+                        {item.localTrack && (
+                          <button
+                            type="button"
+                            onClick={() => void playOrToggleTrack(item.localTrack!, tracks)}
+                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/[0.08] text-white hover:bg-white/[0.16] transition"
+                            title="Play from vault"
+                          >
+                            <Play size={12} fill="currentColor" className="ml-0.5" />
+                          </button>
+                        )}
+                      </div>
                     ))}
                   </div>
                 </div>

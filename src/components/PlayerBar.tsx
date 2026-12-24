@@ -14,6 +14,8 @@ import {
   Maximize2,
   ListMusic,
   Sliders,
+  SlidersHorizontal,
+  Disc3,
   PictureInPicture2,
 } from 'lucide-react';
 import { usePlayerStore } from '../stores/usePlayerStore';
@@ -40,6 +42,7 @@ export const PlayerBar: React.FC = () => {
   const volume = usePlayerStore((s) => s.volume);
   const muted = usePlayerStore((s) => s.muted);
   const snippetPreviewActive = usePlayerStore((s) => s.snippetPreviewActive);
+  const studioFx = usePlayerStore((s) => s.studioFx);
   const eqEnabled = useEqStore((s) => s.enabled && (s.presetId !== 'flat' || s.concertHallReverb > 0));
   const playerDockStyle = useThemeStore((s) => s.layout.playerDockStyle);
 
@@ -57,12 +60,21 @@ export const PlayerBar: React.FC = () => {
   const openCoverPicker = useUIStore((s) => s.openCoverPicker);
   const karaokeOpen = useUIStore((s) => s.karaokeOpen);
   const setKaraokeOpen = useUIStore((s) => s.setKaraokeOpen);
+  const cinemaOpen = useUIStore((s) => s.cinemaOpen);
+  const setCinemaOpen = useUIStore((s) => s.setCinemaOpen);
+  const setStudioFxOpen = useUIStore((s) => s.setStudioFxOpen);
   const queueOpen = useUIStore((s) => s.queueOpen);
   const setQueueOpen = useUIStore((s) => s.setQueueOpen);
   const setEqModalOpen = useUIStore((s) => s.setEqModalOpen);
   const setMiniPlayerOpen = useUIStore((s) => s.setMiniPlayerOpen);
   const pushToast = useUIStore((s) => s.pushToast);
   const pushHudToast = useUIStore((s) => s.pushHudToast);
+
+  const studioFxActive =
+    studioFx.spatial8DEnabled ||
+    studioFx.nightcoreEnabled ||
+    studioFx.lofiEnabled ||
+    studioFx.vocalCutEnabled;
 
   const eraAccent = getEraAccent(track?.eraCode);
   const dock = getPlayerDockAppearance(playerDockStyle, false);
@@ -248,6 +260,16 @@ export const PlayerBar: React.FC = () => {
 
         <button
           type="button"
+          onClick={() => setStudioFxOpen(true)}
+          className="p-1.5 rounded-lg hover:bg-white/[0.08] transition shrink-0"
+          style={{ color: studioFxActive ? 'var(--accent)' : 'var(--text-muted)' }}
+          title="Studio FX Lab (8D, Lo-Fi, Nightcore, Vocal Cut & WAV Export)"
+        >
+          <SlidersHorizontal size={14.5} />
+        </button>
+
+        <button
+          type="button"
           onClick={() => setEqModalOpen(true)}
           className="p-1.5 rounded-lg hover:bg-white/[0.08] transition shrink-0"
           style={{ color: eqEnabled ? 'var(--accent)' : 'var(--text-muted)' }}
@@ -264,6 +286,16 @@ export const PlayerBar: React.FC = () => {
           title="Playback Queue"
         >
           <ListMusic size={14.5} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setCinemaOpen(!cinemaOpen)}
+          className="p-1.5 rounded-lg hover:bg-white/[0.08] transition shrink-0"
+          style={{ color: cinemaOpen ? 'var(--accent)' : 'var(--text-muted)' }}
+          title="Cinema Visualizer Fullscreen (V)"
+        >
+          <Disc3 size={14.5} />
         </button>
 
         <button

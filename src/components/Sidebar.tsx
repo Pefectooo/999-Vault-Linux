@@ -18,9 +18,15 @@ import {
   ChevronRight,
   Upload,
   Gamepad2,
+  Map as MapIcon,
+  Sparkles,
+  Disc3,
+  SlidersHorizontal,
+  GitCompareArrows,
 } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
+import { usePlayerStore } from '../stores/usePlayerStore';
 import { usePlaylistStore } from '../stores/usePlaylistStore';
 import { useThemeStore } from '../stores/useThemeStore';
 import { ERA_STATIONS } from '../constants/eras';
@@ -33,9 +39,14 @@ export const Sidebar: React.FC = () => {
   const openPlaylist = useUIStore((s) => s.openPlaylist);
   const setCommandSearchOpen = useUIStore((s) => s.setCommandSearchOpen);
   const setEqModalOpen = useUIStore((s) => s.setEqModalOpen);
+  const setStudioFxOpen = useUIStore((s) => s.setStudioFxOpen);
+  const setCinemaOpen = useUIStore((s) => s.setCinemaOpen);
+  const openAbCompare = useUIStore((s) => s.openAbCompare);
+  const openSmartPlaylistModal = useUIStore((s) => s.openSmartPlaylistModal);
   const pushToast = useUIStore((s) => s.pushToast);
 
   const tracks = useLibraryStore((s) => s.tracks);
+  const currentTrackId = usePlayerStore((s) => s.currentTrackId);
   const eraFilter = useLibraryStore((s) => s.eraFilter);
   const setEraFilter = useLibraryStore((s) => s.setEraFilter);
   const scanning = useLibraryStore((s) => s.scanning);
@@ -70,6 +81,7 @@ export const Sidebar: React.FC = () => {
     { id: 'snippets', label: 'Snippets Vault', icon: <Film size={16} /> },
     { id: 'radio', label: 'Smart Radio', icon: <Radio size={16} /> },
     { id: 'games', label: '999 Vaultle', icon: <Gamepad2 size={16} /> },
+    { id: 'vault-map', label: 'Vault Map', icon: <MapIcon size={16} /> },
     { id: 'stats', label: 'Listening Stats', icon: <BarChart3 size={16} /> },
   ];
 
@@ -211,6 +223,14 @@ export const Sidebar: React.FC = () => {
               <div className="flex items-center gap-0.5">
                 <button
                   type="button"
+                  onClick={() => openSmartPlaylistModal(null)}
+                  className="p-1 rounded hover:bg-white/[0.08] text-[var(--text-muted)] hover:text-white"
+                  title="Create Smart Playlist (Live Rules)"
+                >
+                  <Sparkles size={13} style={{ color: 'var(--accent)' }} />
+                </button>
+                <button
+                  type="button"
                   onClick={() => void handleImportM3u8()}
                   className="p-1 rounded hover:bg-white/[0.08] text-[var(--text-muted)] hover:text-white"
                   title="Import .M3U / .M3U8 Playlist"
@@ -265,6 +285,8 @@ export const Sidebar: React.FC = () => {
                   <div className="flex items-center gap-2 min-w-0">
                     {pl.coverUrl ? (
                       <img src={pl.coverUrl} alt="" className="w-6 h-6 rounded object-cover shrink-0" />
+                    ) : pl.isSmart ? (
+                      <Sparkles size={13.5} className="shrink-0" style={{ color: 'var(--accent)' }} />
                     ) : (
                       <ListMusic size={14} className="shrink-0 text-[var(--text-muted)]" />
                     )}
@@ -315,6 +337,40 @@ export const Sidebar: React.FC = () => {
         >
           <Search size={15} />
           {!compact && <span>Command Palette</span>}
+        </button>
+        <button
+          type="button"
+          onClick={() => setCinemaOpen(true)}
+          className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
+          title="Cinema Visualizer (V)"
+        >
+          <Disc3 size={15} />
+          {!compact && <span>Cinema Visualizer</span>}
+        </button>
+        <button
+          type="button"
+          onClick={() => setStudioFxOpen(true)}
+          className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
+          title="Studio FX Lab & WAV Export"
+        >
+          <SlidersHorizontal size={15} />
+          {!compact && <span>Studio FX Lab</span>}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            const seedId = currentTrackId ?? tracks[0]?.id;
+            if (!seedId) {
+              pushToast('No tracks loaded', 'Scan a music folder first to compare versions.', 'info');
+              return;
+            }
+            openAbCompare(seedId);
+          }}
+          className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
+          title="A/B Version Comparator"
+        >
+          <GitCompareArrows size={15} />
+          {!compact && <span>A/B Comparator</span>}
         </button>
         <button
           type="button"

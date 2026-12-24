@@ -1,13 +1,134 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { vaultApi } from '../utils/vaultBridge';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { useThemeStore } from '../stores/useThemeStore';
 import { useUIStore } from '../stores/useUIStore';
+import {
+  buildCatalogMatchIndex,
+  fetchAllCatalogSongsCached,
+  fetchJuiceWrldCovers,
+  fetchJuiceWrldEraCover,
+  matchTrackInCatalogIndex,
+  type CatalogMatchIndex,
+} from '../api/juicewrldApi';
 import { getEffectiveCoverKey, getEffectiveCoverUrl } from '../utils/format';
 import { findActiveLyricState } from '../utils/lrcParser';
-import type { MiniPlayerState } from '../types';
+import { ERA_STATIONS } from '../constants/eras';
+import type { AudioTrack, MiniPlayerState } from '../types';
+
+interface DiscordResolvedMeta {
+  trackId: string;
+  coverUrl: string | null;
+  eraCode: string | null;
+  songUrl: string | null;
+  projectName: string | null;
+}
+
+const discordMetaCache = new Map<string, DiscordResolvedMeta>();
+let sharedCatalogIndexPromise: Promise<CatalogMatchIndex | null> | null = null;
+const eraCoverCache = new Map<string, string | null>();
+
+function toPublicHttpsUrl(raw?: string | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const full = trimmed.startsWith('/') ? `https://juicewrld.io${trimmed}` : trimmed;
+  if (!/^https:\/\//i.test(full) || full.length > 256) return null;
+  return full;
+}
+
+function pickLocalHttpsCover(track: AudioTrack | undefined): string | null {
+  if (!track) return null;
+  const custom = toPublicHttpsUrl(track.customCoverUrl);
+  if (custom) return custom;
+  for (const c of track.coverCandidates ?? []) {
+    const candidate = toPublicHttpsUrl(c?.url);
+    if (candidate) return candidate;
+  }
+  return null;
+}
+
+async function getSharedCatalogIndex(): Promise<CatalogMatchIndex | null> {
+  if (!sharedCatalogIndexPromise) {
+    sharedCatalogIndexPromise = fetchAllCatalogSongsCached()
+      .then((songs) => (songs.length > 0 ? buildCatalogMatchIndex(songs) : null))
+      .catch(() => null);
+  }
+  return sharedCatalogIndexPromise;
+}
+
+async function getCachedEraCover(eraCode: string): Promise<string | null> {
+  const key = eraCode.trim().toUpperCase();
+  if (!key) return null;
+  if (eraCoverCache.has(key)) return eraCoverCache.get(key) ?? null;
+  try {
+    const cov = await fetchJuiceWrldEraCover(key);
+    const url = toPublicHttpsUrl(cov?.url);
+    eraCoverCache.set(key, url);
+    return url;
+  } catch {
+    eraCoverCache.set(key, null);
+    return null;
+  }
+}
+
+async function resolveDiscordTrackMeta(track: AudioTrack): Promise<DiscordResolvedMeta> {
+  const cached = discordMetaCache.get(track.id);
+  if (cached) return cached;
+
+  let coverUrl = pickLocalHttpsCover(track);
+  let eraCode = track.eraCode ?? null;
+  let songUrl = toPublicHttpsUrl(track.juicewrldUrl);
+  let projectName = track.projectName ?? null;
+  let matchedSongId = track.juicewrldId ?? null;
+
+  if (!coverUrl || !eraCode || !songUrl) {
+    const index = await getSharedCatalogIndex();
+    if (index) {
+      const matched = matchTrackInCatalogIndex(track, index);
+      if (matched) {
+        matchedSongId = matchedSongId || matched.hit.id;
+        coverUrl = coverUrl || toPublicHttpsUrl(matched.hit.cover);
+        eraCode = eraCode || matched.hit.era || null;
+        songUrl = songUrl || toPublicHttpsUrl(matched.hit.url);
+        projectName = projectName || matched.hit.project || null;
+      }
+    }
+  }
+
+  if (!coverUrl && matchedSongId) {
+    try {
+      const covers = await fetchJuiceWrldCovers(matchedSongId);
+      const preferred = covers.find((c) => c.official) ?? covers[0];
+      coverUrl = toPublicHttpsUrl(preferred?.url);
+    } catch {
+      // ignore cover lookup failure
+    }
+  }
+
+  if (!coverUrl) {
+    coverUrl = await getCachedEraCover(eraCode || 'JW999');
+  }
+  if (!coverUrl && eraCode && eraCode.toUpperCase() !== 'JW999') {
+    coverUrl = await getCachedEraCover('JW999');
+  }
+
+  const resolved: DiscordResolvedMeta = {
+    trackId: track.id,
+    coverUrl,
+    eraCode,
+    songUrl,
+    projectName,
+  };
+  if (discordMetaCache.size > 250) {
+    const firstKey = discordMetaCache.keys().next().value;
+    if (firstKey) discordMetaCache.delete(firstKey);
+  }
+  discordMetaCache.set(track.id, resolved);
+  return resolved;
+}
 
 export function useMprisSync(): void {
   const lastSyncRef = useRef(0);
@@ -79,9 +200,47 @@ export function useMprisSync(): void {
   const track = useLibraryStore((s) => s.tracks.find((t) => t.id === currentTrackId));
   const discordEnabled = useSettingsStore((s) => s.discordEnabled);
   const discordClientId = useSettingsStore((s) => s.discordClientId);
+  const discordConnected = useSettingsStore((s) => s.discordStatus.connected);
   const desktopNotifications = useSettingsStore((s) => s.desktopNotifications);
   const accent = useThemeStore((s) => s.getEffectiveTokens().accent);
   const prevNotifiedTrackIdRef = useRef<string | null>(null);
+  const [resolvedDiscordMeta, setResolvedDiscordMeta] = useState<DiscordResolvedMeta | null>(null);
+
+  useEffect(() => {
+    if (!discordEnabled || !track) {
+      setResolvedDiscordMeta(null);
+      return;
+    }
+    let cancelled = false;
+    const immediateCover = pickLocalHttpsCover(track);
+    if (immediateCover && track.eraCode && track.juicewrldUrl) {
+      setResolvedDiscordMeta({
+        trackId: track.id,
+        coverUrl: immediateCover,
+        eraCode: track.eraCode,
+        songUrl: toPublicHttpsUrl(track.juicewrldUrl),
+        projectName: track.projectName ?? null,
+      });
+      return;
+    }
+
+    void resolveDiscordTrackMeta(track).then((meta) => {
+      if (!cancelled) {
+        setResolvedDiscordMeta(meta);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    discordEnabled,
+    track?.id,
+    track?.customCoverUrl,
+    track?.coverCandidates?.length,
+    track?.eraCode,
+    track?.juicewrldId,
+    track?.juicewrldUrl,
+  ]);
 
   useEffect(() => {
     if (!track) {
@@ -102,7 +261,12 @@ export function useMprisSync(): void {
   }, [track, isPlaying, desktopNotifications]);
 
   const lastDiscordImmediateKeyRef = useRef<string>('');
-  const lastDiscordTickRef = useRef<number>(0);
+  const lastDiscordSyncRef = useRef<{ atMs: number; posSec: number; speed: number; isPlaying: boolean }>({
+    atMs: 0,
+    posSec: 0,
+    speed: 1,
+    isPlaying: false,
+  });
 
   useEffect(() => {
     const now = Date.now();
@@ -128,16 +292,55 @@ export function useMprisSync(): void {
     };
     vaultApi.mini.syncState(miniState);
 
-    const discordImmediateKey = `${discordEnabled}|${discordClientId.trim()}|${track?.id ?? ''}|${isPlaying ? 1 : 0}|${slowedReverb.enabled ? 1 : 0}|${slowedReverb.speed.toFixed(2)}`;
-    const discordImmediateChanged = discordImmediateKey !== lastDiscordImmediateKeyRef.current;
+    const activeMeta = resolvedDiscordMeta && resolvedDiscordMeta.trackId === track?.id ? resolvedDiscordMeta : null;
+    const remoteCover = pickLocalHttpsCover(track) ?? activeMeta?.coverUrl ?? null;
+    const resolvedEraCode = track?.eraCode ?? activeMeta?.eraCode ?? null;
+    const eraStation = resolvedEraCode
+      ? ERA_STATIONS.find((e) => e.eraCode?.toUpperCase() === resolvedEraCode.toUpperCase())
+      : undefined;
+    const resolvedEraName =
+      track?.eraName ??
+      (eraStation ? eraStation.name.replace(/\s*\([^)]+\)\s*$/, '').trim() : null);
+    const resolvedSongUrl = toPublicHttpsUrl(track?.juicewrldUrl) ?? activeMeta?.songUrl ?? null;
+    const resolvedAlbum =
+      track?.projectName ||
+      activeMeta?.projectName ||
+      (track?.album && track.album.toLowerCase() !== 'local vault' ? track.album : null);
 
-    if (discordImmediateChanged || now - lastDiscordTickRef.current >= 3000) {
+    const effectiveSpeed = slowedReverb.enabled ? Math.max(0.25, slowedReverb.speed) : 1;
+    const discordImmediateKey = [
+      discordEnabled ? 1 : 0,
+      discordConnected ? 1 : 0,
+      discordClientId.trim(),
+      track?.id ?? '',
+      isPlaying ? 1 : 0,
+      slowedReverb.enabled ? 1 : 0,
+      effectiveSpeed.toFixed(2),
+      remoteCover ?? '',
+      resolvedEraCode ?? '',
+      resolvedEraName ?? '',
+      resolvedSongUrl ?? '',
+    ].join('|');
+
+    const discordImmediateChanged = discordImmediateKey !== lastDiscordImmediateKeyRef.current;
+    const lastSync = lastDiscordSyncRef.current;
+    const expectedPos = lastSync.isPlaying
+      ? lastSync.posSec + ((now - lastSync.atMs) / 1000) * lastSync.speed
+      : lastSync.posSec;
+    const seekDetected = Boolean(track) && Math.abs(currentTime - expectedPos) > 2.5;
+    const periodicHeartbeat = now - lastSync.atMs >= 60_000;
+
+    if (discordImmediateChanged || seekDetected || periodicHeartbeat) {
       lastDiscordImmediateKeyRef.current = discordImmediateKey;
-      lastDiscordTickRef.current = now;
-      const remoteCover =
-        track?.customCoverUrl && /^https:\/\//i.test(track.customCoverUrl)
-          ? track.customCoverUrl
-          : track?.coverCandidates?.find((c) => typeof c.url === 'string' && /^https:\/\//i.test(c.url))?.url ?? null;
+      lastDiscordSyncRef.current = {
+        atMs: now,
+        posSec: currentTime,
+        speed: effectiveSpeed,
+        isPlaying,
+      };
+
+      const yearMatch = track?.recordedDate?.match(/\b(20\d{2})\b/);
+      const recordedYear = yearMatch ? Number(yearMatch[1]) : track?.year ?? null;
 
       void vaultApi.discord
         .update({
@@ -145,15 +348,21 @@ export function useMprisSync(): void {
           clientId: discordClientId.trim(),
           trackTitle: track?.title ?? null,
           artist: track?.artist ?? null,
-          album: track?.album ?? null,
-          eraCode: track?.eraCode ?? null,
-          eraName: track?.eraName ?? null,
+          album: resolvedAlbum,
+          eraCode: resolvedEraCode,
+          eraName: resolvedEraName,
           isPlaying,
           positionSeconds: currentTime,
           durationSeconds: duration || track?.duration || 0,
           slowedReverb: slowedReverb.enabled,
           speed: slowedReverb.speed,
           coverUrl: remoteCover,
+          songUrl: resolvedSongUrl,
+          statusLabel: track?.statusLabel ?? null,
+          codec: track?.codec ?? null,
+          lossless: Boolean(track?.lossless),
+          bitrate: track?.bitrate ?? null,
+          recordedYear,
         })
         .then((status) => {
           const prev = useSettingsStore.getState().discordStatus;
@@ -203,6 +412,8 @@ export function useMprisSync(): void {
     currentLyrics,
     discordEnabled,
     discordClientId,
+    discordConnected,
+    resolvedDiscordMeta,
     accent,
   ]);
 }

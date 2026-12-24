@@ -11,7 +11,7 @@ import { useLibraryStore } from './useLibraryStore';
 import { useStatsStore } from './useStatsStore';
 import { fetchJuiceWrldLyrics, matchLocalTrackToJuiceWrld } from '../api/juicewrldApi';
 import { PlaySessionTracker } from '../utils/playTracker';
-import type { AudioTrack, EqualizerConfig, ParsedLyrics, SleepTimerMode, SlowedReverbConfig } from '../types';
+import type { AudioTrack, EqualizerConfig, ParsedLyrics, SleepTimerMode, SlowedReverbConfig, StudioFxConfig } from '../types';
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
@@ -52,6 +52,7 @@ interface PlayerState {
   activeStationId: string | null;
   eqConfig: EqualizerConfig;
   slowedReverb: SlowedReverbConfig;
+  studioFx: StudioFxConfig;
   currentLyrics: ParsedLyrics | null;
   lyricsLoading: boolean;
   waveformPeaks: number[] | null;
@@ -79,6 +80,7 @@ interface PlayerState {
   removeFromQueue: (index: number) => void;
   moveQueueItem: (from: number, to: number) => void;
   clearQueue: () => void;
+  setQueueOrder: (nextQueueIds: string[]) => void;
   setVolume: (vol: number) => void;
   toggleMute: () => void;
   toggleShuffle: () => void;
@@ -92,6 +94,8 @@ interface PlayerState {
   applyEqPreset: (presetId: string) => void;
   setSlowedReverb: (patch: Partial<SlowedReverbConfig>) => void;
   toggleSlowedReverb: () => void;
+  setStudioFx: (patch: Partial<StudioFxConfig>) => void;
+  resetStudioFx: () => void;
   setCurrentLyrics: (lyrics: ParsedLyrics | null) => void;
   loadLyricsForTrack: (track: AudioTrack, fetchRemoteIfMissing?: boolean) => Promise<void>;
   setWaveformPeaks: (trackId: string, peaks: number[]) => void;
@@ -203,6 +207,19 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     wetMix: 0.42,
     decay: 3.2,
   },
+  studioFx: {
+    spatial8DEnabled: false,
+    spatial8DSpeed: 0.14,
+    spatial8DDepth: 0.82,
+    nightcoreEnabled: false,
+    nightcoreSpeed: 1.2,
+    nightcorePitchShift: true,
+    lofiEnabled: false,
+    lofiWarmth: 0.55,
+    lofiCrackle: 0.18,
+    vocalCutEnabled: false,
+    vocalCutAmount: 0.85,
+  },
   currentLyrics: null,
   lyricsLoading: false,
   waveformPeaks: null,
@@ -276,6 +293,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         gaplessEnabled?: boolean;
         smartShuffleRareGems?: boolean;
         slowedReverb?: SlowedReverbConfig;
+        studioFx?: Partial<StudioFxConfig>;
       };
     }>('settings', {});
     const a = saved.audio;
@@ -285,19 +303,21 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     const gaplessEnabled = typeof a.gaplessEnabled === 'boolean' ? a.gaplessEnabled : true;
     const smartShuffleRareGems = Boolean(a.smartShuffleRareGems);
     const slowedReverb = a.slowedReverb ?? get().slowedReverb;
+    const studioFx: StudioFxConfig = { ...get().studioFx, ...(a.studioFx ?? {}) };
 
     audioEngine.setVolume(volume);
     audioEngine.setSlowedReverb(slowedReverb);
+    audioEngine.setStudioFx(studioFx);
 
-    set({ volume, crossfadeSeconds, gaplessEnabled, smartShuffleRareGems, slowedReverb });
+    set({ volume, crossfadeSeconds, gaplessEnabled, smartShuffleRareGems, slowedReverb, studioFx });
   },
 
   persistAudioPrefs: async () => {
     const prev = await vaultApi.storage.read<Record<string, unknown>>('settings', {});
-    const { volume, crossfadeSeconds, gaplessEnabled, smartShuffleRareGems, slowedReverb } = get();
+    const { volume, crossfadeSeconds, gaplessEnabled, smartShuffleRareGems, slowedReverb, studioFx } = get();
     await vaultApi.storage.write('settings', {
       ...prev,
-      audio: { volume, crossfadeSeconds, gaplessEnabled, smartShuffleRareGems, slowedReverb },
+      audio: { volume, crossfadeSeconds, gaplessEnabled, smartShuffleRareGems, slowedReverb, studioFx },
     });
   },
 
@@ -749,6 +769,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     });
   },
 
+  setQueueOrder: (nextQueueIds) => {
+    const current = get().currentTrackId;
+    const nextIdx = current ? Math.max(0, nextQueueIds.indexOf(current)) : 0;
+    set({ queueIds: nextQueueIds, queueIndex: nextQueueIds.length > 0 ? nextIdx : -1 });
+  },
+
   setVolume: (vol) => {
     const clamped = Math.max(0, Math.min(1, vol));
     audioEngine.setVolume(clamped);
@@ -809,13 +835,55 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
   setSlowedReverb: (patch) => {
     const next = { ...get().slowedReverb, ...patch };
+    const nextFx =
+      next.enabled && get().studioFx.nightcoreEnabled
+        ? { ...get().studioFx, nightcoreEnabled: false }
+        : get().studioFx;
     audioEngine.setSlowedReverb(next);
-    set({ slowedReverb: next });
+    if (nextFx !== get().studioFx) {
+      audioEngine.setStudioFx(nextFx);
+    }
+    set({ slowedReverb: next, studioFx: nextFx });
     void get().persistAudioPrefs();
   },
 
   toggleSlowedReverb: () => {
     get().setSlowedReverb({ enabled: !get().slowedReverb.enabled });
+  },
+
+  setStudioFx: (patch) => {
+    const nextFx = { ...get().studioFx, ...patch };
+    const nextSr =
+      nextFx.nightcoreEnabled && get().slowedReverb.enabled
+        ? { ...get().slowedReverb, enabled: false }
+        : get().slowedReverb;
+    if (nextSr !== get().slowedReverb) {
+      audioEngine.setSlowedReverb(nextSr);
+    }
+    audioEngine.setStudioFx(nextFx);
+    set({ studioFx: nextFx, slowedReverb: nextSr });
+    void get().persistAudioPrefs();
+  },
+
+  resetStudioFx: () => {
+    const cleanFx: StudioFxConfig = {
+      spatial8DEnabled: false,
+      spatial8DSpeed: 0.14,
+      spatial8DDepth: 0.82,
+      nightcoreEnabled: false,
+      nightcoreSpeed: 1.2,
+      nightcorePitchShift: true,
+      lofiEnabled: false,
+      lofiWarmth: 0.55,
+      lofiCrackle: 0.18,
+      vocalCutEnabled: false,
+      vocalCutAmount: 0.85,
+    };
+    const cleanSr = { ...get().slowedReverb, enabled: false };
+    audioEngine.setSlowedReverb(cleanSr);
+    audioEngine.setStudioFx(cleanFx);
+    set({ studioFx: cleanFx, slowedReverb: cleanSr });
+    void get().persistAudioPrefs();
   },
 
   setCurrentLyrics: (currentLyrics) => set({ currentLyrics }),

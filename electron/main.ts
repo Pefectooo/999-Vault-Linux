@@ -259,6 +259,18 @@ function registerIpcHandlers(): void {
     return res.filePath;
   });
 
+  ipcMain.handle('dialog:saveWavFile', async (_e, defaultName: string, wavBytes: Uint8Array) => {
+    const safeName = defaultName.replace(/[/\\?%*:|"<>]/g, '_');
+    const res = await dialog.showSaveDialog({
+      title: 'Export Studio FX WAV Mix',
+      defaultPath: safeName.toLowerCase().endsWith('.wav') ? safeName : `${safeName}.wav`,
+      filters: [{ name: 'WAV Audio', extensions: ['wav'] }],
+    });
+    if (res.canceled || !res.filePath) return null;
+    await fs.writeFile(res.filePath, Buffer.from(wavBytes));
+    return res.filePath;
+  });
+
   ipcMain.handle('dialog:pickM3u8File', async () => {
     const res = await dialog.showOpenDialog({
       title: 'Import .M3U8 Playlist',

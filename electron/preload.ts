@@ -26,6 +26,8 @@ const vaultApi = {
       ipcRenderer.invoke('dialog:pickLrcFile'),
     saveLrcFile: (defaultName: string, content: string): Promise<string | null> =>
       ipcRenderer.invoke('dialog:saveLrcFile', defaultName, content),
+    saveWavFile: (defaultName: string, wavBytes: Uint8Array): Promise<string | null> =>
+      ipcRenderer.invoke('dialog:saveWavFile', defaultName, wavBytes),
     pickM3u8File: (): Promise<{ name: string; paths: string[]; cancelled?: boolean }> =>
       ipcRenderer.invoke('dialog:pickM3u8File'),
     saveM3u8File: (payload: M3u8ExportInput): Promise<string | null> =>

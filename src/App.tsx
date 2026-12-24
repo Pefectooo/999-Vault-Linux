@@ -29,9 +29,14 @@ import { GamesView } from './components/GamesView';
 import { PlaylistView } from './components/PlaylistView';
 import { SongInfoView } from './components/SongInfoView';
 import { StatsView } from './components/StatsView';
+import { VaultMapView } from './components/VaultMapView';
 import { SettingsView } from './components/SettingsView';
 import { PlayerBar } from './components/PlayerBar';
 import { KaraokeViewer } from './components/KaraokeViewer';
+import { CinemaVisualizer } from './components/CinemaVisualizer';
+import { StudioFxModal } from './components/StudioFxModal';
+import { AbComparatorModal } from './components/AbComparatorModal';
+import { SmartPlaylistModal } from './components/SmartPlaylistModal';
 import { QueueDrawer } from './components/QueueDrawer';
 import { EqualizerModal } from './components/EqualizerModal';
 import { CoverPickerModal } from './components/CoverPickerModal';
@@ -218,6 +223,7 @@ const MainWorkspace: React.FC = () => {
           {activeView === 'playlist' && <PlaylistView />}
           {activeView === 'song-info' && <SongInfoView />}
           {activeView === 'stats' && <StatsView />}
+          {activeView === 'vault-map' && <VaultMapView />}
           {activeView === 'settings' && <SettingsView />}
         </main>
         {lyricsPanelPosition === 'right' && <LyricsPanel />}
@@ -227,6 +233,10 @@ const MainWorkspace: React.FC = () => {
 
       {/* Overlays & Drawers */}
       <KaraokeViewer />
+      <CinemaVisualizer />
+      <StudioFxModal />
+      <AbComparatorModal />
+      <SmartPlaylistModal />
       <QueueDrawer />
       <EqualizerModal />
       <CoverPickerModal />

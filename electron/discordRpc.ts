@@ -104,6 +104,138 @@ function clampRpcText(text: string, maxLen = 128): string {
   return trimmed.slice(0, maxLen);
 }
 
+export function formatRpcDuration(seconds: number): string {
+  const safe = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+export function normalizeDiscordImageUrl(raw?: string | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  let normalized = trimmed;
+  if (trimmed.startsWith('/')) {
+    normalized = `https://juicewrld.io${trimmed}`;
+  }
+  if (!/^https:\/\//i.test(normalized)) return null;
+  // Discord RPC enforces a 256-character cap on external image asset URLs
+  if (normalized.length > 256) return null;
+  return normalized;
+}
+
+function isGenericAlbumLabel(label?: string | null): boolean {
+  if (!label) return true;
+  const norm = label.trim().toLowerCase();
+  return (
+    norm.length === 0 ||
+    norm === 'local vault' ||
+    norm === 'unknown' ||
+    norm === 'unknown album' ||
+    norm === '999 vault'
+  );
+}
+
+export function buildDiscordActivity(
+  state: DiscordStatePayload,
+  nowMs = Date.now()
+): Record<string, unknown> | null {
+  if (!state.trackTitle || !state.trackTitle.trim()) return null;
+
+  const artist = (state.artist || 'Juice WRLD').trim() || 'Juice WRLD';
+  const eraOrAlbum =
+    (state.eraName && state.eraName.trim()) ||
+    (state.eraCode && state.eraCode.trim()) ||
+    (!isGenericAlbumLabel(state.album) ? state.album!.trim() : null);
+
+  const stateParts: string[] = [artist];
+  if (eraOrAlbum && eraOrAlbum.toLowerCase() !== artist.toLowerCase()) {
+    stateParts.push(eraOrAlbum);
+  }
+  if (state.slowedReverb) {
+    stateParts.push(`Slowed ${Math.round((state.speed || 0.8) * 100)}%`);
+  }
+  if (!state.isPlaying) {
+    if (state.durationSeconds > 1) {
+      stateParts.push(
+        `Paused · ${formatRpcDuration(state.positionSeconds)} / ${formatRpcDuration(state.durationSeconds)}`
+      );
+    } else {
+      stateParts.push('Paused');
+    }
+  }
+
+  // Hover tooltip on album art: Album/Era · Audio Quality · Status
+  const tooltipParts: string[] = [];
+  if (!isGenericAlbumLabel(state.album)) {
+    tooltipParts.push(state.album!.trim());
+  } else if (eraOrAlbum) {
+    tooltipParts.push(eraOrAlbum);
+  }
+  if (state.recordedYear && state.recordedYear >= 2014 && state.recordedYear <= 2030) {
+    tooltipParts.push(String(state.recordedYear));
+  }
+  if (state.lossless && state.codec) {
+    tooltipParts.push(`${state.codec.toUpperCase()} Lossless`);
+  } else if (state.codec && state.bitrate && state.bitrate > 0) {
+    tooltipParts.push(`${state.codec.toUpperCase()} ${Math.round(state.bitrate)}k`);
+  } else if (state.codec) {
+    tooltipParts.push(state.codec.toUpperCase());
+  }
+  if (state.statusLabel && state.statusLabel.trim()) {
+    tooltipParts.push(state.statusLabel.trim());
+  }
+  if (tooltipParts.length === 0) {
+    tooltipParts.push('999 Vault');
+  }
+
+  // Activity Type 2 = Listening (enables Discord's modern Spotify-style card & native progress bar)
+  // status_display_type 2 = Details (shows "Listening to <Song Title>" cleanly in member list)
+  const activity: Record<string, unknown> = {
+    type: 2,
+    status_display_type: 2,
+    details: clampRpcText(state.trackTitle, 128),
+    state: clampRpcText(stateParts.join(' · '), 128),
+    instance: false,
+  };
+
+  const coverUrl = normalizeDiscordImageUrl(state.coverUrl);
+  if (coverUrl) {
+    activity.assets = {
+      large_image: coverUrl,
+      large_text: clampRpcText(tooltipParts.join(' · '), 128),
+    };
+  }
+
+  if (state.isPlaying && state.durationSeconds > 1) {
+    const effectiveSpeed = state.slowedReverb ? Math.max(0.25, state.speed || 1) : 1;
+    const nowSec = Math.floor(nowMs / 1000);
+    const elapsedSec = Math.max(0, Math.round(state.positionSeconds / effectiveSpeed));
+    const totalSec = Math.max(elapsedSec + 1, Math.round(state.durationSeconds / effectiveSpeed));
+    const start = Math.max(0, nowSec - elapsedSec);
+    activity.timestamps = {
+      start,
+      end: start + totalSec,
+    };
+  }
+
+  if (state.songUrl && /^https:\/\//i.test(state.songUrl.trim()) && state.songUrl.trim().length <= 512) {
+    activity.buttons = [
+      {
+        label: 'View on juicewrld.io',
+        url: state.songUrl.trim(),
+      },
+    ];
+  }
+
+  return activity;
+}
+
 export class DiscordRpcClient {
   private socket: net.Socket | null = null;
   private connected = false;
@@ -469,53 +601,7 @@ export class DiscordRpcClient {
   private sendActivity(state: DiscordStatePayload): void {
     if (!this.socket || !this.connected) return;
     const nonce = `vault999-${Date.now()}`;
-
-    if (!state.trackTitle) {
-      const clearPayload = {
-        cmd: 'SET_ACTIVITY',
-        args: { pid: process.pid, activity: null },
-        nonce,
-      };
-      try {
-        this.socket.write(encodePacket(OP_FRAME, clearPayload));
-      } catch {
-        // ignore
-      }
-      return;
-    }
-
-    const nowSec = Math.floor(Date.now() / 1000);
-    const remainingSec = Math.max(
-      0,
-      Math.floor((state.durationSeconds - state.positionSeconds) / Math.max(0.25, state.speed || 1))
-    );
-
-    const eraLabel = state.eraName || state.eraCode || 'Local Vault';
-    const modeTag = state.slowedReverb ? ` · Slowed ${Math.round(state.speed * 100)}%` : '';
-    const stateText = `${state.artist || 'Juice WRLD'} · ${eraLabel}${modeTag}`;
-
-    const assets: Record<string, string> = {};
-    if (state.coverUrl && /^https:\/\//i.test(state.coverUrl)) {
-      assets.large_image = state.coverUrl;
-    }
-    assets.large_text = clampRpcText(state.album || '999 Vault Linux', 128);
-
-    const activity: Record<string, unknown> = {
-      details: clampRpcText(state.trackTitle, 128),
-      state: clampRpcText(stateText, 128),
-      instance: false,
-    };
-
-    if (assets.large_image) {
-      activity.assets = assets;
-    }
-
-    if (state.isPlaying && state.durationSeconds > 1) {
-      activity.timestamps = {
-        start: Math.max(0, nowSec - Math.floor(state.positionSeconds)),
-        end: nowSec + remainingSec,
-      };
-    }
+    const activity = buildDiscordActivity(state);
 
     const packet = {
       cmd: 'SET_ACTIVITY',

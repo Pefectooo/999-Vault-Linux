@@ -33,6 +33,7 @@ export interface VaultBridgeApi {
     pickAudioFile: () => Promise<{ filePath: string; fileName: string; mediaUrl: string } | null>;
     pickLrcFile: () => Promise<{ filePath: string; content: string } | null>;
     saveLrcFile: (defaultName: string, content: string) => Promise<string | null>;
+    saveWavFile: (defaultName: string, wavBytes: Uint8Array) => Promise<string | null>;
     pickM3u8File: () => Promise<{ name: string; paths: string[]; cancelled?: boolean }>;
     saveM3u8File: (payload: {
       name: string;
@@ -185,6 +186,20 @@ const browserFallbackApi: VaultBridgeApi = {
     pickAudioFile: async () => null,
     pickLrcFile: async () => null,
     saveLrcFile: async () => null,
+    saveWavFile: async (defaultName, wavBytes) => {
+      const safe = defaultName.replace(/[/\\?%*:|"<>]/g, '_') || '999-vault-mix';
+      const fileName = safe.toLowerCase().endsWith('.wav') ? safe : `${safe}.wav`;
+      const copy = new Uint8Array(wavBytes.byteLength);
+      copy.set(wavBytes);
+      const blob = new Blob([copy.buffer], { type: 'audio/wav' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      a.click();
+      URL.revokeObjectURL(url);
+      return fileName;
+    },
     pickM3u8File: async () => ({ name: '', paths: [], cancelled: true }),
     saveM3u8File: async (payload) => {
       const lines = ['#EXTM3U', `#PLAYLIST:${payload.name}`];

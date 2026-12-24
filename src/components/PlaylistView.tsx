@@ -13,6 +13,9 @@ import {
   Check,
   Trash2,
   X,
+  Sparkles,
+  Disc3,
+  Sliders,
 } from 'lucide-react';
 import { usePlaylistStore } from '../stores/usePlaylistStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
@@ -20,6 +23,7 @@ import { usePlayerStore } from '../stores/usePlayerStore';
 import { useUIStore } from '../stores/useUIStore';
 import { vaultApi } from '../utils/vaultBridge';
 import { formatDuration, getEffectiveCoverUrl } from '../utils/format';
+import { evaluateSmartPlaylist, sortTracksHarmonically } from '../utils/harmonicMix';
 import { TrackRow } from './TrackRow';
 import { TrackCover } from './TrackCover';
 import type { AudioTrack } from '../types';
@@ -30,13 +34,16 @@ export const PlaylistView: React.FC = () => {
   const openCoverPicker = useUIStore((s) => s.openCoverPicker);
   const openContextMenu = useUIStore((s) => s.openContextMenu);
   const openPlaylist = useUIStore((s) => s.openPlaylist);
+  const openSmartPlaylistModal = useUIStore((s) => s.openSmartPlaylistModal);
   const setActiveView = useUIStore((s) => s.setActiveView);
   const pushToast = useUIStore((s) => s.pushToast);
 
   const playlists = usePlaylistStore((s) => s.playlists);
   const updatePlaylist = usePlaylistStore((s) => s.updatePlaylist);
+  const updateSmartPlaylistRules = usePlaylistStore((s) => s.updateSmartPlaylistRules);
   const deletePlaylist = usePlaylistStore((s) => s.deletePlaylist);
   const reorderPlaylistTracks = usePlaylistStore((s) => s.reorderPlaylistTracks);
+  const setPlaylistTrackOrder = usePlaylistStore((s) => s.setPlaylistTrackOrder);
   const exportPlaylistM3u8 = usePlaylistStore((s) => s.exportPlaylistM3u8);
   const importPlaylistM3u8 = usePlaylistStore((s) => s.importPlaylistM3u8);
 
@@ -58,8 +65,16 @@ export const PlaylistView: React.FC = () => {
   const [coverSearch, setCoverSearch] = useState('');
   const dragIndexRef = useRef<number | null>(null);
 
+  const isSmart = Boolean(playlist?.isSmart && playlist.smartRules);
+
   const resolvedTracks = useMemo(() => {
     if (!playlist) return [];
+    if (playlist.isSmart && playlist.smartRules) {
+      return evaluateSmartPlaylist(allTracks, playlist.smartRules).map((track, plIndex) => ({
+        track,
+        plIndex,
+      }));
+    }
     const byId = new Map<string, AudioTrack>(allTracks.map((t) => [t.id, t]));
     return playlist.trackIds
       .map((id, plIndex) => ({ track: byId.get(id), plIndex }))
@@ -160,6 +175,32 @@ export const PlaylistView: React.FC = () => {
     if (path) pushToast('Exported .m3u8', path, 'success');
   };
 
+  const handleHarmonicSort = () => {
+    const rawTracks = resolvedTracks.map((r) => r.track);
+    if (rawTracks.length < 2) {
+      pushToast('Need at least 2 tracks', 'Add more tracks to run DJ Harmonic Mix.', 'info');
+      return;
+    }
+    const seed = rawTracks.some((t) => t.id === currentTrackId) ? currentTrackId : null;
+    const res = sortTracksHarmonically(rawTracks, seed);
+    if (isSmart && playlist.smartRules) {
+      updateSmartPlaylistRules(playlist.id, playlist.name, playlist.description, {
+        ...playlist.smartRules,
+        sortBy: 'harmonic',
+      });
+    } else {
+      setPlaylistTrackOrder(
+        playlist.id,
+        res.tracks.map((t) => t.id)
+      );
+    }
+    pushToast(
+      'Harmonic Mix applied',
+      `${res.smoothTransitions}/${res.totalTransitions} smooth Camelot & BPM transitions`,
+      'success'
+    );
+  };
+
   const queueTracks = filtered.map((f) => f.track);
 
   return (
@@ -178,6 +219,8 @@ export const PlaylistView: React.FC = () => {
         >
           {playlist.coverUrl ? (
             <img src={playlist.coverUrl} alt="" className="w-full h-full object-cover" />
+          ) : isSmart ? (
+            <Sparkles size={40} style={{ color: 'var(--accent)' }} />
           ) : (
             <ListMusic size={44} className="text-[var(--text-muted)]" />
           )}
@@ -188,8 +231,8 @@ export const PlaylistView: React.FC = () => {
         </button>
 
         <div className="flex-1 min-w-[240px]">
-          <div className="text-[11px] font-mono uppercase tracking-[0.18em] text-[var(--text-muted)] mb-1">
-            Playlist
+          <div className="text-[11px] font-mono uppercase tracking-[0.18em] text-[var(--text-muted)] mb-1 flex items-center gap-2">
+            <span>{isSmart ? 'Smart Playlist · Auto-Updating' : 'Playlist'}</span>
           </div>
           {editing ? (
             <div className="space-y-2 max-w-lg">
@@ -234,8 +277,9 @@ export const PlaylistView: React.FC = () => {
               )}
             </>
           )}
-          <div className="mt-2 text-xs text-[var(--text-muted)] font-mono">
-            {resolvedTracks.length} tracks • {formatDuration(totalSec)} • Drag rows to reorder
+          <div className="mt-2 text-xs text-[var(--text-muted)] font-mono tabular-nums">
+            {resolvedTracks.length} tracks · {formatDuration(totalSec)} ·{' '}
+            {isSmart ? 'Live rules active' : 'Drag rows to reorder'}
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 mt-4">
@@ -275,7 +319,24 @@ export const PlaylistView: React.FC = () => {
                 >
                   <Shuffle size={14} /> Shuffle
                 </button>
+                <button
+                  type="button"
+                  onClick={handleHarmonicSort}
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-[var(--border-subtle)] text-xs text-white"
+                  title="Order tracks by Camelot Wheel musical key & BPM for DJ-smooth transitions"
+                >
+                  <Disc3 size={13.5} style={{ color: 'var(--accent)' }} /> Harmonic Mix
+                </button>
               </>
+            )}
+            {isSmart && (
+              <button
+                type="button"
+                onClick={() => openSmartPlaylistModal(playlist)}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-[var(--border-subtle)] text-xs text-white"
+              >
+                <Sliders size={13} /> Edit Rules
+              </button>
             )}
             <button
               type="button"
@@ -320,7 +381,9 @@ export const PlaylistView: React.FC = () => {
       <div className="flex-1 min-h-0 vault-glass rounded-[var(--radius-ui)] border overflow-hidden flex flex-col">
         {filtered.length === 0 ? (
           <div className="flex-1 flex items-center justify-center text-sm text-[var(--text-muted)] px-6 text-center">
-            This playlist is empty. Right-click any track in your Library or Radio to add it.
+            {isSmart
+              ? 'No local tracks currently match this Smart Playlist rule set. Click Edit Rules to adjust criteria.'
+              : 'This playlist is empty. Right-click any track in your Library or Radio to add it.'}
           </div>
         ) : (
           <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-1.5 py-1.5">
@@ -343,14 +406,14 @@ export const PlaylistView: React.FC = () => {
                     <TrackRow
                       track={entry.track}
                       index={row.index}
-                      draggable={!search.trim()}
+                      draggable={!isSmart && !search.trim()}
                       onDragStart={() => {
-                        dragIndexRef.current = entry.plIndex;
+                        if (!isSmart) dragIndexRef.current = entry.plIndex;
                       }}
                       onDragOver={(e) => e.preventDefault()}
                       onDrop={(e) => {
                         e.preventDefault();
-                        if (dragIndexRef.current !== null && dragIndexRef.current !== entry.plIndex) {
+                        if (!isSmart && dragIndexRef.current !== null && dragIndexRef.current !== entry.plIndex) {
                           reorderPlaylistTracks(playlist.id, dragIndexRef.current, entry.plIndex);
                         }
                         dragIndexRef.current = null;
@@ -366,8 +429,8 @@ export const PlaylistView: React.FC = () => {
                           track: entry.track,
                           x: e.clientX,
                           y: e.clientY,
-                          playlistId: playlist.id,
-                          playlistIndex: entry.plIndex,
+                          playlistId: isSmart ? undefined : playlist.id,
+                          playlistIndex: isSmart ? undefined : entry.plIndex,
                         });
                       }}
                     />

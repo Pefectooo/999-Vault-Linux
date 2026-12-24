@@ -1,7 +1,18 @@
-import type { EqualizerConfig, SlowedReverbConfig, TransitionStyle } from '../types';
+import type { EqualizerConfig, SlowedReverbConfig, StudioFxConfig, TransitionStyle } from '../types';
 import { getSyntheticImpulseResponse, clearImpulseCache } from './ReverbSynthesizer';
 import { SilenceTrimStateMachine } from './silenceTrimmer';
 import { registerCleanupHook } from '../utils/memoryManager';
+
+function createTapeSaturationCurve(amount: number): Float32Array<ArrayBuffer> {
+  const n = 2048;
+  const curve = new Float32Array(new ArrayBuffer(n * 4));
+  const drive = 1 + Math.max(0, Math.min(1, amount)) * 5.0;
+  for (let i = 0; i < n; i++) {
+    const x = (i * 2) / n - 1;
+    curve[i] = Math.tanh(x * drive) / Math.tanh(drive);
+  }
+  return curve;
+}
 
 export type ClockEventKind = 'play' | 'pause' | 'seeked' | 'ratechange' | 'load';
 export type ClockEventListener = (kind: ClockEventKind, timeSec: number, playbackRate: number) => void;
@@ -63,6 +74,17 @@ class AudioEngineImpl {
   private preampNode: GainNode | null = null;
   private eqNodes: BiquadFilterNode[] = [];
   private bassBoostNode: BiquadFilterNode | null = null;
+  // Studio FX Lab DSP nodes
+  private vocalDryGain: GainNode | null = null;
+  private vocalLowGain: GainNode | null = null;
+  private vocalSideGain: GainNode | null = null;
+  private lofiHighPass: BiquadFilterNode | null = null;
+  private lofiLowPass: BiquadFilterNode | null = null;
+  private lofiShaper: WaveShaperNode | null = null;
+  private lofiNoiseGain: GainNode | null = null;
+  private lofiNoiseSource: AudioBufferSourceNode | null = null;
+  private spatialLfo: OscillatorNode | null = null;
+  private spatialLfoGain: GainNode | null = null;
   private limiterNode: DynamicsCompressorNode | null = null;
   private dryGain: GainNode | null = null;
   private wetGain: GainNode | null = null;
@@ -70,6 +92,10 @@ class AudioEngineImpl {
   private pannerNode: StereoPannerNode | null = null;
   private masterGain: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
+  private analyserL: AnalyserNode | null = null;
+  private analyserR: AnalyserNode | null = null;
+  private vuBufL: Float32Array<ArrayBuffer> = new Float32Array(new ArrayBuffer(256 * 4));
+  private vuBufR: Float32Array<ArrayBuffer> = new Float32Array(new ArrayBuffer(256 * 4));
   private freqData: Uint8Array<ArrayBuffer> = new Uint8Array(new ArrayBuffer(256));
   private timeDomainData: Float32Array<ArrayBuffer> = new Float32Array(new ArrayBuffer(512 * 4));
   private callbacks: AudioEventCallbacks = {};
@@ -109,6 +135,20 @@ class AudioEngineImpl {
     tapePitchShift: true,
     wetMix: 0.42,
     decay: 3.2,
+  };
+
+  private studioFx: StudioFxConfig = {
+    spatial8DEnabled: false,
+    spatial8DSpeed: 0.14,
+    spatial8DDepth: 0.82,
+    nightcoreEnabled: false,
+    nightcoreSpeed: 1.2,
+    nightcorePitchShift: true,
+    lofiEnabled: false,
+    lofiWarmth: 0.55,
+    lofiCrackle: 0.18,
+    vocalCutEnabled: false,
+    vocalCutAmount: 0.85,
   };
 
   constructor() {
@@ -151,6 +191,7 @@ class AudioEngineImpl {
       if (this.activeDeck === id) {
         this.emitClock('play', audio.currentTime || 0, audio.playbackRate || 1);
         this.startSilenceMonitorIfNeeded();
+        this.applyStudioFxToNodes();
         this.callbacks.onPlayStateChange?.(true);
       }
     });
@@ -159,6 +200,7 @@ class AudioEngineImpl {
       if (this.activeDeck === id && !this.isTransitioning) {
         this.emitClock('pause', audio.currentTime || 0, audio.playbackRate || 1);
         this.stopSilenceMonitor();
+        this.applyStudioFxToNodes();
         this.callbacks.onPlayStateChange?.(false);
       }
     });
@@ -319,6 +361,80 @@ class AudioEngineImpl {
     this.bassBoostNode.gain.value = 0;
     chainNode.connect(this.bassBoostNode);
 
+    // Bass-safe Mid/Side Vocal Cut matrix (>160 Hz side extraction, <160 Hz bass preserved)
+    const vocalSum = ctx.createGain();
+    this.vocalDryGain = ctx.createGain();
+    this.vocalDryGain.gain.value = 1;
+    this.bassBoostNode.connect(this.vocalDryGain);
+    this.vocalDryGain.connect(vocalSum);
+
+    const vocalLowPass = ctx.createBiquadFilter();
+    vocalLowPass.type = 'lowpass';
+    vocalLowPass.frequency.value = 160;
+    this.vocalLowGain = ctx.createGain();
+    this.vocalLowGain.gain.value = 0;
+    this.bassBoostNode.connect(vocalLowPass);
+    vocalLowPass.connect(this.vocalLowGain);
+    this.vocalLowGain.connect(vocalSum);
+
+    const vocalHighPass = ctx.createBiquadFilter();
+    vocalHighPass.type = 'highpass';
+    vocalHighPass.frequency.value = 160;
+    const msSplit = ctx.createChannelSplitter(2);
+    const msMerge = ctx.createChannelMerger(2);
+    const invR = ctx.createGain();
+    invR.gain.value = -1;
+    const invL = ctx.createGain();
+    invL.gain.value = -1;
+    this.vocalSideGain = ctx.createGain();
+    this.vocalSideGain.gain.value = 0;
+
+    this.bassBoostNode.connect(vocalHighPass);
+    vocalHighPass.connect(msSplit);
+    msSplit.connect(msMerge, 0, 0);
+    msSplit.connect(invR, 1);
+    invR.connect(msMerge, 0, 0);
+    msSplit.connect(msMerge, 1, 1);
+    msSplit.connect(invL, 0);
+    invL.connect(msMerge, 0, 1);
+    msMerge.connect(this.vocalSideGain);
+    this.vocalSideGain.connect(vocalSum);
+
+    // Vinyl / Cassette Lo-Fi rack (band-limit + warm tape saturation + procedural crackle)
+    this.lofiHighPass = ctx.createBiquadFilter();
+    this.lofiHighPass.type = 'highpass';
+    this.lofiHighPass.frequency.value = 20;
+    this.lofiLowPass = ctx.createBiquadFilter();
+    this.lofiLowPass.type = 'lowpass';
+    this.lofiLowPass.frequency.value = 20000;
+    this.lofiLowPass.Q.value = 0.7;
+    this.lofiShaper = ctx.createWaveShaper();
+    this.lofiShaper.curve = null;
+    this.lofiShaper.oversample = '2x';
+
+    vocalSum.connect(this.lofiHighPass);
+    this.lofiHighPass.connect(this.lofiLowPass);
+    this.lofiLowPass.connect(this.lofiShaper);
+
+    // Procedural subtle vinyl crackle & tape hiss generator (zero external asset files)
+    const crackleLen = Math.floor(ctx.sampleRate * 4);
+    const crackleBuf = ctx.createBuffer(2, crackleLen, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = crackleBuf.getChannelData(ch);
+      for (let i = 0; i < crackleLen; i++) {
+        const hiss = (Math.random() * 2 - 1) * 0.024;
+        const pop = Math.random() < 0.00032 ? (Math.random() * 2 - 1) * 0.55 : 0;
+        data[i] = hiss + pop;
+      }
+    }
+    this.lofiNoiseGain = ctx.createGain();
+    this.lofiNoiseGain.gain.value = 0;
+    this.lofiNoiseSource = ctx.createBufferSource();
+    this.lofiNoiseSource.buffer = crackleBuf;
+    this.lofiNoiseSource.loop = true;
+    this.lofiNoiseSource.connect(this.lofiNoiseGain);
+    this.lofiNoiseSource.start();
+
     // ReplayGain / Soft Limiter
     this.limiterNode = ctx.createDynamicsCompressor();
     this.limiterNode.threshold.value = -1.5;
@@ -326,9 +442,10 @@ class AudioEngineImpl {
     this.limiterNode.ratio.value = 12;
     this.limiterNode.attack.value = 0.003;
     this.limiterNode.release.value = 0.14;
-    this.bassBoostNode.connect(this.limiterNode);
+    this.lofiShaper.connect(this.limiterNode);
+    this.lofiNoiseGain.connect(this.limiterNode);
 
-    // Parallel Dry/Wet ConvolverNode (Concert Hall Reverb + Slowed+Reverb)
+    // Parallel Dry/Wet ConvolverNode (Concert Hall Reverb + Slowed+Reverb + 8D Ambient)
     this.dryGain = ctx.createGain();
     this.wetGain = ctx.createGain();
     this.convolverNode = ctx.createConvolver();
@@ -340,13 +457,22 @@ class AudioEngineImpl {
     this.limiterNode.connect(this.convolverNode);
     this.convolverNode.connect(this.wetGain);
 
-    // True Stereo Balance Pan (L — C — R)
+    // True Stereo Balance Pan (L — C — R) + 8D Spatial Orbit LFO
     this.pannerNode = ctx.createStereoPanner();
     this.pannerNode.pan.value = 0;
     this.dryGain.connect(this.pannerNode);
     this.wetGain.connect(this.pannerNode);
 
-    // Master Gain -> AnalyserNode -> Destination
+    this.spatialLfo = ctx.createOscillator();
+    this.spatialLfo.type = 'sine';
+    this.spatialLfo.frequency.value = this.studioFx.spatial8DSpeed;
+    this.spatialLfoGain = ctx.createGain();
+    this.spatialLfoGain.gain.value = 0;
+    this.spatialLfo.connect(this.spatialLfoGain);
+    this.spatialLfoGain.connect(this.pannerNode.pan);
+    this.spatialLfo.start();
+
+    // Master Gain -> AnalyserNode -> Destination (+ Stereo L/R splitters for Cinema VU)
     this.masterGain = ctx.createGain();
     this.masterGain.gain.value = this.muted ? 0 : this.volume;
     this.pannerNode.connect(this.masterGain);
@@ -356,11 +482,21 @@ class AudioEngineImpl {
     this.analyser.smoothingTimeConstant = 0.82;
     this.freqData = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount));
 
+    const vuSplitter = ctx.createChannelSplitter(2);
+    this.analyserL = ctx.createAnalyser();
+    this.analyserL.fftSize = 256;
+    this.analyserR = ctx.createAnalyser();
+    this.analyserR.fftSize = 256;
+
     this.masterGain.connect(this.analyser);
+    this.masterGain.connect(vuSplitter);
+    vuSplitter.connect(this.analyserL, 0);
+    vuSplitter.connect(this.analyserR, 1);
     this.analyser.connect(ctx.destination);
 
     this.applyEqToNodes();
     this.applyReverbToNodes();
+    this.applyStudioFxToNodes();
     this.applyDeckPlaybackRate(this.getActiveDeck().audio);
     this.applyDeckPlaybackRate(this.getInactiveDeck().audio);
 
@@ -380,13 +516,20 @@ class AudioEngineImpl {
   }
 
   private getTargetPlaybackRate(): number {
+    if (this.studioFx.nightcoreEnabled) {
+      return Math.max(1.05, Math.min(1.35, this.studioFx.nightcoreSpeed));
+    }
     return this.slowedReverb.enabled ? Math.max(0.5, Math.min(1.25, this.slowedReverb.speed)) : 1.0;
   }
 
   private applyDeckPlaybackRate(audio: HTMLAudioElement): void {
     const rate = this.getTargetPlaybackRate();
     audio.playbackRate = rate;
-    const preservesPitch = this.slowedReverb.enabled ? !this.slowedReverb.tapePitchShift : true;
+    const preservesPitch = this.studioFx.nightcoreEnabled
+      ? !this.studioFx.nightcorePitchShift
+      : this.slowedReverb.enabled
+        ? !this.slowedReverb.tapePitchShift
+        : true;
     audio.preservesPitch = preservesPitch;
     (audio as HTMLAudioElement & { mozPreservesPitch?: boolean; webkitPreservesPitch?: boolean }).webkitPreservesPitch = preservesPitch;
   }
@@ -419,13 +562,15 @@ class AudioEngineImpl {
       this.limiterNode.ratio.setTargetAtTime(1, now, 0.02);
     }
 
-    this.pannerNode.pan.setTargetAtTime(Math.max(-1, Math.min(1, this.eqConfig.stereoPan)), now, 0.02);
+    const basePan = this.studioFx.spatial8DEnabled ? 0 : Math.max(-1, Math.min(1, this.eqConfig.stereoPan));
+    this.pannerNode.pan.setTargetAtTime(basePan, now, 0.02);
   }
 
   private getEffectiveWetMix(): number {
     const hall = Math.max(0, Math.min(1, this.eqConfig.concertHallReverb));
     const sr = this.slowedReverb.enabled ? Math.max(0, Math.min(1, this.slowedReverb.wetMix)) : 0;
-    return Math.min(1, Math.max(hall, sr) + Math.min(hall, sr) * 0.25);
+    const spatial = this.studioFx.spatial8DEnabled ? 0.16 : 0;
+    return Math.min(1, Math.max(hall, sr, spatial) + Math.min(hall, sr) * 0.25);
   }
 
   private applyReverbToNodes(boostWet?: number): void {
@@ -452,6 +597,61 @@ class AudioEngineImpl {
     const wetLevel = Math.sin(wet * Math.PI * 0.5) * 0.92;
     this.dryGain.gain.setTargetAtTime(dryLevel, now, 0.05);
     this.wetGain.gain.setTargetAtTime(wetLevel, now, 0.05);
+  }
+
+  private applyStudioFxToNodes(): void {
+    this.applyDeckPlaybackRate(this.deckA.audio);
+    this.applyDeckPlaybackRate(this.deckB.audio);
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+
+    // 1. Bass-safe Mid/Side Vocal Cut
+    if (this.vocalDryGain && this.vocalLowGain && this.vocalSideGain) {
+      const amt = this.studioFx.vocalCutEnabled ? Math.max(0, Math.min(1, this.studioFx.vocalCutAmount)) : 0;
+      this.vocalDryGain.gain.setTargetAtTime(1 - amt, now, 0.025);
+      this.vocalLowGain.gain.setTargetAtTime(amt, now, 0.025);
+      this.vocalSideGain.gain.setTargetAtTime(amt * 0.92, now, 0.025);
+    }
+
+    // 2. Vinyl / Cassette Lo-Fi
+    if (this.lofiHighPass && this.lofiLowPass && this.lofiShaper && this.lofiNoiseGain) {
+      if (this.studioFx.lofiEnabled) {
+        const w = Math.max(0, Math.min(1, this.studioFx.lofiWarmth));
+        this.lofiHighPass.frequency.setTargetAtTime(45 + w * 210, now, 0.03);
+        this.lofiLowPass.frequency.setTargetAtTime(14000 - w * 10200, now, 0.03);
+        this.lofiLowPass.Q.setTargetAtTime(0.85, now, 0.03);
+        this.lofiShaper.curve = createTapeSaturationCurve(w * 0.65);
+        const playingNow = !this.getActiveDeck().audio.paused;
+        const crackleTarget = playingNow ? Math.max(0, Math.min(0.45, this.studioFx.lofiCrackle)) * 0.35 : 0;
+        this.lofiNoiseGain.gain.setTargetAtTime(crackleTarget, now, 0.06);
+      } else {
+        this.lofiHighPass.frequency.setTargetAtTime(20, now, 0.03);
+        this.lofiLowPass.frequency.setTargetAtTime(20000, now, 0.03);
+        this.lofiLowPass.Q.setTargetAtTime(0.7, now, 0.03);
+        this.lofiShaper.curve = null;
+        this.lofiNoiseGain.gain.setTargetAtTime(0, now, 0.04);
+      }
+    }
+
+    // 3. 8D Spatial Orbit LFO
+    if (this.spatialLfo && this.spatialLfoGain && this.pannerNode) {
+      if (this.studioFx.spatial8DEnabled) {
+        this.pannerNode.pan.setTargetAtTime(0, now, 0.04);
+        this.spatialLfo.frequency.setTargetAtTime(
+          Math.max(0.05, Math.min(0.5, this.studioFx.spatial8DSpeed)),
+          now,
+          0.04
+        );
+        this.spatialLfoGain.gain.setTargetAtTime(
+          Math.max(0, Math.min(0.92, this.studioFx.spatial8DDepth)),
+          now,
+          0.05
+        );
+      } else {
+        this.spatialLfoGain.gain.setTargetAtTime(0, now, 0.05);
+        this.pannerNode.pan.setTargetAtTime(Math.max(-1, Math.min(1, this.eqConfig.stereoPan)), now, 0.04);
+      }
+    }
   }
 
   private resetDeckFilter(deck: DeckSlot): void {
@@ -764,6 +964,50 @@ class AudioEngineImpl {
   public setSlowedReverb(config: SlowedReverbConfig): void {
     this.slowedReverb = { ...config };
     this.applyReverbToNodes();
+    this.applyStudioFxToNodes();
+  }
+
+  public setStudioFx(config: StudioFxConfig): void {
+    this.studioFx = { ...config };
+    this.applyStudioFxToNodes();
+    this.applyReverbToNodes();
+  }
+
+  public getStudioFx(): StudioFxConfig {
+    return { ...this.studioFx };
+  }
+
+  public getStereoLevels(): { left: number; right: number } {
+    if (!this.analyserL || !this.analyserR || this.getActiveDeck().audio.paused) {
+      return { left: 0, right: 0 };
+    }
+    this.analyserL.getFloatTimeDomainData(this.vuBufL);
+    this.analyserR.getFloatTimeDomainData(this.vuBufR);
+    let sumL = 0;
+    let sumR = 0;
+    for (let i = 0; i < this.vuBufL.length; i++) {
+      const l = this.vuBufL[i] ?? 0;
+      const r = this.vuBufR[i] ?? 0;
+      sumL += l * l;
+      sumR += r * r;
+    }
+    const rmsL = Math.sqrt(sumL / Math.max(1, this.vuBufL.length));
+    const rmsR = Math.sqrt(sumR / Math.max(1, this.vuBufR.length));
+    return {
+      left: Math.min(1, rmsL * 2.8),
+      right: Math.min(1, rmsR * 2.8),
+    };
+  }
+
+  public getTimeDomainWave(sampleCount = 128): number[] {
+    const out = new Array<number>(sampleCount).fill(0);
+    if (!this.analyser || this.getActiveDeck().audio.paused) return out;
+    this.analyser.getFloatTimeDomainData(this.timeDomainData);
+    const step = Math.max(1, Math.floor(this.timeDomainData.length / sampleCount));
+    for (let i = 0; i < sampleCount; i++) {
+      out[i] = this.timeDomainData[Math.min(this.timeDomainData.length - 1, i * step)] ?? 0;
+    }
+    return out;
   }
 
   public async setOutputDevice(sinkId: string): Promise<boolean> {

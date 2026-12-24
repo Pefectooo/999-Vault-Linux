@@ -45,6 +45,19 @@ import {
   seededShuffle,
 } from '../utils/vaultleEngine';
 import { useGamesStore } from '../stores/useGamesStore';
+import { encodePcmChannelsToWav } from '../audio/wavExporter';
+import {
+  parseMusicalKeyToCamelot,
+  computeCamelotDistance,
+  sortTracksHarmonically,
+  evaluateSmartPlaylist,
+} from '../utils/harmonicMix';
+import {
+  normalizeExactDate,
+  findSameSessionSongs,
+  computeVaultCompletion,
+  computeCollectorBadges,
+} from '../utils/vaultExplorer';
 import type { AudioTrack, GameSongRecord, TrackerCatalogSong } from '../types';
 
 function makeTrack(overrides: Partial<AudioTrack>): AudioTrack {
@@ -1805,4 +1818,298 @@ describe('Spotify-style Previous/Next playback history & High-Speed Auto-Tag/Syn
     expect(maxActive).toBeGreaterThan(1);
     expect(maxActive).toBeLessThanOrEqual(4);
   });
+
+  it('builds modern Discord Listening (type 2) Rich Presence with live playbar timestamps, cover art, clean metadata, and paused state', async () => {
+    const { buildDiscordActivity, normalizeDiscordImageUrl } = await import('../../electron/discordRpc');
+
+    expect(normalizeDiscordImageUrl('/covers/soda-pop.jpg')).toBe('https://juicewrld.io/covers/soda-pop.jpg');
+    expect(normalizeDiscordImageUrl('vault-media://art/local.jpg')).toBeNull();
+
+    const nowMs = 1_750_000_000_000;
+    const playing = buildDiscordActivity(
+      {
+        enabled: true,
+        clientId: '1585741509360099452',
+        trackTitle: 'Soda Pop (v2)',
+        artist: 'Juice WRLD',
+        album: 'Local Vault',
+        eraCode: 'OUT',
+        eraName: 'Outsiders',
+        isPlaying: true,
+        positionSeconds: 93,
+        durationSeconds: 187,
+        slowedReverb: false,
+        speed: 1,
+        coverUrl: 'https://juicewrld.io/covers/soda-pop.jpg',
+        songUrl: 'https://juicewrld.io/song/soda-pop',
+        codec: 'FLAC',
+        lossless: true,
+        statusLabel: 'Leaked',
+        recordedYear: 2018,
+      },
+      nowMs
+    );
+
+    expect(playing).not.toBeNull();
+    expect(playing?.type).toBe(2);
+    expect(playing?.status_display_type).toBe(2);
+    expect(playing?.details).toBe('Soda Pop (v2)');
+    expect(playing?.state).toBe('Juice WRLD · Outsiders');
+    expect(String(playing?.state)).not.toContain('Local Vault');
+
+    const ts = playing?.timestamps as { start: number; end: number };
+    expect(ts.end - ts.start).toBe(187);
+    expect(ts.start).toBe(Math.floor(nowMs / 1000) - 93);
+
+    const assets = playing?.assets as { large_image: string; large_text: string };
+    expect(assets.large_image).toBe('https://juicewrld.io/covers/soda-pop.jpg');
+    expect(assets.large_text).toContain('Outsiders');
+    expect(assets.large_text).toContain('FLAC Lossless');
+
+    const buttons = playing?.buttons as Array<{ label: string; url: string }>;
+    expect(buttons?.[0]?.url).toBe('https://juicewrld.io/song/soda-pop');
+
+    // Paused state omits timestamps so playbar stops ticking and shows paused time cleanly
+    const paused = buildDiscordActivity(
+      {
+        enabled: true,
+        clientId: '1585741509360099452',
+        trackTitle: 'COMING OVER',
+        artist: 'JuiceTheKidd',
+        album: 'Local Vault',
+        eraCode: 'JUTE',
+        eraName: 'JUICED UP THE EP',
+        isPlaying: false,
+        positionSeconds: 82,
+        durationSeconds: 262,
+        slowedReverb: false,
+        speed: 1,
+        coverUrl: '/covers/jute.jpg',
+      },
+      nowMs
+    );
+    expect(paused?.type).toBe(2);
+    expect(paused?.timestamps).toBeUndefined();
+    expect(paused?.state).toBe('JuiceTheKidd · JUICED UP THE EP · Paused · 1:22 / 4:22');
+  });
 });
+
+describe('Creative Studio & Cinema Upgrade', () => {
+  it('encodes stereo PCM Float32 channels into a valid 16-bit RIFF/WAVE binary with clipping protection', () => {
+    const left = new Float32Array([0, 0.5, 1.5, -1.5]);
+    const right = new Float32Array([0, -0.5, 1.0, -1.0]);
+    const wav = encodePcmChannelsToWav([left, right], 44100);
+    const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+
+    // RIFF header & WAVE format
+    expect(String.fromCharCode(wav[0]!, wav[1]!, wav[2]!, wav[3]!)).toBe('RIFF');
+    expect(String.fromCharCode(wav[8]!, wav[9]!, wav[10]!, wav[11]!)).toBe('WAVE');
+    expect(String.fromCharCode(wav[36]!, wav[37]!, wav[38]!, wav[39]!)).toBe('data');
+    expect(view.getUint16(22, true)).toBe(2); // stereo channels
+    expect(view.getUint32(24, true)).toBe(44100); // sample rate
+    expect(view.getUint16(34, true)).toBe(16); // 16-bit PCM
+    expect(wav.byteLength).toBe(44 + 4 * 2 * 2);
+
+    // Clipped samples stay within signed 16-bit bounds
+    const clippedPos = view.getInt16(44 + 2 * 4, true);
+    const clippedNeg = view.getInt16(44 + 3 * 4, true);
+    expect(clippedPos).toBe(32767);
+    expect(clippedNeg).toBe(-32768);
+  });
+
+  it('parses musical keys to Camelot Wheel codes and orders tracks harmonically by key & BPM', () => {
+    const fSharpMin = parseMusicalKeyToCamelot('F# Minor');
+    const gbMin = parseMusicalKeyToCamelot('Gb min');
+    const aMaj = parseMusicalKeyToCamelot('A Major');
+    const cMaj = parseMusicalKeyToCamelot('8B');
+    expect(fSharpMin?.code).toBe('11A');
+    expect(gbMin?.code).toBe('11A');
+    expect(aMaj?.code).toBe('11B');
+    expect(cMaj?.code).toBe('8B');
+    expect(computeCamelotDistance(fSharpMin!, aMaj!)).toBe(1);
+    expect(computeCamelotDistance(fSharpMin!, cMaj!)).toBeGreaterThan(1);
+
+    const t1 = makeTrack({ id: 'h1', title: 'Track 1', musicalKey: 'F# Minor', bpm: 140 });
+    const t2 = makeTrack({ id: 'h2', title: 'Track 2', musicalKey: 'C Major', bpm: 95 });
+    const t3 = makeTrack({ id: 'h3', title: 'Track 3', musicalKey: 'A Major', bpm: 142 });
+    const t4 = makeTrack({ id: 'h4', title: 'Track 4', musicalKey: 'E Major', bpm: 144 });
+
+    const sorted = sortTracksHarmonically([t1, t2, t3, t4], 'h1');
+    expect(sorted.tracks[0]!.id).toBe('h1');
+    // From 11A (140 BPM), 11B (142 BPM) -> 12B (144 BPM) should precede distant 8B (95 BPM)
+    expect(sorted.tracks[1]!.id).toBe('h3');
+    expect(sorted.tracks[2]!.id).toBe('h4');
+    expect(sorted.smoothTransitions).toBeGreaterThanOrEqual(2);
+  });
+
+  it('evaluates live Smart Playlist rules across era, status, producer, BPM, lossless, and favorites', () => {
+    const library = [
+      makeTrack({
+        id: 's1',
+        title: 'Rental',
+        eraCode: 'OUT',
+        status: 'leaked',
+        bpm: 152,
+        lossless: true,
+        isFavorite: true,
+        producers: [{ name: 'Seezyn' }],
+        year: 2019,
+        playCount: 15,
+      }),
+      makeTrack({
+        id: 's2',
+        title: 'Lucid Dreams',
+        eraCode: 'GBGR',
+        status: 'released',
+        bpm: 84,
+        lossless: true,
+        isFavorite: false,
+        producers: [{ name: 'Nick Mira' }],
+        year: 2018,
+        playCount: 40,
+      }),
+      makeTrack({
+        id: 's3',
+        title: 'K Like a Russian',
+        eraCode: 'OUT',
+        status: 'leaked',
+        bpm: 148,
+        lossless: false,
+        isFavorite: true,
+        producers: [{ name: 'Nick Mira' }],
+        year: 2019,
+        playCount: 8,
+      }),
+    ];
+
+    const leakedHighBpm = evaluateSmartPlaylist(library, {
+      statuses: ['leaked'],
+      bpmMin: 145,
+      sortBy: 'playCount',
+      sortDir: 'desc',
+    });
+    expect(leakedHighBpm.map((t) => t.id)).toEqual(['s1', 's3']);
+
+    const losslessFavorites = evaluateSmartPlaylist(library, {
+      losslessOnly: true,
+      favoritesOnly: true,
+      producers: ['seezyn'],
+    });
+    expect(losslessFavorites.map((t) => t.id)).toEqual(['s1']);
+  });
+
+  it('matches Same-Night Studio sessions and computes real Vault Completion & Collector Badges', () => {
+    expect(normalizeExactDate(null, 'December 19, 2018')).toBe('2018-12-19');
+    expect(normalizeExactDate('2018-12-19T00:00:00Z', null)).toBe('2018-12-19');
+    expect(normalizeExactDate(null, 'February 2018')).toBeNull();
+
+    const localA = makeTrack({
+      id: 'loc-a',
+      juicewrldId: 'jw-1',
+      title: 'Soda Pop',
+      eraCode: 'OUT',
+      status: 'leaked',
+      recordedDate: 'December 19, 2018',
+      location: 'Paramount Recording Studios',
+      lossless: true,
+      producers: [{ name: 'Marshmello' }],
+    });
+    const localB = makeTrack({
+      id: 'loc-b',
+      juicewrldId: 'jw-2',
+      title: 'Same Night Track',
+      eraCode: 'OUT',
+      status: 'leaked',
+      recordedDate: '2018-12-19',
+      location: 'Paramount Recording Studios',
+      producers: [{ name: 'Nick Mira' }],
+    });
+    const localStudio = makeTrack({
+      id: 'loc-c',
+      juicewrldId: 'jw-3',
+      title: 'Same Studio Different Night',
+      eraCode: 'DRFL',
+      status: 'released',
+      recordedDate: 'January 4, 2019',
+      location: 'Paramount Recording Studios',
+      producers: [{ name: 'Nick Mira' }],
+    });
+
+    const catalog: TrackerCatalogSong[] = [
+      {
+        id: 'jw-1',
+        title: 'Soda Pop',
+        url: 'https://juicewrld.io/song/soda-pop',
+        status: 'leaked',
+        era: 'OUT',
+        project: null,
+        family: null,
+        versionLabel: null,
+        dates: { recorded: { date: '2018-12-19', text: 'December 19, 2018' }, previewed: null, released: null, surfaced: null },
+        duration: null,
+        cover: null,
+        hasAudio: true,
+        hasLyrics: true,
+      },
+      {
+        id: 'jw-2',
+        title: 'Same Night Track',
+        url: 'https://juicewrld.io/song/same-night',
+        status: 'leaked',
+        era: 'OUT',
+        project: null,
+        family: null,
+        versionLabel: null,
+        dates: { recorded: { date: '2018-12-19', text: 'December 19, 2018' }, previewed: null, released: null, surfaced: null },
+        duration: null,
+        cover: null,
+        hasAudio: true,
+        hasLyrics: false,
+      },
+      {
+        id: 'jw-4',
+        title: 'Missing Unsurfaced Grail',
+        url: 'https://juicewrld.io/song/grail',
+        status: 'unsurfaced',
+        era: 'OUT',
+        project: null,
+        family: null,
+        versionLabel: null,
+        dates: { recorded: { date: '2018-12-19', text: 'December 19, 2018' }, previewed: null, released: null, surfaced: null },
+        duration: null,
+        cover: null,
+        hasAudio: false,
+        hasLyrics: false,
+      },
+    ];
+
+    const session = findSameSessionSongs(
+      {
+        localTrackId: localA.id,
+        juicewrldId: localA.juicewrldId,
+        recordedText: localA.recordedDate,
+        location: localA.location,
+      },
+      [localA, localB, localStudio],
+      catalog
+    );
+
+    expect(session.dateKey).toBe('2018-12-19');
+    expect(session.sameNight.map((s) => s.title)).toEqual(['Same Night Track', 'Missing Unsurfaced Grail']);
+    expect(session.sameStudio.map((s) => s.title)).toEqual(['Same Studio Different Night']);
+
+    const completion = computeVaultCompletion([localA, localB, localStudio], catalog);
+    const outEra = completion.eras.find((e) => e.eraCode === 'OUT');
+    expect(outEra?.ownedCount).toBe(2);
+    expect(outEra?.totalCount).toBe(3);
+    expect(outEra?.obtainablePercent).toBe(100);
+    expect(outEra?.missingSongs.map((m) => m.id)).toEqual(['jw-4']);
+    expect(completion.producers[0]?.name).toBe('Nick Mira');
+
+    const badges = computeCollectorBadges([localA, localB, localStudio], { totalSeconds: 40000, totalPlays: 20 }, null, completion);
+    expect(badges.find((b) => b.id === 'era-completionist')?.unlocked).toBe(true);
+    expect(badges.find((b) => b.id === 'vault-veteran')?.unlocked).toBe(true);
+    expect(badges.find((b) => b.id === 'vault-archivist')?.unlocked).toBe(false);
+  });
+});
+

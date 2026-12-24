@@ -196,6 +196,12 @@ export interface DiscordStatePayload {
   slowedReverb: boolean;
   speed: number;
   coverUrl?: string | null;
+  songUrl?: string | null;
+  statusLabel?: string | null;
+  codec?: string | null;
+  lossless?: boolean;
+  bitrate?: number | null;
+  recordedYear?: number | null;
 }
 
 export interface DiscordStatus {

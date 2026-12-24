@@ -145,6 +145,24 @@ export interface ParsedLyrics {
   updatedAt?: string;
 }
 
+export interface SmartPlaylistRules {
+  eras?: string[];
+  statuses?: TrackStatus[];
+  producers?: string[];
+  bpmMin?: number | null;
+  bpmMax?: number | null;
+  musicalKey?: string | null;
+  yearMin?: number | null;
+  yearMax?: number | null;
+  losslessOnly?: boolean;
+  favoritesOnly?: boolean;
+  hasLyricsOnly?: boolean;
+  minPlays?: number | null;
+  sortBy?: 'title' | 'bpm' | 'playCount' | 'recordedDate' | 'addedAt' | 'harmonic';
+  sortDir?: 'asc' | 'desc';
+  limit?: number | null;
+}
+
 export interface Playlist {
   id: string;
   name: string;
@@ -152,6 +170,8 @@ export interface Playlist {
   coverKey: string | null;
   coverUrl: string | null;
   trackIds: string[];
+  isSmart?: boolean;
+  smartRules?: SmartPlaylistRules | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -492,6 +512,22 @@ export interface SlowedReverbConfig {
   decay: number; // 0.5 to 8.0 seconds
 }
 
+export interface StudioFxConfig {
+  spatial8DEnabled: boolean;
+  spatial8DSpeed: number; // 0.05 to 0.50 Hz (default 0.14)
+  spatial8DDepth: number; // 0 to 1 (default 0.82)
+  nightcoreEnabled: boolean;
+  nightcoreSpeed: number; // 1.05 to 1.35 (default 1.20)
+  nightcorePitchShift: boolean; // true -> tape pitch rise
+  lofiEnabled: boolean;
+  lofiWarmth: number; // 0 to 1 (default 0.55)
+  lofiCrackle: number; // 0 to 0.45 (default 0.18)
+  vocalCutEnabled: boolean;
+  vocalCutAmount: number; // 0 to 1 (default 0.85)
+}
+
+export type CinemaSceneId = 'vinyl' | 'cassette' | 'spectrum' | 'lyrics';
+
 export interface JuiceWrldSongDetail {
   id: string;
   title: string;
@@ -727,6 +763,7 @@ export type ActiveView =
   | 'snippets'
   | 'radio'
   | 'games'
+  | 'vault-map'
   | 'playlist'
   | 'song-info'
   | 'stats'
