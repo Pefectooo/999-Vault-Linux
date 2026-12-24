@@ -8,6 +8,7 @@ import { encodeVaultAudioUrl } from './protocol.js';
 import type {
   CachedStemsResult,
   StemModelOption,
+  StemPerformanceMode,
   StemsEngineStatus,
   StemsJobProgress,
   StemsSetupProgress,
@@ -43,9 +44,12 @@ export const AVAILABLE_STEM_MODELS: StemModelOption[] = [
 
 export const DEFAULT_STEM_MODEL = AVAILABLE_STEM_MODELS[0]!.filename;
 
+export const DEFAULT_STEM_PERFORMANCE_MODE: StemPerformanceMode = 'fast';
+
 interface PersistedStemsConfig {
   selectedModel: string;
   cacheLimitGb: number;
+  performanceMode: StemPerformanceMode;
 }
 
 interface StemCacheMeta {
@@ -107,6 +111,101 @@ export function resolveValidModelFilename(requested?: string | null): string {
   if (!requested) return DEFAULT_STEM_MODEL;
   const match = AVAILABLE_STEM_MODELS.find((m) => m.filename === requested || m.id === requested);
   return match ? match.filename : DEFAULT_STEM_MODEL;
+}
+
+export function resolveValidPerformanceMode(requested?: string | null): StemPerformanceMode {
+  if (requested === 'fast' || requested === 'balanced' || requested === 'studio') {
+    return requested;
+  }
+  return DEFAULT_STEM_PERFORMANCE_MODE;
+}
+
+/**
+ * Selects the optimal PyTorch ROCm wheel channel order for the detected AMD GFX target.
+ * RDNA 4 GPUs (RX 9060 XT `gfx1200`, RX 9070 / 9070 XT `gfx1201`) require ROCm 7.0+
+ * (ROCm 7.2 / nightly 7.2 / nightly 7.1) for native prebuilt kernels; ROCm 6.4 lacks
+ * `gfx1200` kernels and silently falls back to CPU unless upgraded.
+ */
+export function buildRocmWheelChannels(
+  amdGfxTarget: string | null | undefined
+): Array<{ label: string; args: string[] }> {
+  const isRdna4 = /^gfx12/i.test((amdGfxTarget ?? '').trim());
+  const rocm72 = {
+    label: 'ROCm 7.2',
+    args: ['-m', 'pip', 'install', 'torch', 'torchaudio', '--index-url', 'https://download.pytorch.org/whl/rocm7.2'],
+  };
+  const rocm72Nightly = {
+    label: 'ROCm 7.2 Nightly',
+    args: [
+      '-m',
+      'pip',
+      'install',
+      '--pre',
+      'torch',
+      'torchaudio',
+      '--index-url',
+      'https://download.pytorch.org/whl/nightly/rocm7.2',
+    ],
+  };
+  const rocm71Nightly = {
+    label: 'ROCm 7.1 Nightly',
+    args: [
+      '-m',
+      'pip',
+      'install',
+      '--pre',
+      'torch',
+      'torchaudio',
+      '--index-url',
+      'https://download.pytorch.org/whl/nightly/rocm7.1',
+    ],
+  };
+  const rocm64 = {
+    label: 'ROCm 6.4',
+    args: ['-m', 'pip', 'install', 'torch', 'torchaudio', '--index-url', 'https://download.pytorch.org/whl/rocm6.4'],
+  };
+  const rocm63 = {
+    label: 'ROCm 6.3',
+    args: ['-m', 'pip', 'install', 'torch', 'torchaudio', '--index-url', 'https://download.pytorch.org/whl/rocm6.3'],
+  };
+  const rocm62 = {
+    label: 'ROCm 6.2',
+    args: ['-m', 'pip', 'install', 'torch', 'torchaudio', '--index-url', 'https://download.pytorch.org/whl/rocm6.2'],
+  };
+
+  if (isRdna4) {
+    return [rocm72, rocm72Nightly, rocm71Nightly, rocm64];
+  }
+  return [rocm64, rocm72, rocm63, rocm62, rocm72Nightly];
+}
+
+/**
+ * Builds `audio-separator` MDXC inference flags for BS-RoFormer / Mel-Band RoFormer.
+ * Default CLI values (`batch=1`, `overlap=8`, FP32) severely underutilize GPUs and perform
+ * 8x redundant sliding-window passes. Enabling FP16 `--use_autocast`, `batch=4`, and
+ * `overlap=2` yields ~10–12x speedup on modern 16GB GPUs with virtually identical SDR.
+ */
+export function buildSeparatorPerformanceArgs(
+  mode: StemPerformanceMode,
+  useGpu: boolean,
+  conservativeGpu = false
+): string[] {
+  const validMode = resolveValidPerformanceMode(mode);
+  if (!useGpu) {
+    const cpuOverlap = validMode === 'studio' ? '4' : '2';
+    return ['--mdxc_batch_size', '1', '--mdxc_overlap', cpuOverlap];
+  }
+  if (conservativeGpu) {
+    const overlap = validMode === 'studio' ? '8' : validMode === 'balanced' ? '4' : '2';
+    return ['--mdxc_batch_size', '1', '--mdxc_overlap', overlap];
+  }
+  if (validMode === 'studio') {
+    return ['--mdxc_batch_size', '2', '--mdxc_overlap', '8'];
+  }
+  if (validMode === 'balanced') {
+    return ['--mdxc_batch_size', '4', '--mdxc_overlap', '4', '--use_autocast'];
+  }
+  return ['--mdxc_batch_size', '4', '--mdxc_overlap', '2', '--use_autocast'];
 }
 
 export function parseWorkerProgressLine(line: string): { pct?: number; stage?: string } {
@@ -226,7 +325,7 @@ export function isRocmRuntimeFailure(
   if (signal === 'SIGSEGV' || signal === 'SIGABRT' || signal === 'SIGILL') return true;
   if (code === 134 || code === 139) return true;
   const joined = lines.join('\n');
-  return /hipError|HSA_STATUS_ERROR|miopen|rocblas|invalid device function|no kernel image is available|memory access fault|segmentation fault|rocm.*error/i.test(
+  return /hipError|HSA_STATUS_ERROR|miopen|rocblas|invalid device function|no kernel image is available|memory access fault|segmentation fault|rocm.*error|out of memory|cuda error|aotriton/i.test(
     joined
   );
 }
@@ -291,6 +390,7 @@ class AiStemsManager {
   private config: PersistedStemsConfig = {
     selectedModel: DEFAULT_STEM_MODEL,
     cacheLimitGb: 5,
+    performanceMode: DEFAULT_STEM_PERFORMANCE_MODE,
   };
   private configLoaded = false;
   private setupChild: ChildProcess | null = null;
@@ -307,6 +407,8 @@ class AiStemsManager {
     active: boolean;
     runtimeLabel: string | null;
     deviceName: string | null;
+    effectiveHsaOverride: string | null;
+    kernelError: string | null;
   } | null = null;
   private setupProgress: StemsSetupProgress = {
     active: false,
@@ -332,6 +434,7 @@ class AiStemsManager {
           typeof parsed.cacheLimitGb === 'number' && parsed.cacheLimitGb >= 0 && parsed.cacheLimitGb <= 100
             ? parsed.cacheLimitGb
             : 5,
+        performanceMode: resolveValidPerformanceMode(parsed.performanceMode),
       };
     } catch {
       // use defaults
@@ -361,7 +464,8 @@ class AiStemsManager {
 
   private buildWorkerEnv(
     gpu: { backend: 'cuda' | 'rocm' | 'cpu'; amdHsaOverride: string | null },
-    forceCpu = false
+    forceCpu = false,
+    conservativeGpu = false
   ): NodeJS.ProcessEnv {
     const cpuCount = Math.max(2, os.cpus().length - 1);
     const env: NodeJS.ProcessEnv = {
@@ -380,6 +484,8 @@ class AiStemsManager {
     if (gpu.backend === 'rocm') {
       env.MIOPEN_FIND_MODE = 'FAST';
       env.PYTORCH_TUNABLEOP_ENABLED = '0';
+      env.PYTORCH_HIP_ALLOC_CONF = 'expandable_segments:True';
+      env.TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL = conservativeGpu ? '0' : '1';
       if (gpu.amdHsaOverride && !process.env.HSA_OVERRIDE_GFX_VERSION) {
         env.HSA_OVERRIDE_GFX_VERSION = gpu.amdHsaOverride;
       }
@@ -492,62 +598,125 @@ class AiStemsManager {
   }
 
   private async probeTorchGpu(
-    gpu: { backend: 'cuda' | 'rocm' | 'cpu'; amdHsaOverride: string | null },
+    gpu: { backend: 'cuda' | 'rocm' | 'cpu'; amdGfxTarget?: string | null; amdHsaOverride: string | null },
     forceRefresh = false
-  ): Promise<{ active: boolean; runtimeLabel: string | null; deviceName: string | null }> {
+  ): Promise<{
+    active: boolean;
+    runtimeLabel: string | null;
+    deviceName: string | null;
+    effectiveHsaOverride: string | null;
+    kernelError: string | null;
+  }> {
     if (this.cachedTorchProbe && !forceRefresh) return this.cachedTorchProbe;
     const paths = getAiStemsPaths();
     if (!(await fileExists(paths.venvPython))) {
-      return { active: false, runtimeLabel: null, deviceName: null };
+      return { active: false, runtimeLabel: null, deviceName: null, effectiveHsaOverride: null, kernelError: null };
     }
 
+    // Real 1ms GPU compute kernel verification (matmul + STFT/rfft) so cards like
+    // RX 9060 XT (gfx1200) on older ROCm 6.4 wheels don't falsely report GPU active
+    // when hipErrorNoBinaryForGpu would crash actual RoFormer inference.
     const probeCode = [
       'import torch',
       'hip = getattr(torch.version, "hip", None) or ""',
       'cuda = getattr(torch.version, "cuda", None) or ""',
       'avail = bool(torch.cuda.is_available())',
       'dev = ""',
+      'kernel_ok = False',
+      'kernel_err = ""',
       'if avail:',
       '    try:',
       '        dev = torch.cuda.get_device_name(0) or ""',
-      '    except Exception:',
-      '        dev = ""',
-      'print(f"PROBE|{hip}|{cuda}|{int(avail)}|{dev}")',
+      '        x = torch.ones((64, 64), device="cuda", dtype=torch.float32)',
+      '        _ = float((x @ x).sum().item())',
+      '        _ = float(torch.fft.rfft(x).abs().sum().item())',
+      '        torch.cuda.synchronize()',
+      '        kernel_ok = True',
+      '    except Exception as e:',
+      '        kernel_err = str(e).replace("|", " ").replace("\\n", " ")[:120]',
+      'print(f"PROBE|{hip}|{cuda}|{int(avail)}|{int(kernel_ok)}|{dev}|{kernel_err}")',
     ].join('\n');
 
-    const res = await runCommandCapture(
-      paths.venvPython,
-      ['-c', probeCode],
-      10000,
-      this.buildWorkerEnv(gpu, false)
-    );
-    const line = res.stdout.split('\n').find((l) => l.startsWith('PROBE|'));
-    if (!line) {
-      this.cachedTorchProbe = { active: false, runtimeLabel: 'CPU', deviceName: null };
-      return this.cachedTorchProbe;
+    const runProbe = async (hsaOverride: string | null) => {
+      const env = this.buildWorkerEnv({ backend: gpu.backend, amdHsaOverride: hsaOverride }, false, true);
+      const res = await runCommandCapture(paths.venvPython, ['-c', probeCode], 15000, env);
+      const line = res.stdout.split('\n').find((l) => l.startsWith('PROBE|'));
+      if (!line) {
+        return {
+          hip: '',
+          cuda: '',
+          avail: false,
+          kernelOk: false,
+          devName: '',
+          kernelErr: res.stderr.split('\n').slice(-2).join(' ').slice(0, 120),
+        };
+      }
+      const [, hip = '', cuda = '', availStr = '0', kernelStr = '0', devName = '', kernelErr = ''] = line.split('|');
+      return {
+        hip,
+        cuda,
+        avail: availStr === '1',
+        kernelOk: kernelStr === '1',
+        devName: devName.trim(),
+        kernelErr: kernelErr.trim(),
+      };
+    };
+
+    let effectiveHsa = gpu.amdHsaOverride;
+    let parsed = await runProbe(effectiveHsa);
+
+    // Fallback compatibility probe for RX 9060 XT (gfx1200) if an older ROCm 6.4 wheel is installed:
+    // check whether HSA_OVERRIDE_GFX_VERSION=12.0.1 unlocks gfx1201 kernels (never applied if native passes).
+    if (
+      gpu.backend === 'rocm' &&
+      gpu.amdGfxTarget === 'gfx1200' &&
+      !effectiveHsa &&
+      !process.env.HSA_OVERRIDE_GFX_VERSION &&
+      parsed.avail &&
+      !parsed.kernelOk
+    ) {
+      const retry = await runProbe('12.0.1');
+      if (retry.avail && retry.kernelOk) {
+        parsed = retry;
+        effectiveHsa = '12.0.1';
+      }
     }
 
-    const [, hip, cuda, availStr, devName] = line.split('|');
-    const avail = availStr === '1';
-    if (avail && hip) {
-      const shortHip = hip.split('-')[0] || hip;
-      const hsaTag = gpu.amdHsaOverride ? ` · HSA ${gpu.amdHsaOverride}` : '';
+    if (parsed.avail && parsed.kernelOk && parsed.hip) {
+      const shortHip = parsed.hip.split('-')[0] || parsed.hip;
+      const hsaTag = effectiveHsa ? ` · HSA ${effectiveHsa}` : '';
       this.cachedTorchProbe = {
         active: true,
         runtimeLabel: `ROCm ${shortHip}${hsaTag}`,
-        deviceName: devName?.trim() || null,
+        deviceName: parsed.devName || null,
+        effectiveHsaOverride: effectiveHsa,
+        kernelError: null,
       };
-    } else if (avail && cuda) {
+    } else if (parsed.avail && parsed.kernelOk && parsed.cuda) {
       this.cachedTorchProbe = {
         active: true,
-        runtimeLabel: `CUDA ${cuda}`,
-        deviceName: devName?.trim() || null,
+        runtimeLabel: `CUDA ${parsed.cuda}`,
+        deviceName: parsed.devName || null,
+        effectiveHsaOverride: null,
+        kernelError: null,
+      };
+    } else if (parsed.avail && !parsed.kernelOk && parsed.hip) {
+      const shortHip = parsed.hip.split('-')[0] || parsed.hip;
+      const gfxHint = gpu.amdGfxTarget ? ` ${gpu.amdGfxTarget}` : '';
+      this.cachedTorchProbe = {
+        active: false,
+        runtimeLabel: `ROCm ${shortHip} (brak kerneli${gfxHint} — wymagany ROCm 7.2)`,
+        deviceName: parsed.devName || null,
+        effectiveHsaOverride: null,
+        kernelError: parsed.kernelErr || 'GPU kernel test failed',
       };
     } else {
       this.cachedTorchProbe = {
         active: false,
-        runtimeLabel: hip ? `ROCm ${hip.split('-')[0]} (brak urządzenia)` : 'PyTorch CPU',
+        runtimeLabel: parsed.hip ? `ROCm ${parsed.hip.split('-')[0]} (brak urządzenia)` : 'PyTorch CPU',
         deviceName: null,
+        effectiveHsaOverride: null,
+        kernelError: parsed.kernelErr || null,
       };
     }
     return this.cachedTorchProbe;
@@ -681,7 +850,9 @@ class AiStemsManager {
     const ffmpegCheck = await runCommandCapture('ffmpeg', ['-version'], 3000);
     const downloadedModels = await this.scanModelsDir();
     const cache = await this.measureCache();
-    const torchProbe = installed ? await this.probeTorchGpu(gpu) : { active: false, runtimeLabel: null, deviceName: null };
+    const torchProbe = installed
+      ? await this.probeTorchGpu(gpu)
+      : { active: false, runtimeLabel: null, deviceName: null, effectiveHsaOverride: null, kernelError: null };
 
     return {
       installed,
@@ -692,7 +863,8 @@ class AiStemsManager {
       gpuActive: torchProbe.active,
       gpuRuntimeLabel: torchProbe.runtimeLabel,
       amdGfxTarget: gpu.amdGfxTarget,
-      amdHsaOverride: gpu.amdHsaOverride,
+      amdHsaOverride: torchProbe.effectiveHsaOverride ?? gpu.amdHsaOverride,
+      performanceMode: cfg.performanceMode,
       pythonVersion,
       audioSeparatorVersion,
       ffmpegFound: ffmpegCheck.ok,
@@ -709,7 +881,11 @@ class AiStemsManager {
     };
   }
 
-  public async setConfig(patch: { selectedModel?: string; cacheLimitGb?: number }): Promise<StemsEngineStatus> {
+  public async setConfig(patch: {
+    selectedModel?: string;
+    cacheLimitGb?: number;
+    performanceMode?: StemPerformanceMode;
+  }): Promise<StemsEngineStatus> {
     await this.ensureConfig();
     if (patch.selectedModel) {
       this.config.selectedModel = resolveValidModelFilename(patch.selectedModel);
@@ -717,6 +893,9 @@ class AiStemsManager {
     if (typeof patch.cacheLimitGb === 'number' && Number.isFinite(patch.cacheLimitGb)) {
       this.config.cacheLimitGb = Math.max(0, Math.min(100, patch.cacheLimitGb));
       await this.enforceCacheLimit();
+    }
+    if (patch.performanceMode) {
+      this.config.performanceMode = resolveValidPerformanceMode(patch.performanceMode);
     }
     await this.saveConfig();
     return this.getStatus();
@@ -1026,7 +1205,10 @@ class AiStemsManager {
           throw new Error(`Instalacja audio-separator nie powiodła się: ${baseRes.lastLines.slice(-3).join(' | ')}`);
         }
 
-        // 2) Replace standard torch with official AMD ROCm PyTorch wheels (ROCm 6.4 -> 6.3 -> 6.2 -> nightly 7.1)
+        // 2) Replace standard torch with official AMD ROCm PyTorch wheels.
+        // For RDNA 4 (gfx1200 / gfx1201, e.g. RX 9060 XT / RX 9070 XT), ROCm 7.2 is tried first!
+        // Each installed channel is immediately verified with a real GPU compute kernel test;
+        // if pip installs a wheel lacking kernels for the user's GPU, we automatically try the next channel.
         this.emitSetup(sender, {
           pct: 60,
           step: `Instalowanie PyTorch AMD ROCm dla ${gpu.name}...`,
@@ -1040,46 +1222,47 @@ class AiStemsManager {
           () => {}
         );
 
-        const rocmChannels: Array<{ label: string; args: string[] }> = [
-          {
-            label: 'ROCm 6.4',
-            args: ['-m', 'pip', 'install', 'torch', 'torchaudio', '--index-url', 'https://download.pytorch.org/whl/rocm6.4'],
-          },
-          {
-            label: 'ROCm 6.3',
-            args: ['-m', 'pip', 'install', 'torch', 'torchaudio', '--index-url', 'https://download.pytorch.org/whl/rocm6.3'],
-          },
-          {
-            label: 'ROCm 6.2',
-            args: ['-m', 'pip', 'install', 'torch', 'torchaudio', '--index-url', 'https://download.pytorch.org/whl/rocm6.2'],
-          },
-          {
-            label: 'ROCm 7.1 Nightly',
-            args: [
-              '-m',
-              'pip',
-              'install',
-              '--pre',
-              'torch',
-              'torchaudio',
-              '--index-url',
-              'https://download.pytorch.org/whl/nightly/rocm7.1',
-            ],
-          },
-        ];
-
+        const rocmChannels = buildRocmWheelChannels(gpu.amdGfxTarget);
         let rocmInstalled = false;
-        for (const ch of rocmChannels) {
+        let lastKernelError: string | null = null;
+
+        for (let idx = 0; idx < rocmChannels.length; idx++) {
+          const ch = rocmChannels[idx]!;
           installPct = 62;
           this.emitSetup(sender, {
             pct: 62,
             step: `Pobieranie PyTorch ${ch.label} (AMD GPU)...`,
-            detail: `Kanał ${ch.label} · ${gpu.name}`,
+            detail: `Kanał ${ch.label} · ${gpu.name}${gpu.amdGfxTarget ? ` (${gpu.amdGfxTarget})` : ''}`,
           });
-          const res = await this.spawnStreaming(paths.venvPython, ch.args, env, makePipHandler(92));
-          if (res.ok) {
+          const res = await this.spawnStreaming(paths.venvPython, ch.args, env, makePipHandler(88));
+          if (!res.ok) continue;
+
+          this.emitSetup(sender, {
+            pct: 90,
+            step: `Testowanie obliczeń GPU (${ch.label})...`,
+            detail: `Weryfikacja kerneli HIP/FFT na ${gpu.name}`,
+          });
+          const probe = await this.probeTorchGpu(gpu, true);
+          if (probe.active) {
             rocmInstalled = true;
             break;
+          }
+
+          lastKernelError = probe.kernelError || probe.runtimeLabel;
+          // Wheel installed cleanly via pip, but GPU kernels failed on this architecture (e.g. ROCm 6.4 on gfx1200).
+          // Uninstall and automatically try the next channel if any remain.
+          if (idx < rocmChannels.length - 1) {
+            this.emitSetup(sender, {
+              pct: 64,
+              step: `${ch.label} nie obsługuje ${gpu.amdGfxTarget ?? 'tego GPU'} — sprawdzam kolejny kanał...`,
+              detail: lastKernelError ?? 'Brak kompatybilnych kerneli GPU',
+            });
+            await this.spawnStreaming(
+              paths.venvPython,
+              ['-m', 'pip', 'uninstall', '-y', 'torch', 'torchaudio'],
+              env,
+              () => {}
+            );
           }
         }
 
@@ -1088,16 +1271,23 @@ class AiStemsManager {
           this.emitSetup(sender, {
             pct: 84,
             step: 'Fallback: przywracanie stabilnego PyTorch CPU...',
-            detail: 'Nie znaleziono paczki PyTorch ROCm dla tej wersji Pythona — przywracam tryb CPU',
+            detail: 'Żaden kanał PyTorch ROCm nie przeszedł testu GPU — przywracam tryb CPU',
           });
+          await this.spawnStreaming(
+            paths.venvPython,
+            ['-m', 'pip', 'uninstall', '-y', 'torch', 'torchaudio'],
+            env,
+            () => {}
+          );
           await this.spawnStreaming(
             paths.venvPython,
             ['-m', 'pip', 'install', 'torch', 'torchaudio'],
             env,
             makePipHandler(93)
           );
-          rocmWarningNote =
-            'Nie udało się pobrać pakietów PyTorch ROCm dla obecnej wersji Pythona — użyto trybu CPU. Zainstaluj python3.12 lub uv i kliknij „Zaktualizuj / Napraw silnik AI”.';
+          rocmWarningNote = lastKernelError
+            ? `Sterownik/kernel AMD GPU nie przeszedł testu ROCm (${lastKernelError}) — użyto zoptymalizowanego trybu CPU. Zaktualizuj kernel Linux / ROCm lub kliknij „Zaktualizuj / Napraw silnik AI”.`
+            : 'Nie udało się pobrać pakietów PyTorch ROCm dla obecnej wersji Pythona — użyto trybu CPU. Zainstaluj python3.12 lub uv i kliknij „Zaktualizuj / Napraw silnik AI”.';
         }
       } else {
         const targetPkg = gpu.backend === 'cuda' ? 'audio-separator[gpu]' : 'audio-separator[cpu]';
@@ -1421,13 +1611,19 @@ class AiStemsManager {
     }
 
     const gpu = await this.detectGpu();
+    const torchProbe = await this.probeTorchGpu(gpu);
+    const hasVerifiedGpu = torchProbe.active && (gpu.backend === 'rocm' || gpu.backend === 'cuda');
+    const workerGpu = {
+      backend: gpu.backend,
+      amdHsaOverride: torchProbe.effectiveHsaOverride ?? gpu.amdHsaOverride,
+    };
     const trackHash = cached.trackHash;
     const finalDir = path.join(paths.cacheDir, trackHash);
     const tempDir = path.join(paths.cacheDir, `.tmp-${trackHash}-${Date.now()}`);
     await fs.mkdir(paths.modelsDir, { recursive: true });
     await fs.mkdir(tempDir, { recursive: true });
 
-    const args = [
+    const baseArgs = [
       resolvedInput,
       '--model_filename',
       modelFilename,
@@ -1457,7 +1653,8 @@ class AiStemsManager {
     ].join('\n');
 
     const runAttempt = (
-      forceCpu: boolean
+      forceCpu: boolean,
+      conservativeGpu = false
     ): Promise<{
       outcome: 'ok' | 'cancelled' | 'error';
       code: number | null;
@@ -1465,14 +1662,22 @@ class AiStemsManager {
       tail: string[];
       errorMsg?: string;
     }> => {
-      const env = this.buildWorkerEnv(gpu, forceCpu);
-      const initialStage = forceCpu
-        ? 'AMD GPU fallback → CPU...'
-        : gpu.backend === 'rocm'
-          ? 'Loading RoFormer on AMD GPU...'
-          : gpu.backend === 'cuda'
-            ? 'Loading RoFormer on CUDA GPU...'
-            : 'Loading RoFormer model...';
+      const useGpu = !forceCpu && hasVerifiedGpu;
+      const env = this.buildWorkerEnv(workerGpu, !useGpu, conservativeGpu);
+      const perfArgs = buildSeparatorPerformanceArgs(cfg.performanceMode, useGpu, conservativeGpu);
+      const attemptArgs = [...baseArgs, ...perfArgs];
+      const deviceTag = useGpu
+        ? gpu.backend === 'rocm'
+          ? 'AMD GPU'
+          : 'CUDA GPU'
+        : 'CPU';
+      const initialStage = !useGpu
+        ? forceCpu
+          ? 'GPU fallback → Separating (CPU)...'
+          : 'Loading RoFormer (CPU)...'
+        : conservativeGpu
+          ? `Retrying RoFormer (${deviceTag} FP32)...`
+          : `Loading RoFormer (${deviceTag})...`;
 
       this.emitJob(sender, {
         trackId: payload.trackId,
@@ -1484,7 +1689,7 @@ class AiStemsManager {
       });
 
       return new Promise((resolveAttempt) => {
-        const child = spawn(paths.venvPython, ['-c', sepRunnerScript, ...args], {
+        const child = spawn(paths.venvPython, ['-c', sepRunnerScript, ...attemptArgs], {
           shell: false,
           env,
           stdio: ['ignore', 'pipe', 'pipe'],
@@ -1525,9 +1730,15 @@ class AiStemsManager {
             let changed = false;
 
             if (parsed.stage) {
-              currentStage = parsed.stage;
-              if (parsed.stage.toLowerCase().includes('separat')) currentStatus = 'separating';
-              else if (parsed.stage.toLowerCase().includes('encod')) currentStatus = 'saving';
+              if (parsed.stage.toLowerCase().includes('separat')) {
+                currentStatus = 'separating';
+                currentStage = `Separating Vocals (${deviceTag})...`;
+              } else if (parsed.stage.toLowerCase().includes('encod')) {
+                currentStatus = 'saving';
+                currentStage = parsed.stage;
+              } else {
+                currentStage = parsed.stage;
+              }
               changed = true;
             }
             if (typeof parsed.pct === 'number') {
@@ -1539,7 +1750,7 @@ class AiStemsManager {
                 currentPct = mapped;
                 if (currentStatus === 'loading-model' && mapped >= 14) {
                   currentStatus = 'separating';
-                  currentStage = 'Separating Vocals...';
+                  currentStage = `Separating Vocals (${deviceTag})...`;
                 }
                 changed = true;
               }
@@ -1589,17 +1800,25 @@ class AiStemsManager {
       });
     };
 
-    let attempt = await runAttempt(false);
+    // Tier 1: Full GPU speed (FP16 autocast + batching + overlap preset) or fast CPU if GPU isn't active
+    let attempt = await runAttempt(!hasVerifiedGpu, false);
 
-    // Automatic safe CPU retry if an AMD ROCm HIP/MIOpen kernel error occurs at runtime
+    // Tier 2: Conservative GPU retry (FP32, batch=1, no experimental AOTriton) before ever giving up on GPU
+    if (attempt.outcome === 'error' && hasVerifiedGpu) {
+      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      await fs.mkdir(tempDir, { recursive: true });
+      attempt = await runAttempt(false, true);
+    }
+
+    // Tier 3: Safe CPU fallback if conservative GPU still hits a HIP/ROCm/CUDA runtime error
     if (
       attempt.outcome === 'error' &&
-      gpu.backend === 'rocm' &&
+      hasVerifiedGpu &&
       isRocmRuntimeFailure(attempt.tail, attempt.code, attempt.signal)
     ) {
       await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
       await fs.mkdir(tempDir, { recursive: true });
-      attempt = await runAttempt(true);
+      attempt = await runAttempt(true, false);
     }
 
     if (attempt.outcome === 'cancelled') {

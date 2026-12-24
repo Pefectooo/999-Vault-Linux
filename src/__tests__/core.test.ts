@@ -62,6 +62,8 @@ import {
   AVAILABLE_STEM_MODELS,
   DEFAULT_STEM_MODEL,
   buildBeartypeCompatPrelude,
+  buildRocmWheelChannels,
+  buildSeparatorPerformanceArgs,
   computeHsaOverrideForGfx,
   computeStemTrackHash,
   decodeKfdGfxTargetVersion,
@@ -70,6 +72,7 @@ import {
   parsePythonMajorMinor,
   parseWorkerProgressLine,
   resolveValidModelFilename,
+  resolveValidPerformanceMode,
 } from '../../electron/aiStems';
 import type { AudioTrack, GameSongRecord, TrackerCatalogSong } from '../types';
 
@@ -2184,6 +2187,52 @@ describe('Creative Studio & Cinema Upgrade', () => {
     expect(isRocmRuntimeFailure(['HSA_STATUS_ERROR_OUT_OF_RESOURCES'], 1, null)).toBe(true);
     expect(isRocmRuntimeFailure([], null, 'SIGSEGV')).toBe(true);
     expect(isRocmRuntimeFailure(['FileNotFoundError: missing.mp3'], 1, null)).toBe(false);
+
+    // RDNA 4 (RX 9060 XT gfx1200 / RX 9070 XT gfx1201) prioritizes ROCm 7.2 wheels first
+    const rdna4Channels = buildRocmWheelChannels('gfx1200');
+    expect(rdna4Channels[0]?.label).toBe('ROCm 7.2');
+    expect(rdna4Channels[0]?.args).toContain('https://download.pytorch.org/whl/rocm7.2');
+    expect(rdna4Channels[1]?.label).toBe('ROCm 7.2 Nightly');
+
+    const rdna2Channels = buildRocmWheelChannels('gfx1032');
+    expect(rdna2Channels[0]?.label).toBe('ROCm 6.4');
+    expect(rdna2Channels[1]?.label).toBe('ROCm 7.2');
+
+    // MDXC speed/quality flags
+    expect(resolveValidPerformanceMode('balanced')).toBe('balanced');
+    expect(resolveValidPerformanceMode('invalid')).toBe('fast');
+    expect(buildSeparatorPerformanceArgs('fast', true, false)).toEqual([
+      '--mdxc_batch_size',
+      '4',
+      '--mdxc_overlap',
+      '2',
+      '--use_autocast',
+    ]);
+    expect(buildSeparatorPerformanceArgs('balanced', true, false)).toEqual([
+      '--mdxc_batch_size',
+      '4',
+      '--mdxc_overlap',
+      '4',
+      '--use_autocast',
+    ]);
+    expect(buildSeparatorPerformanceArgs('studio', true, false)).toEqual([
+      '--mdxc_batch_size',
+      '2',
+      '--mdxc_overlap',
+      '8',
+    ]);
+    expect(buildSeparatorPerformanceArgs('fast', true, true)).toEqual([
+      '--mdxc_batch_size',
+      '1',
+      '--mdxc_overlap',
+      '2',
+    ]);
+    expect(buildSeparatorPerformanceArgs('fast', false, false)).toEqual([
+      '--mdxc_batch_size',
+      '1',
+      '--mdxc_overlap',
+      '2',
+    ]);
   });
 });
 

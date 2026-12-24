@@ -5,6 +5,7 @@ import { usePlayerStore } from './usePlayerStore';
 import { useUIStore } from './useUIStore';
 import type {
   AudioTrack,
+  StemPerformanceMode,
   StemPlaybackMode,
   StemsEngineStatus,
   StemsJobProgress,
@@ -41,6 +42,7 @@ interface StemsState {
   downloadModel: (modelFilename?: string) => Promise<boolean>;
   setSelectedModel: (modelFilename: string) => Promise<void>;
   setCacheLimitGb: (gb: number) => Promise<void>;
+  setPerformanceMode: (mode: StemPerformanceMode) => Promise<void>;
   clearCache: () => Promise<number>;
 
   checkTrackCached: (track: AudioTrack) => Promise<StemCacheEntry | null>;
@@ -174,6 +176,11 @@ export const useStemsStore = create<StemsState>((set, get) => ({
 
   setCacheLimitGb: async (gb) => {
     const status = await vaultApi.stems.setConfig({ cacheLimitGb: gb });
+    set({ status });
+  },
+
+  setPerformanceMode: async (mode) => {
+    const status = await vaultApi.stems.setConfig({ performanceMode: mode });
     set({ status });
   },
 

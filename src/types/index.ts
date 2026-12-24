@@ -885,6 +885,7 @@ export interface LyricsCacheEntry {
 }
 
 export type StemPlaybackMode = 'full' | 'acapella' | 'instrumental' | 'custom';
+export type StemPerformanceMode = 'fast' | 'balanced' | 'studio';
 
 export interface StemModelOption {
   id: string;
@@ -906,6 +907,7 @@ export interface StemsEngineStatus {
   gpuRuntimeLabel?: string | null;
   amdGfxTarget?: string | null;
   amdHsaOverride?: string | null;
+  performanceMode?: StemPerformanceMode;
   pythonVersion: string | null;
   audioSeparatorVersion: string | null;
   ffmpegFound: boolean;

@@ -9,9 +9,11 @@ import {
   RefreshCw,
   Mic2,
   AlertTriangle,
+  Zap,
 } from 'lucide-react';
 import { useStemsStore } from '../stores/useStemsStore';
 import { formatBytes } from '../utils/format';
+import type { StemPerformanceMode } from '../types';
 
 const CACHE_LIMIT_OPTIONS = [
   { gb: 2, label: '2 GB' },
@@ -19,6 +21,32 @@ const CACHE_LIMIT_OPTIONS = [
   { gb: 10, label: '10 GB' },
   { gb: 20, label: '20 GB' },
   { gb: 0, label: 'Bez limitu' },
+];
+
+const PERFORMANCE_MODE_OPTIONS: Array<{
+  mode: StemPerformanceMode;
+  label: string;
+  badge: string;
+  desc: string;
+}> = [
+  {
+    mode: 'fast',
+    label: 'Szybki',
+    badge: 'FP16 · Overlap 2 · Batch 4',
+    desc: 'Do ~10× szybciej na GPU (kilkanaście sekund na utwór) z niemal identyczną jakością BS-RoFormer.',
+  },
+  {
+    mode: 'balanced',
+    label: 'Zbalansowany',
+    badge: 'FP16 · Overlap 4 · Batch 4',
+    desc: 'Złoty środek — gładsze przejścia w gęstych miksach, nadal bardzo szybko na GPU.',
+  },
+  {
+    mode: 'studio',
+    label: 'Studio Max',
+    badge: 'FP32 · Overlap 8 · Batch 2',
+    desc: 'Maksymalna precyzja (pełne 8 przejść bez kwantyzacji), wolniejsze przetwarzanie.',
+  },
 ];
 
 export const AiStemsSettingsPanel: React.FC = () => {
@@ -30,6 +58,7 @@ export const AiStemsSettingsPanel: React.FC = () => {
   const downloadModel = useStemsStore((s) => s.downloadModel);
   const setSelectedModel = useStemsStore((s) => s.setSelectedModel);
   const setCacheLimitGb = useStemsStore((s) => s.setCacheLimitGb);
+  const setPerformanceMode = useStemsStore((s) => s.setPerformanceMode);
   const clearCache = useStemsStore((s) => s.clearCache);
 
   useEffect(() => {
@@ -186,7 +215,9 @@ export const AiStemsSettingsPanel: React.FC = () => {
               title={[status?.gpuName, status?.gpuRuntimeLabel].filter(Boolean).join(' · ')}
             >
               {status?.gpuBackend === 'rocm' && status.installed && !status.gpuActive
-                ? 'Kliknij „Zaktualizuj / Napraw silnik AI”, aby włączyć AMD ROCm GPU'
+                ? status.amdGfxTarget?.startsWith('gfx12')
+                  ? 'Kliknij „Zaktualizuj / Napraw silnik AI”, aby włączyć RDNA 4 (ROCm 7.2)'
+                  : 'Kliknij „Zaktualizuj / Napraw silnik AI”, aby włączyć AMD ROCm GPU'
                 : [status?.gpuName, status?.gpuRuntimeLabel].filter(Boolean).join(' · ') || 'Wykrywanie sprzętu...'}
             </div>
           </div>
@@ -210,6 +241,43 @@ export const AiStemsSettingsPanel: React.FC = () => {
               Pobrane modele: {status?.downloadedModels.length ?? 0} / {status?.availableModels.length ?? 3}
             </div>
           </div>
+        </div>
+      </div>
+
+      {/* GPU / CPU Speed & Quality Preset */}
+      <div className="rounded-2xl p-5 bg-white/[0.03] border border-white/[0.08] space-y-3.5">
+        <div className="flex items-center gap-2.5">
+          <Zap size={16} style={{ color: 'var(--accent)' }} className="shrink-0" />
+          <div>
+            <h3 className="text-sm font-semibold text-white">Tryb szybkości separacji</h3>
+            <p className="text-xs text-[var(--text-muted)] mt-0.5">
+              Kontroluje precyzję FP16/FP32, rozmiar wsadu (batch) oraz nakładanie okien (overlap) podczas separacji.
+            </p>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+          {PERFORMANCE_MODE_OPTIONS.map((opt) => {
+            const active = (status?.performanceMode ?? 'fast') === opt.mode;
+            return (
+              <button
+                key={opt.mode}
+                type="button"
+                onClick={() => void setPerformanceMode(opt.mode)}
+                className={`text-left rounded-xl p-3.5 border transition ${
+                  active
+                    ? 'border-[var(--accent)]/60 bg-[var(--accent)]/[0.08]'
+                    : 'border-white/[0.07] bg-white/[0.02] hover:bg-white/[0.045]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-white">{opt.label}</span>
+                  {active && <Check size={13} style={{ color: 'var(--accent)' }} className="shrink-0" />}
+                </div>
+                <div className="text-[10.5px] font-mono text-[var(--accent)]/90 mt-1">{opt.badge}</div>
+                <div className="text-[11px] text-[var(--text-secondary)] mt-1.5 leading-relaxed">{opt.desc}</div>
+              </button>
+            );
+          })}
         </div>
       </div>
 

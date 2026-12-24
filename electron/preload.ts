@@ -162,8 +162,11 @@ const vaultApi = {
       ipcRenderer.invoke('stems:installEngine'),
     downloadModel: (modelFilename?: string): Promise<{ ok: boolean; error?: string; status: StemsEngineStatus }> =>
       ipcRenderer.invoke('stems:downloadModel', modelFilename),
-    setConfig: (patch: { selectedModel?: string; cacheLimitGb?: number }): Promise<StemsEngineStatus> =>
-      ipcRenderer.invoke('stems:setConfig', patch),
+    setConfig: (patch: {
+      selectedModel?: string;
+      cacheLimitGb?: number;
+      performanceMode?: 'fast' | 'balanced' | 'studio';
+    }): Promise<StemsEngineStatus> => ipcRenderer.invoke('stems:setConfig', patch),
     clearCache: (): Promise<{ freedBytes: number; status: StemsEngineStatus }> =>
       ipcRenderer.invoke('stems:clearCache'),
     checkCached: (

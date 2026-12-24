@@ -243,6 +243,8 @@ export interface CoverSaveResult {
   filePath: string;
 }
 
+export type StemPerformanceMode = 'fast' | 'balanced' | 'studio';
+
 export interface StemModelOption {
   id: string;
   filename: string;
@@ -263,6 +265,7 @@ export interface StemsEngineStatus {
   gpuRuntimeLabel?: string | null;
   amdGfxTarget?: string | null;
   amdHsaOverride?: string | null;
+  performanceMode?: StemPerformanceMode;
   pythonVersion: string | null;
   audioSeparatorVersion: string | null;
   ffmpegFound: boolean;

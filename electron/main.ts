@@ -577,8 +577,10 @@ function registerIpcHandlers(): void {
     aiStemsManager.downloadModel(event.sender, modelFilename)
   );
 
-  ipcMain.handle('stems:setConfig', (_e, patch: { selectedModel?: string; cacheLimitGb?: number }) =>
-    aiStemsManager.setConfig(patch)
+  ipcMain.handle(
+    'stems:setConfig',
+    (_e, patch: { selectedModel?: string; cacheLimitGb?: number; performanceMode?: 'fast' | 'balanced' | 'studio' }) =>
+      aiStemsManager.setConfig(patch)
   );
 
   ipcMain.handle('stems:clearCache', () => aiStemsManager.clearCache());

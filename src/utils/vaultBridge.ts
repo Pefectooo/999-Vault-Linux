@@ -139,7 +139,11 @@ export interface VaultBridgeApi {
     getStatus: () => Promise<StemsEngineStatus>;
     installEngine: () => Promise<{ ok: boolean; error?: string; status: StemsEngineStatus }>;
     downloadModel: (modelFilename?: string) => Promise<{ ok: boolean; error?: string; status: StemsEngineStatus }>;
-    setConfig: (patch: { selectedModel?: string; cacheLimitGb?: number }) => Promise<StemsEngineStatus>;
+    setConfig: (patch: {
+      selectedModel?: string;
+      cacheLimitGb?: number;
+      performanceMode?: 'fast' | 'balanced' | 'studio';
+    }) => Promise<StemsEngineStatus>;
     clearCache: () => Promise<{ freedBytes: number; status: StemsEngineStatus }>;
     checkCached: (
       filePath: string,
@@ -483,6 +487,7 @@ const browserFallbackApi: VaultBridgeApi = {
       cacheBytes: 0,
       cacheCount: 0,
       cacheLimitGb: 5,
+      performanceMode: 'fast',
       error: null,
     }),
     installEngine: async () => ({
