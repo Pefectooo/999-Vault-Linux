@@ -61,7 +61,9 @@ import {
 import {
   AVAILABLE_STEM_MODELS,
   DEFAULT_STEM_MODEL,
+  buildBeartypeCompatPrelude,
   computeStemTrackHash,
+  normalizeAudioSeparatorVersion,
   parseWorkerProgressLine,
   resolveValidModelFilename,
 } from '../../electron/aiStems';
@@ -2147,6 +2149,14 @@ describe('Creative Studio & Cinema Upgrade', () => {
       pct: 94,
       stage: 'Encoding isolated stems...',
     });
+
+    expect(normalizeAudioSeparatorVersion('audio-separator 0.49.2\n')).toBe('0.49.2');
+    expect(normalizeAudioSeparatorVersion('0.49.2')).toBe('0.49.2');
+    expect(normalizeAudioSeparatorVersion('')).toBe('installed');
+
+    const prelude = buildBeartypeCompatPrelude();
+    expect(prelude).toContain('sys.version_info >= (3, 14)');
+    expect(prelude).toContain('_bt.beartype = _safe_beartype');
   });
 });
 

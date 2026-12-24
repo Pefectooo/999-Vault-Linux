@@ -131,6 +131,50 @@ export function parseWorkerProgressLine(line: string): { pct?: number; stage?: s
   return {};
 }
 
+export function normalizeAudioSeparatorVersion(raw: string): string {
+  const firstLine = raw.split('\n')[0]?.trim() || '';
+  const cleaned = firstLine.replace(/^audio[-_\s]?separator\s+/i, '').trim();
+  return cleaned || 'installed';
+}
+
+/**
+ * Python 3.14 (PEP 649) breaks @beartype on BSRoformer/MelBandRoformer.__init__
+ * (`collections.abc.Callable | None` union annotation). Patching beartype before
+ * importing audio_separator lets RoFormer models load & separate cleanly on
+ * rolling Linux distros (Arch, CachyOS, Fedora) without downgrading Python.
+ */
+export function buildBeartypeCompatPrelude(): string {
+  return [
+    'import sys',
+    'try:',
+    '    import beartype as _bt',
+    '    _orig_bt = _bt.beartype',
+    '    _py314_plus = sys.version_info >= (3, 14)',
+    '    def _safe_beartype(obj=None, *args, **kwargs):',
+    '        if _py314_plus:',
+    '            return obj if obj is not None else (lambda target: target)',
+    '        if obj is not None:',
+    '            try:',
+    '                return _orig_bt(obj, *args, **kwargs)',
+    '            except Exception:',
+    '                return obj',
+    '        def _dec(target):',
+    '            try:',
+    '                return _orig_bt(*args, **kwargs)(target)',
+    '            except Exception:',
+    '                return target',
+    '        return _dec',
+    '    _bt.beartype = _safe_beartype',
+    '    try:',
+    '        import beartype._decor.decorcache as _bt_dc',
+    '        _bt_dc.beartype = _safe_beartype',
+    '    except Exception:',
+    '        pass',
+    'except Exception:',
+    '    pass',
+  ].join('\n');
+}
+
 async function fileExists(p: string): Promise<boolean> {
   try {
     await fs.access(p);
@@ -382,7 +426,7 @@ class AiStemsManager {
       const sepRes = await runCommandCapture(paths.venvSeparator, ['--version'], 5000);
       if (sepRes.ok) {
         installed = true;
-        audioSeparatorVersion = (sepRes.stdout || sepRes.stderr).split('\n')[0]?.trim() || 'installed';
+        audioSeparatorVersion = normalizeAudioSeparatorVersion(sepRes.stdout || sepRes.stderr);
       } else if (hasPython) {
         // Fallback check via python module import
         const modRes = await runCommandCapture(
@@ -392,7 +436,7 @@ class AiStemsManager {
         );
         if (modRes.ok) {
           installed = true;
-          audioSeparatorVersion = modRes.stdout.trim() || 'installed';
+          audioSeparatorVersion = normalizeAudioSeparatorVersion(modRes.stdout);
         }
       }
     }
@@ -524,8 +568,26 @@ class AiStemsManager {
         error: null,
       });
 
-      const pyCheck = await runCommandCapture('python3', ['--version'], 4000);
-      if (!pyCheck.ok) {
+      // Prefer battle-tested Python 3.12/3.11/3.13 if installed alongside system python3 (e.g. Python 3.14 on Arch)
+      const pyCandidates = ['python3.12', 'python3.11', 'python3.13', 'python3.10', 'python3'];
+      let chosenPython: string | null = null;
+      let chosenVersion = '';
+      for (const candidate of pyCandidates) {
+        const pyCheck = await runCommandCapture(candidate, ['--version'], 3500);
+        if (pyCheck.ok) {
+          const venvCheck = await runCommandCapture(candidate, ['-m', 'venv', '--help'], 3500);
+          if (venvCheck.ok) {
+            chosenPython = candidate;
+            chosenVersion = (pyCheck.stdout || pyCheck.stderr).trim();
+            break;
+          }
+          if (!chosenPython) {
+            chosenPython = candidate;
+            chosenVersion = (pyCheck.stdout || pyCheck.stderr).trim();
+          }
+        }
+      }
+      if (!chosenPython) {
         throw new Error('Nie znaleziono Python 3 (python3). Zainstaluj pakiet python3 oraz python3-venv w systemie Linux.');
       }
 
@@ -533,7 +595,7 @@ class AiStemsManager {
       this.emitSetup(sender, {
         pct: 14,
         step: gpu.backend === 'cuda' ? `Wykryto GPU CUDA: ${gpu.name}` : `Tryb wielowątkowy CPU: ${gpu.name}`,
-        detail: `Tworzenie izolowanego środowiska venv w ${paths.venvDir}`,
+        detail: `${chosenVersion} · Tworzenie izolowanego środowiska venv w ${paths.venvDir}`,
       });
 
       await fs.mkdir(paths.configDir, { recursive: true });
@@ -541,7 +603,7 @@ class AiStemsManager {
       await fs.mkdir(paths.cacheDir, { recursive: true });
 
       if (!(await fileExists(paths.venvPython))) {
-        const venvRes = await this.spawnStreaming('python3', ['-m', 'venv', paths.venvDir], env, (line) => {
+        const venvRes = await this.spawnStreaming(chosenPython, ['-m', 'venv', paths.venvDir], env, (line) => {
           this.emitSetup(sender, { detail: line.slice(0, 120) });
         });
         if (!venvRes.ok) {
@@ -697,8 +759,9 @@ class AiStemsManager {
       });
 
       // Safe argv-passed Python loader using official audio_separator Separator API
+      // with Python 3.14 @beartype compatibility shim applied before import
       const pyScript = [
-        'import sys',
+        buildBeartypeCompatPrelude(),
         'from audio_separator.separator import Separator',
         'models_dir = sys.argv[1]',
         'model_name = sys.argv[2]',
@@ -868,7 +931,7 @@ class AiStemsManager {
     }
 
     const paths = getAiStemsPaths();
-    if (!(await fileExists(paths.venvSeparator))) {
+    if (!(await fileExists(paths.venvPython)) || !(await fileExists(paths.venvSeparator))) {
       const errState: StemsJobProgress = {
         trackId: payload.trackId,
         status: 'error',
@@ -936,8 +999,23 @@ class AiStemsManager {
       modelFilename,
     });
 
+    // Launch audio-separator CLI via venv Python with Python 3.14 @beartype compatibility shim
+    const sepRunnerScript = [
+      buildBeartypeCompatPrelude(),
+      'import importlib.metadata',
+      'sys.argv = ["audio-separator", *sys.argv[1:]]',
+      '_eps = importlib.metadata.entry_points(group="console_scripts")',
+      '_ep = next((e for e in _eps if e.name == "audio-separator"), None)',
+      'if _ep is not None:',
+      '    _ret = _ep.load()()',
+      '    sys.exit(_ret if isinstance(_ret, int) else 0)',
+      'from audio_separator.utils.cli import main as _cli_main',
+      '_ret = _cli_main()',
+      'sys.exit(_ret if isinstance(_ret, int) else 0)',
+    ].join('\n');
+
     return new Promise<StemsJobProgress>((resolve) => {
-      const child = spawn(paths.venvSeparator, args, {
+      const child = spawn(paths.venvPython, ['-c', sepRunnerScript, ...args], {
         shell: false,
         env,
         stdio: ['ignore', 'pipe', 'pipe'],

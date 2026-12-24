@@ -47,7 +47,7 @@ A native Linux desktop audio player, studio DSP workstation, and archive compani
 
 - **Linux** (X11 or Wayland)
 - **Node.js 20+** and **npm**
-- *(Optional, for AI Vocal Isolator)* **Python 3.10+**, `python3-venv`, and `ffmpeg` (CUDA GPU recommended, multi-core CPU supported)
+- *(Optional, for AI Vocal Isolator)* **Python 3.10–3.14** (includes automatic Python 3.14 RoFormer compatibility for Arch/rolling distros), `python3-venv`, and `ffmpeg` (CUDA GPU recommended, multi-core CPU supported)
 
 ---
 
