@@ -259,6 +259,10 @@ export interface StemsEngineStatus {
   downloadingModel: boolean;
   gpuBackend: 'cuda' | 'rocm' | 'cpu';
   gpuName: string | null;
+  gpuActive?: boolean;
+  gpuRuntimeLabel?: string | null;
+  amdGfxTarget?: string | null;
+  amdHsaOverride?: string | null;
   pythonVersion: string | null;
   audioSeparatorVersion: string | null;
   ffmpegFound: boolean;

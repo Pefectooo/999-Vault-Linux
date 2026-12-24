@@ -62,8 +62,12 @@ import {
   AVAILABLE_STEM_MODELS,
   DEFAULT_STEM_MODEL,
   buildBeartypeCompatPrelude,
+  computeHsaOverrideForGfx,
   computeStemTrackHash,
+  decodeKfdGfxTargetVersion,
+  isRocmRuntimeFailure,
   normalizeAudioSeparatorVersion,
+  parsePythonMajorMinor,
   parseWorkerProgressLine,
   resolveValidModelFilename,
 } from '../../electron/aiStems';
@@ -2157,6 +2161,29 @@ describe('Creative Studio & Cinema Upgrade', () => {
     const prelude = buildBeartypeCompatPrelude();
     expect(prelude).toContain('sys.version_info >= (3, 14)');
     expect(prelude).toContain('_bt.beartype = _safe_beartype');
+
+    // AMD ROCm KFD gfx decoding & HSA override mapping
+    expect(decodeKfdGfxTargetVersion(100302)).toBe('gfx1032');
+    expect(decodeKfdGfxTargetVersion(110001)).toBe('gfx1101');
+    expect(decodeKfdGfxTargetVersion(120001)).toBe('gfx1201');
+    expect(decodeKfdGfxTargetVersion(90010)).toBe('gfx90a');
+    expect(decodeKfdGfxTargetVersion(0)).toBeNull();
+
+    expect(computeHsaOverrideForGfx('gfx1031')).toBe('10.3.0');
+    expect(computeHsaOverrideForGfx('gfx1032')).toBe('10.3.0');
+    expect(computeHsaOverrideForGfx('gfx1101')).toBe('11.0.0');
+    expect(computeHsaOverrideForGfx('gfx1102')).toBe('11.0.0');
+    expect(computeHsaOverrideForGfx('gfx1030')).toBeNull();
+    expect(computeHsaOverrideForGfx('gfx1100')).toBeNull();
+    expect(computeHsaOverrideForGfx('gfx1201')).toBeNull();
+
+    expect(parsePythonMajorMinor('Python 3.14.10')).toEqual({ major: 3, minor: 14 });
+    expect(parsePythonMajorMinor('3.12.7')).toEqual({ major: 3, minor: 12 });
+
+    expect(isRocmRuntimeFailure(['RuntimeError: HIP error: hipErrorNoBinaryForGpu'], 1, null)).toBe(true);
+    expect(isRocmRuntimeFailure(['HSA_STATUS_ERROR_OUT_OF_RESOURCES'], 1, null)).toBe(true);
+    expect(isRocmRuntimeFailure([], null, 'SIGSEGV')).toBe(true);
+    expect(isRocmRuntimeFailure(['FileNotFoundError: missing.mp3'], 1, null)).toBe(false);
   });
 });
 

@@ -146,19 +146,48 @@ export const AiStemsSettingsPanel: React.FC = () => {
         {/* Hardware & Paths Info Grid */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1 text-xs">
           <div className="rounded-xl p-3 bg-white/[0.025] border border-white/[0.06]">
-            <div className="text-[11px] text-[var(--text-muted)] flex items-center gap-1.5">
-              <Cpu size={12} />
-              <span>Akceleracja sprzętowa</span>
+            <div className="text-[11px] text-[var(--text-muted)] flex items-center justify-between gap-1.5">
+              <span className="flex items-center gap-1.5">
+                <Cpu size={12} />
+                <span>Akceleracja sprzętowa</span>
+              </span>
+              {status?.installed && (
+                <span
+                  className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md"
+                  style={
+                    status.gpuActive
+                      ? {
+                          background: 'color-mix(in srgb, var(--accent) 18%, transparent)',
+                          color: 'var(--accent)',
+                        }
+                      : {
+                          background: 'rgba(255,255,255,0.06)',
+                          color: 'var(--text-muted)',
+                        }
+                  }
+                >
+                  {status.gpuActive ? 'GPU Aktywne' : 'CPU'}
+                </span>
+              )}
             </div>
             <div className="text-white font-medium mt-1 truncate">
               {status?.gpuBackend === 'cuda'
-                ? 'NVIDIA CUDA GPU'
+                ? status.gpuActive
+                  ? 'NVIDIA CUDA GPU'
+                  : 'NVIDIA GPU (Tryb CPU)'
                 : status?.gpuBackend === 'rocm'
-                  ? 'AMD GPU / CPU Fallback'
+                  ? status.gpuActive
+                    ? 'AMD ROCm GPU'
+                    : 'AMD GPU (Tryb CPU)'
                   : 'Wielowątkowe CPU'}
             </div>
-            <div className="text-[11px] text-[var(--text-muted)] mt-0.5 truncate">
-              {status?.gpuName ?? 'Wykrywanie sprzętu...'}
+            <div
+              className="text-[11px] text-[var(--text-muted)] mt-0.5 truncate"
+              title={[status?.gpuName, status?.gpuRuntimeLabel].filter(Boolean).join(' · ')}
+            >
+              {status?.gpuBackend === 'rocm' && status.installed && !status.gpuActive
+                ? 'Kliknij „Zaktualizuj / Napraw silnik AI”, aby włączyć AMD ROCm GPU'
+                : [status?.gpuName, status?.gpuRuntimeLabel].filter(Boolean).join(' · ') || 'Wykrywanie sprzętu...'}
             </div>
           </div>
 

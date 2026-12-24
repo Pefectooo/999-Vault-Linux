@@ -12,7 +12,7 @@ A native Linux desktop audio player, studio DSP workstation, and archive compani
 - **10-Band Parametric Equalizer & Slowed + Reverb DSP** with procedural convolution reverb, customizable speed/decay/wet mix, and per-device audio output routing.
 
 ### AI Vocal Isolator (BS-RoFormer / Mel-Band RoFormer)
-- **One-click Linux setup** in **Settings → AI Stems**: automatically provisions an isolated Python `venv` in `~/.config/999-vault-linux/venv`, detects NVIDIA CUDA GPUs (`nvidia-smi`) with automatic multi-threaded CPU fallback, and downloads RoFormer weights to `~/.config/999-vault-linux/models/`.
+- **One-click Linux setup** in **Settings → AI Stems**: automatically provisions an isolated Python `venv` in `~/.config/999-vault-linux/venv`, detects **NVIDIA CUDA** and **AMD ROCm GPUs** (with automatic `HSA_OVERRIDE_GFX_VERSION` for RDNA2/RDNA3 consumer cards, automatic Python 3.12 provisioning on Python 3.14 distros, and safe multi-threaded CPU fallback), and downloads RoFormer weights to `~/.config/999-vault-linux/models/`.
 - **Non-blocking background separation** with live percentage progress while your current track continues playing uninterrupted.
 - **Millisecond-accurate dual-stem playback** seamlessly switches the active song into phase-locked Vocals + Instrumental Web Audio tracks routed through the full DSP chain (Slowed + Reverb, 10-band EQ, Studio FX, and KaraokeClock).
 - **Apple Music Sing-style controls** available in the Player Bar, Fullscreen Karaoke, and Studio FX Lab: quick **Full Mix / Acapella / Instrumental** modes, smooth **0–100% Vocal Volume** slider, instant local FLAC stem caching (`~/.cache/999-vault/stems/<hash>/`) with configurable cache cap & cleanup, and **Export Isolated Vocals / Instrumental** from any track's right-click menu.
@@ -47,7 +47,7 @@ A native Linux desktop audio player, studio DSP workstation, and archive compani
 
 - **Linux** (X11 or Wayland)
 - **Node.js 20+** and **npm**
-- *(Optional, for AI Vocal Isolator)* **Python 3.10–3.14** (includes automatic Python 3.14 RoFormer compatibility for Arch/rolling distros), `python3-venv`, and `ffmpeg` (CUDA GPU recommended, multi-core CPU supported)
+- *(Optional, for AI Vocal Isolator)* **Python 3.10–3.14** (automatic Python 3.12 provisioning for GPU wheels + Python 3.14 RoFormer compatibility), `python3-venv`, and `ffmpeg` (**NVIDIA CUDA** & **AMD ROCm** GPU acceleration supported, with multi-core CPU fallback)
 
 ---
 

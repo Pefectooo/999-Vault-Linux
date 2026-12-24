@@ -61,16 +61,19 @@ interface StemCacheMeta {
 export function getAiStemsPaths(): {
   configDir: string;
   venvDir: string;
+  toolsVenvDir: string;
   modelsDir: string;
   cacheDir: string;
   configPath: string;
   venvPython: string;
   venvPip: string;
   venvSeparator: string;
+  toolsUvBin: string;
 } {
   const home = os.homedir();
   const configDir = path.join(home, '.config', '999-vault-linux');
   const venvDir = path.join(configDir, 'venv');
+  const toolsVenvDir = path.join(configDir, 'tools-venv');
   const modelsDir = path.join(configDir, 'models');
   const cacheDir = path.join(home, '.cache', '999-vault', 'stems');
   const binDir = process.platform === 'win32' ? 'Scripts' : 'bin';
@@ -78,12 +81,14 @@ export function getAiStemsPaths(): {
   return {
     configDir,
     venvDir,
+    toolsVenvDir,
     modelsDir,
     cacheDir,
     configPath: path.join(configDir, 'ai-stems-config.json'),
     venvPython: path.join(venvDir, binDir, `python${ext}`),
     venvPip: path.join(venvDir, binDir, `pip${ext}`),
     venvSeparator: path.join(venvDir, binDir, `audio-separator${ext}`),
+    toolsUvBin: path.join(toolsVenvDir, binDir, `uv${ext}`),
   };
 }
 
@@ -175,6 +180,57 @@ export function buildBeartypeCompatPrelude(): string {
   ].join('\n');
 }
 
+export function parsePythonMajorMinor(versionStr: string | null | undefined): { major: number; minor: number } | null {
+  if (!versionStr) return null;
+  const m = versionStr.match(/(\d+)\.(\d+)/);
+  if (!m) return null;
+  return { major: parseInt(m[1]!, 10), minor: parseInt(m[2]!, 10) };
+}
+
+/**
+ * Decodes Linux KFD sysfs `gfx_target_version` integer (e.g. 100302 -> "gfx1032",
+ * 110001 -> "gfx1101", 120001 -> "gfx1201", 90010 -> "gfx90a").
+ */
+export function decodeKfdGfxTargetVersion(numeric: number): string | null {
+  if (!Number.isFinite(numeric) || numeric < 80000) return null;
+  const major = Math.floor(numeric / 10000);
+  const minor = Math.floor((numeric % 10000) / 100);
+  const stepping = numeric % 100;
+  return `gfx${major}${minor}${stepping.toString(16)}`;
+}
+
+/**
+ * Maps consumer AMD RDNA1/RDNA2/RDNA3 GFX architectures that lack dedicated
+ * prebuilt ROCm kernels to their nearest binary-compatible HSA override target.
+ */
+export function computeHsaOverrideForGfx(gfxTarget: string | null | undefined): string | null {
+  if (!gfxTarget) return null;
+  const g = gfxTarget.trim().toLowerCase();
+  // RDNA2 consumer GPUs (RX 6700 XT gfx1031, RX 6600/6650 XT gfx1032, RX 6500 XT gfx1034, RDNA2 iGPUs) & RDNA1
+  if (/^gfx103[1-6]$/.test(g) || /^gfx101[0-2]$/.test(g)) {
+    return '10.3.0';
+  }
+  // RDNA3 consumer GPUs (RX 7700/7800 XT gfx1101, RX 7600 gfx1102, RDNA3 iGPUs gfx1103)
+  if (/^gfx110[1-3]$/.test(g)) {
+    return '11.0.0';
+  }
+  // Natively compiled in ROCm 6.2-6.4+: gfx1030, gfx1100, gfx1200, gfx1201, gfx908, gfx90a, gfx942
+  return null;
+}
+
+export function isRocmRuntimeFailure(
+  lines: string[],
+  code: number | null,
+  signal: NodeJS.Signals | null
+): boolean {
+  if (signal === 'SIGSEGV' || signal === 'SIGABRT' || signal === 'SIGILL') return true;
+  if (code === 134 || code === 139) return true;
+  const joined = lines.join('\n');
+  return /hipError|HSA_STATUS_ERROR|miopen|rocblas|invalid device function|no kernel image is available|memory access fault|segmentation fault|rocm.*error/i.test(
+    joined
+  );
+}
+
 async function fileExists(p: string): Promise<boolean> {
   try {
     await fs.access(p);
@@ -187,13 +243,18 @@ async function fileExists(p: string): Promise<boolean> {
 function runCommandCapture(
   cmd: string,
   args: string[],
-  timeoutMs = 8000
+  timeoutMs = 8000,
+  env?: NodeJS.ProcessEnv
 ): Promise<{ ok: boolean; code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
     let settled = false;
-    const child = spawn(cmd, args, { shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(cmd, args, {
+      shell: false,
+      env: env ?? process.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
 
     const timer = setTimeout(() => {
       if (!settled) {
@@ -236,7 +297,17 @@ class AiStemsManager {
   private installing = false;
   private downloadingModel = false;
   private activeJob: { trackId: string; trackHash: string; child: ChildProcess } | null = null;
-  private cachedGpu: { backend: 'cuda' | 'rocm' | 'cpu'; name: string | null } | null = null;
+  private cachedGpu: {
+    backend: 'cuda' | 'rocm' | 'cpu';
+    name: string | null;
+    amdGfxTarget: string | null;
+    amdHsaOverride: string | null;
+  } | null = null;
+  private cachedTorchProbe: {
+    active: boolean;
+    runtimeLabel: string | null;
+    deviceName: string | null;
+  } | null = null;
   private setupProgress: StemsSetupProgress = {
     active: false,
     kind: 'idle',
@@ -288,32 +359,198 @@ class AiStemsManager {
     }
   }
 
-  private async detectGpu(): Promise<{ backend: 'cuda' | 'rocm' | 'cpu'; name: string | null }> {
+  private buildWorkerEnv(
+    gpu: { backend: 'cuda' | 'rocm' | 'cpu'; amdHsaOverride: string | null },
+    forceCpu = false
+  ): NodeJS.ProcessEnv {
+    const cpuCount = Math.max(2, os.cpus().length - 1);
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      PYTHONUNBUFFERED: '1',
+      OMP_NUM_THREADS: String(cpuCount),
+      MKL_NUM_THREADS: String(cpuCount),
+      TORCH_NUM_THREADS: String(cpuCount),
+    };
+    if (forceCpu) {
+      env.HIP_VISIBLE_DEVICES = '-1';
+      env.ROCR_VISIBLE_DEVICES = '-1';
+      env.CUDA_VISIBLE_DEVICES = '';
+      return env;
+    }
+    if (gpu.backend === 'rocm') {
+      env.MIOPEN_FIND_MODE = 'FAST';
+      env.PYTORCH_TUNABLEOP_ENABLED = '0';
+      if (gpu.amdHsaOverride && !process.env.HSA_OVERRIDE_GFX_VERSION) {
+        env.HSA_OVERRIDE_GFX_VERSION = gpu.amdHsaOverride;
+      }
+    }
+    return env;
+  }
+
+  private async readKfdAmdGfxTarget(): Promise<string | null> {
+    const kfdBase = '/sys/class/kfd/kfd/topology/nodes';
+    try {
+      const nodes = await fs.readdir(kfdBase);
+      let bestSimd = 0;
+      let bestGfx: string | null = null;
+      for (const node of nodes) {
+        const propsPath = path.join(kfdBase, node, 'properties');
+        const text = await fs.readFile(propsPath, 'utf8').catch(() => '');
+        if (!text) continue;
+        const simdMatch = text.match(/^simd_count\s+(\d+)/m);
+        const gfxMatch = text.match(/^gfx_target_version\s+(\d+)/m);
+        const simd = simdMatch ? parseInt(simdMatch[1]!, 10) : 0;
+        const gfxNum = gfxMatch ? parseInt(gfxMatch[1]!, 10) : 0;
+        if (simd > 0 && gfxNum >= 80000) {
+          const decoded = decodeKfdGfxTargetVersion(gfxNum);
+          if (decoded && simd >= bestSimd) {
+            bestSimd = simd;
+            bestGfx = decoded;
+          }
+        }
+      }
+      return bestGfx;
+    } catch {
+      return null;
+    }
+  }
+
+  private async detectGpu(): Promise<{
+    backend: 'cuda' | 'rocm' | 'cpu';
+    name: string | null;
+    amdGfxTarget: string | null;
+    amdHsaOverride: string | null;
+  }> {
     if (this.cachedGpu) return this.cachedGpu;
 
     // 1. NVIDIA CUDA
     const nv = await runCommandCapture('nvidia-smi', ['--query-gpu=name', '--format=csv,noheader'], 3500);
     if (nv.ok && nv.stdout) {
       const gpuName = nv.stdout.split('\n')[0]?.trim() || 'NVIDIA CUDA GPU';
-      this.cachedGpu = { backend: 'cuda', name: gpuName };
+      this.cachedGpu = { backend: 'cuda', name: gpuName, amdGfxTarget: null, amdHsaOverride: null };
       return this.cachedGpu;
     }
 
     // 2. AMD ROCm presence check (Linux /dev/kfd)
     if (await fileExists('/dev/kfd')) {
+      let amdGfxTarget = await this.readKfdAmdGfxTarget();
+      let gpuName: string | null = null;
+
+      // Try rocminfo if installed
       const rocm = await runCommandCapture('rocminfo', [], 3500);
-      const nameMatch = rocm.stdout.match(/Marketing Name:\s*(.+)/i);
+      if (rocm.ok && rocm.stdout) {
+        const agents = rocm.stdout.split(/Agent \d+/i);
+        for (const block of agents) {
+          if (!/Device Type:\s*GPU/i.test(block)) continue;
+          const mkt = block.match(/Marketing Name:\s*(.+)/i)?.[1]?.trim();
+          const gfx = block.match(/Name:\s*(gfx[0-9a-f]+)/i)?.[1]?.trim();
+          if (mkt && !/^AMD\s+Ryzen/i.test(mkt)) gpuName = mkt;
+          else if (!gpuName && mkt) gpuName = mkt;
+          if (!amdGfxTarget && gfx) amdGfxTarget = gfx.toLowerCase();
+        }
+      }
+
+      // Fallback GPU model name via lspci (available on nearly all Linux distros)
+      if (!gpuName) {
+        const pci = await runCommandCapture('lspci', [], 3000);
+        if (pci.ok && pci.stdout) {
+          const vgaLine = pci.stdout
+            .split('\n')
+            .find((l) => /(VGA|Display|3D)/i.test(l) && /(AMD|ATI|Radeon)/i.test(l));
+          if (vgaLine) {
+            const cleaned = vgaLine
+              .replace(/^[0-9a-f:.]+\s+[^:]+:\s*/i, '')
+              .replace(/^Advanced Micro Devices,\s*Inc\.\s*\[AMD\/ATI\]\s*/i, 'AMD ')
+              .replace(/\s*\(rev [^)]+\)\s*$/i, '')
+              .trim();
+            if (cleaned) gpuName = cleaned;
+          }
+        }
+      }
+
+      const amdHsaOverride =
+        process.env.HSA_OVERRIDE_GFX_VERSION?.trim() || computeHsaOverrideForGfx(amdGfxTarget);
+
       this.cachedGpu = {
         backend: 'rocm',
-        name: nameMatch?.[1]?.trim() || 'AMD ROCm GPU (CPU-safe fallback)',
+        name: gpuName || (amdGfxTarget ? `AMD Radeon GPU (${amdGfxTarget})` : 'AMD ROCm GPU'),
+        amdGfxTarget,
+        amdHsaOverride,
       };
       return this.cachedGpu;
     }
 
     const cpus = os.cpus();
     const cpuModel = cpus[0]?.model?.trim() || 'Multi-core CPU';
-    this.cachedGpu = { backend: 'cpu', name: `${cpuModel} (${cpus.length} threads)` };
+    this.cachedGpu = {
+      backend: 'cpu',
+      name: `${cpuModel} (${cpus.length} threads)`,
+      amdGfxTarget: null,
+      amdHsaOverride: null,
+    };
     return this.cachedGpu;
+  }
+
+  private async probeTorchGpu(
+    gpu: { backend: 'cuda' | 'rocm' | 'cpu'; amdHsaOverride: string | null },
+    forceRefresh = false
+  ): Promise<{ active: boolean; runtimeLabel: string | null; deviceName: string | null }> {
+    if (this.cachedTorchProbe && !forceRefresh) return this.cachedTorchProbe;
+    const paths = getAiStemsPaths();
+    if (!(await fileExists(paths.venvPython))) {
+      return { active: false, runtimeLabel: null, deviceName: null };
+    }
+
+    const probeCode = [
+      'import torch',
+      'hip = getattr(torch.version, "hip", None) or ""',
+      'cuda = getattr(torch.version, "cuda", None) or ""',
+      'avail = bool(torch.cuda.is_available())',
+      'dev = ""',
+      'if avail:',
+      '    try:',
+      '        dev = torch.cuda.get_device_name(0) or ""',
+      '    except Exception:',
+      '        dev = ""',
+      'print(f"PROBE|{hip}|{cuda}|{int(avail)}|{dev}")',
+    ].join('\n');
+
+    const res = await runCommandCapture(
+      paths.venvPython,
+      ['-c', probeCode],
+      10000,
+      this.buildWorkerEnv(gpu, false)
+    );
+    const line = res.stdout.split('\n').find((l) => l.startsWith('PROBE|'));
+    if (!line) {
+      this.cachedTorchProbe = { active: false, runtimeLabel: 'CPU', deviceName: null };
+      return this.cachedTorchProbe;
+    }
+
+    const [, hip, cuda, availStr, devName] = line.split('|');
+    const avail = availStr === '1';
+    if (avail && hip) {
+      const shortHip = hip.split('-')[0] || hip;
+      const hsaTag = gpu.amdHsaOverride ? ` · HSA ${gpu.amdHsaOverride}` : '';
+      this.cachedTorchProbe = {
+        active: true,
+        runtimeLabel: `ROCm ${shortHip}${hsaTag}`,
+        deviceName: devName?.trim() || null,
+      };
+    } else if (avail && cuda) {
+      this.cachedTorchProbe = {
+        active: true,
+        runtimeLabel: `CUDA ${cuda}`,
+        deviceName: devName?.trim() || null,
+      };
+    } else {
+      this.cachedTorchProbe = {
+        active: false,
+        runtimeLabel: hip ? `ROCm ${hip.split('-')[0]} (brak urządzenia)` : 'PyTorch CPU',
+        deviceName: null,
+      };
+    }
+    return this.cachedTorchProbe;
   }
 
   private async scanModelsDir(): Promise<string[]> {
@@ -444,13 +681,18 @@ class AiStemsManager {
     const ffmpegCheck = await runCommandCapture('ffmpeg', ['-version'], 3000);
     const downloadedModels = await this.scanModelsDir();
     const cache = await this.measureCache();
+    const torchProbe = installed ? await this.probeTorchGpu(gpu) : { active: false, runtimeLabel: null, deviceName: null };
 
     return {
       installed,
       installing: this.installing,
       downloadingModel: this.downloadingModel,
       gpuBackend: gpu.backend,
-      gpuName: gpu.name,
+      gpuName: torchProbe.deviceName || gpu.name,
+      gpuActive: torchProbe.active,
+      gpuRuntimeLabel: torchProbe.runtimeLabel,
+      amdGfxTarget: gpu.amdGfxTarget,
+      amdHsaOverride: gpu.amdHsaOverride,
       pythonVersion,
       audioSeparatorVersion,
       ffmpegFound: ffmpegCheck.ok,
@@ -544,11 +786,59 @@ class AiStemsManager {
     });
   }
 
+  private async findOrBootstrapUv(
+    sender: WebContents | null,
+    systemPython: string,
+    env: NodeJS.ProcessEnv
+  ): Promise<string | null> {
+    const paths = getAiStemsPaths();
+    const home = os.homedir();
+    const uvCandidates = [
+      'uv',
+      path.join(home, '.local', 'bin', 'uv'),
+      path.join(home, '.cargo', 'bin', 'uv'),
+      paths.toolsUvBin,
+    ];
+    for (const cand of uvCandidates) {
+      const check = await runCommandCapture(cand, ['--version'], 3000);
+      if (check.ok) return cand;
+    }
+
+    // Bootstrap universal `uv` wheel inside isolated tools-venv so we can provision
+    // standalone Python 3.12 on Python 3.14-only distros (Arch/CachyOS) without sudo
+    this.emitSetup(sender, {
+      pct: 12,
+      step: 'Pobieranie narzędzia uv (dla Python 3.12 + AMD ROCm GPU)...',
+      detail: 'PyTorch ROCm wymaga Pythona 3.10–3.13; konfiguruję izolowane narzędzie uv',
+    });
+
+    if (!(await fileExists(paths.toolsUvBin))) {
+      const toolsPy = path.join(paths.toolsVenvDir, process.platform === 'win32' ? 'Scripts' : 'bin', 'python');
+      if (!(await fileExists(toolsPy))) {
+        const mkTools = await this.spawnStreaming(systemPython, ['-m', 'venv', paths.toolsVenvDir], env, () => {});
+        if (!mkTools.ok) return null;
+      }
+      const instUv = await this.spawnStreaming(
+        toolsPy,
+        ['-m', 'pip', 'install', '--upgrade', 'uv'],
+        env,
+        (line) => {
+          if (line.includes('Collecting') || line.includes('Downloading') || line.includes('Installing')) {
+            this.emitSetup(sender, { detail: line.slice(0, 120) });
+          }
+        }
+      );
+      if (!instUv.ok || !(await fileExists(paths.toolsUvBin))) return null;
+    }
+    return paths.toolsUvBin;
+  }
+
   public async installEngine(sender: WebContents | null): Promise<{ ok: boolean; error?: string; status: StemsEngineStatus }> {
     if (this.installing) {
       return { ok: false, error: 'Installation is already in progress.', status: await this.getStatus() };
     }
     this.installing = true;
+    this.cachedTorchProbe = null;
     const paths = getAiStemsPaths();
     await this.ensureConfig();
 
@@ -563,13 +853,16 @@ class AiStemsManager {
         active: true,
         kind: 'install',
         pct: 5,
-        step: 'Sprawdzanie Python 3 i środowiska Linux...',
-        detail: 'Wykrywanie python3 oraz akceleracji GPU/CPU',
+        step: 'Sprawdzanie Python 3 i sprzętu GPU (NVIDIA / AMD)...',
+        detail: 'Wykrywanie python3 oraz akceleracji CUDA / ROCm / CPU',
         error: null,
       });
 
-      // Prefer battle-tested Python 3.12/3.11/3.13 if installed alongside system python3 (e.g. Python 3.14 on Arch)
-      const pyCandidates = ['python3.12', 'python3.11', 'python3.13', 'python3.10', 'python3'];
+      const gpu = await this.detectGpu();
+      const wantsGpuWheels = gpu.backend === 'rocm' || gpu.backend === 'cuda';
+
+      // Prefer Python 3.12 / 3.13 / 3.11 / 3.10 for official PyTorch ROCm & CUDA binary wheels
+      const pyCandidates = ['python3.12', 'python3.13', 'python3.11', 'python3.10', 'python3'];
       let chosenPython: string | null = null;
       let chosenVersion = '';
       for (const candidate of pyCandidates) {
@@ -591,30 +884,96 @@ class AiStemsManager {
         throw new Error('Nie znaleziono Python 3 (python3). Zainstaluj pakiet python3 oraz python3-venv w systemie Linux.');
       }
 
-      const gpu = await this.detectGpu();
-      this.emitSetup(sender, {
-        pct: 14,
-        step: gpu.backend === 'cuda' ? `Wykryto GPU CUDA: ${gpu.name}` : `Tryb wielowątkowy CPU: ${gpu.name}`,
-        detail: `${chosenVersion} · Tworzenie izolowanego środowiska venv w ${paths.venvDir}`,
-      });
-
       await fs.mkdir(paths.configDir, { recursive: true });
       await fs.mkdir(paths.modelsDir, { recursive: true });
       await fs.mkdir(paths.cacheDir, { recursive: true });
 
-      if (!(await fileExists(paths.venvPython))) {
-        const venvRes = await this.spawnStreaming(chosenPython, ['-m', 'venv', paths.venvDir], env, (line) => {
-          this.emitSetup(sender, { detail: line.slice(0, 120) });
-        });
-        if (!venvRes.ok) {
-          throw new Error(
-            `Nie udało się utworzyć venv (zainstaluj python3-venv). ${venvRes.lastLines.slice(-2).join(' ')}`
-          );
+      // Check existing venv Python version: if on Python 3.14+ and user has an AMD/NVIDIA GPU,
+      // rebuild venv with Python 3.12 so official PyTorch ROCm/CUDA GPU wheels install cleanly!
+      let existingVenvExists = await fileExists(paths.venvPython);
+      let existingVenvVersion: string | null = null;
+      if (existingVenvExists) {
+        const vCheck = await runCommandCapture(paths.venvPython, ['--version'], 3000);
+        if (vCheck.ok) existingVenvVersion = (vCheck.stdout || vCheck.stderr).trim();
+      }
+      const existingParsed = parsePythonMajorMinor(existingVenvVersion);
+      const chosenParsed = parsePythonMajorMinor(chosenVersion);
+      const needsPython312UpgradeForGpu =
+        wantsGpuWheels &&
+        (!existingVenvExists || (existingParsed !== null && (existingParsed.major > 3 || existingParsed.minor >= 14)));
+
+      const gpuHeader =
+        gpu.backend === 'cuda'
+          ? `Wykryto NVIDIA CUDA: ${gpu.name}`
+          : gpu.backend === 'rocm'
+            ? `Wykryto AMD ROCm GPU: ${gpu.name}${gpu.amdHsaOverride ? ` (HSA ${gpu.amdHsaOverride})` : ''}`
+            : `Tryb wielowątkowy CPU: ${gpu.name}`;
+
+      this.emitSetup(sender, {
+        pct: 10,
+        step: gpuHeader,
+        detail: `Przygotowywanie izolowanego venv w ${paths.venvDir}`,
+      });
+
+      let venvProvisioned = existingVenvExists && !needsPython312UpgradeForGpu;
+
+      if (!venvProvisioned) {
+        // Case A: System already has Python 3.10–3.13
+        if (chosenParsed && chosenParsed.major === 3 && chosenParsed.minor >= 10 && chosenParsed.minor <= 13) {
+          if (existingVenvExists) {
+            await fs.rm(paths.venvDir, { recursive: true, force: true }).catch(() => {});
+          }
+          this.emitSetup(sender, {
+            pct: 16,
+            step: `Tworzenie venv (${chosenVersion}) dla akceleracji GPU...`,
+            detail: paths.venvDir,
+          });
+          const venvRes = await this.spawnStreaming(chosenPython, ['-m', 'venv', paths.venvDir], env, (line) => {
+            this.emitSetup(sender, { detail: line.slice(0, 120) });
+          });
+          if (venvRes.ok && (await fileExists(paths.venvPython))) {
+            venvProvisioned = true;
+          }
+        }
+
+        // Case B: System only has Python 3.14+ on GPU machine -> use uv to fetch standalone Python 3.12!
+        if (!venvProvisioned && wantsGpuWheels) {
+          const uvBin = await this.findOrBootstrapUv(sender, chosenPython, env);
+          if (uvBin) {
+            this.emitSetup(sender, {
+              pct: 18,
+              step: 'Pobieranie przenośnego Pythona 3.12 (dla AMD ROCm / CUDA)...',
+              detail: 'Izolowany Python 3.12 wewnątrz ~/.config/999-vault-linux/venv',
+            });
+            const uvRes = await this.spawnStreaming(
+              uvBin,
+              ['venv', '--python', '3.12', '--seed', '--clear', paths.venvDir],
+              env,
+              (line) => {
+                this.emitSetup(sender, { detail: line.slice(0, 120) });
+              }
+            );
+            if (uvRes.ok && (await fileExists(paths.venvPython))) {
+              venvProvisioned = true;
+            }
+          }
+        }
+
+        // Case C: Standard fallback using system python3
+        if (!venvProvisioned && !(await fileExists(paths.venvPython))) {
+          const venvRes = await this.spawnStreaming(chosenPython, ['-m', 'venv', paths.venvDir], env, (line) => {
+            this.emitSetup(sender, { detail: line.slice(0, 120) });
+          });
+          if (!venvRes.ok) {
+            throw new Error(
+              `Nie udało się utworzyć venv (zainstaluj python3-venv). ${venvRes.lastLines.slice(-2).join(' ')}`
+            );
+          }
         }
       }
 
       this.emitSetup(sender, {
-        pct: 28,
+        pct: 26,
         step: 'Aktualizowanie pip i narzędzi budowania w venv...',
         detail: 'Izolowane środowisko ~/.config/999-vault-linux/venv',
       });
@@ -630,24 +989,17 @@ class AiStemsManager {
         }
       );
 
-      const targetPkg = gpu.backend === 'cuda' ? 'audio-separator[gpu]' : 'audio-separator[cpu]';
-      this.emitSetup(sender, {
-        pct: 42,
-        step: `Instalowanie ${targetPkg}...`,
-        detail: 'Pobieranie PyTorch, ONNX Runtime oraz audio-separator (może potrwać 1–3 min)',
-      });
-
-      let installPct = 42;
-      const onPipLine = (line: string) => {
+      let installPct = 34;
+      const makePipHandler = (maxPct: number) => (line: string) => {
         const lower = line.toLowerCase();
         if (lower.includes('collecting ')) {
-          installPct = Math.min(68, installPct + 1.5);
+          installPct = Math.min(maxPct - 12, installPct + 1.2);
         } else if (lower.includes('downloading ')) {
-          installPct = Math.min(82, installPct + 1.2);
+          installPct = Math.min(maxPct - 4, installPct + 1.1);
         } else if (lower.includes('installing collected')) {
-          installPct = 86;
+          installPct = Math.max(installPct, maxPct - 3);
         } else if (lower.includes('successfully installed')) {
-          installPct = 94;
+          installPct = maxPct;
         }
         this.emitSetup(sender, {
           pct: Math.round(installPct),
@@ -655,37 +1007,138 @@ class AiStemsManager {
         });
       };
 
-      let sepRes = await this.spawnStreaming(
-        paths.venvPython,
-        ['-m', 'pip', 'install', '--upgrade', targetPkg],
-        env,
-        onPipLine
-      );
+      let rocmWarningNote: string | null = null;
 
-      // Graceful automatic CPU fallback if GPU wheel failed
-      if (!sepRes.ok && targetPkg === 'audio-separator[gpu]') {
+      if (gpu.backend === 'rocm') {
+        // 1) Install audio-separator[cpu] first (avoids pulling 3GB of NVIDIA CUDA packages)
         this.emitSetup(sender, {
-          pct: 55,
-          step: 'Fallback na wersję wielowątkową CPU (audio-separator[cpu])...',
-          detail: 'Sterowniki CUDA niedostępne dla pakietu GPU — instaluję stabilny wariant CPU',
+          pct: 34,
+          step: 'Instalowanie audio-separator (baza dla AMD ROCm)...',
+          detail: 'Pobieranie audio-separator i zależności przetwarzania dźwięku',
         });
-        installPct = 58;
-        sepRes = await this.spawnStreaming(
+        const baseRes = await this.spawnStreaming(
           paths.venvPython,
           ['-m', 'pip', 'install', '--upgrade', 'audio-separator[cpu]'],
           env,
-          onPipLine
+          makePipHandler(58)
         );
-      }
+        if (!baseRes.ok) {
+          throw new Error(`Instalacja audio-separator nie powiodła się: ${baseRes.lastLines.slice(-3).join(' | ')}`);
+        }
 
-      if (!sepRes.ok) {
-        throw new Error(`Instalacja audio-separator nie powiodła się: ${sepRes.lastLines.slice(-3).join(' | ')}`);
+        // 2) Replace standard torch with official AMD ROCm PyTorch wheels (ROCm 6.4 -> 6.3 -> 6.2 -> nightly 7.1)
+        this.emitSetup(sender, {
+          pct: 60,
+          step: `Instalowanie PyTorch AMD ROCm dla ${gpu.name}...`,
+          detail: 'Pobieranie pakietów torch + torchaudio z obsługą GPU AMD ROCm (może potrwać 1–3 min)',
+        });
+
+        await this.spawnStreaming(
+          paths.venvPython,
+          ['-m', 'pip', 'uninstall', '-y', 'torch', 'torchaudio', 'torchvision'],
+          env,
+          () => {}
+        );
+
+        const rocmChannels: Array<{ label: string; args: string[] }> = [
+          {
+            label: 'ROCm 6.4',
+            args: ['-m', 'pip', 'install', 'torch', 'torchaudio', '--index-url', 'https://download.pytorch.org/whl/rocm6.4'],
+          },
+          {
+            label: 'ROCm 6.3',
+            args: ['-m', 'pip', 'install', 'torch', 'torchaudio', '--index-url', 'https://download.pytorch.org/whl/rocm6.3'],
+          },
+          {
+            label: 'ROCm 6.2',
+            args: ['-m', 'pip', 'install', 'torch', 'torchaudio', '--index-url', 'https://download.pytorch.org/whl/rocm6.2'],
+          },
+          {
+            label: 'ROCm 7.1 Nightly',
+            args: [
+              '-m',
+              'pip',
+              'install',
+              '--pre',
+              'torch',
+              'torchaudio',
+              '--index-url',
+              'https://download.pytorch.org/whl/nightly/rocm7.1',
+            ],
+          },
+        ];
+
+        let rocmInstalled = false;
+        for (const ch of rocmChannels) {
+          installPct = 62;
+          this.emitSetup(sender, {
+            pct: 62,
+            step: `Pobieranie PyTorch ${ch.label} (AMD GPU)...`,
+            detail: `Kanał ${ch.label} · ${gpu.name}`,
+          });
+          const res = await this.spawnStreaming(paths.venvPython, ch.args, env, makePipHandler(92));
+          if (res.ok) {
+            rocmInstalled = true;
+            break;
+          }
+        }
+
+        if (!rocmInstalled) {
+          // Restore CPU torch so audio-separator stays 100% functional
+          this.emitSetup(sender, {
+            pct: 84,
+            step: 'Fallback: przywracanie stabilnego PyTorch CPU...',
+            detail: 'Nie znaleziono paczki PyTorch ROCm dla tej wersji Pythona — przywracam tryb CPU',
+          });
+          await this.spawnStreaming(
+            paths.venvPython,
+            ['-m', 'pip', 'install', 'torch', 'torchaudio'],
+            env,
+            makePipHandler(93)
+          );
+          rocmWarningNote =
+            'Nie udało się pobrać pakietów PyTorch ROCm dla obecnej wersji Pythona — użyto trybu CPU. Zainstaluj python3.12 lub uv i kliknij „Zaktualizuj / Napraw silnik AI”.';
+        }
+      } else {
+        const targetPkg = gpu.backend === 'cuda' ? 'audio-separator[gpu]' : 'audio-separator[cpu]';
+        this.emitSetup(sender, {
+          pct: 40,
+          step: `Instalowanie ${targetPkg}...`,
+          detail: 'Pobieranie PyTorch, ONNX Runtime oraz audio-separator (może potrwać 1–3 min)',
+        });
+
+        let sepRes = await this.spawnStreaming(
+          paths.venvPython,
+          ['-m', 'pip', 'install', '--upgrade', targetPkg],
+          env,
+          makePipHandler(92)
+        );
+
+        // Graceful automatic CPU fallback if CUDA wheel failed
+        if (!sepRes.ok && targetPkg === 'audio-separator[gpu]') {
+          this.emitSetup(sender, {
+            pct: 55,
+            step: 'Fallback na wersję wielowątkową CPU (audio-separator[cpu])...',
+            detail: 'Sterowniki CUDA niedostępne dla pakietu GPU — instaluję stabilny wariant CPU',
+          });
+          installPct = 58;
+          sepRes = await this.spawnStreaming(
+            paths.venvPython,
+            ['-m', 'pip', 'install', '--upgrade', 'audio-separator[cpu]'],
+            env,
+            makePipHandler(92)
+          );
+        }
+
+        if (!sepRes.ok) {
+          throw new Error(`Instalacja audio-separator nie powiodła się: ${sepRes.lastLines.slice(-3).join(' | ')}`);
+        }
       }
 
       this.emitSetup(sender, {
-        pct: 96,
-        step: 'Weryfikacja silnika AI Stems...',
-        detail: 'Sprawdzanie audio-separator CLI',
+        pct: 95,
+        step: 'Weryfikacja silnika AI i akceleracji GPU...',
+        detail: 'Testowanie audio-separator oraz urządzenia PyTorch GPU',
       });
 
       const verify = await runCommandCapture(paths.venvSeparator, ['--version'], 6000);
@@ -693,13 +1146,23 @@ class AiStemsManager {
         throw new Error('Silnik zainstalowany, ale nie udało się uruchomić audio-separator --version.');
       }
 
+      const torchProbe = await this.probeTorchGpu(gpu, true);
+      const readyTitle = torchProbe.active
+        ? `Silnik AI + ${torchProbe.runtimeLabel ?? 'GPU'} gotowy!`
+        : 'Silnik AI gotowy (tryb CPU)';
+      const readyDetail =
+        rocmWarningNote ??
+        (torchProbe.active
+          ? `${torchProbe.deviceName || gpu.name} · audio-separator ${normalizeAudioSeparatorVersion(verify.stdout)}`
+          : `audio-separator ${normalizeAudioSeparatorVersion(verify.stdout)}`);
+
       this.emitSetup(sender, {
         active: false,
         kind: 'idle',
         pct: 100,
-        step: 'Silnik AI gotowy!',
-        detail: verify.stdout || 'audio-separator zainstalowany pomyślnie',
-        error: null,
+        step: readyTitle,
+        detail: readyDetail,
+        error: rocmWarningNote,
       });
 
       return { ok: true, status: await this.getStatus() };
@@ -741,12 +1204,8 @@ class AiStemsManager {
 
     this.downloadingModel = true;
     await fs.mkdir(paths.modelsDir, { recursive: true }).catch(() => {});
-
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      PYTHONUNBUFFERED: '1',
-      OMP_NUM_THREADS: String(Math.max(2, os.cpus().length - 1)),
-    };
+    const gpu = await this.detectGpu();
+    const env = this.buildWorkerEnv(gpu, false);
 
     try {
       this.emitSetup(sender, {
@@ -961,20 +1420,12 @@ class AiStemsManager {
       await new Promise((r) => setTimeout(r, 250));
     }
 
+    const gpu = await this.detectGpu();
     const trackHash = cached.trackHash;
     const finalDir = path.join(paths.cacheDir, trackHash);
     const tempDir = path.join(paths.cacheDir, `.tmp-${trackHash}-${Date.now()}`);
     await fs.mkdir(paths.modelsDir, { recursive: true });
     await fs.mkdir(tempDir, { recursive: true });
-
-    const cpuCount = Math.max(2, os.cpus().length - 1);
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      PYTHONUNBUFFERED: '1',
-      OMP_NUM_THREADS: String(cpuCount),
-      MKL_NUM_THREADS: String(cpuCount),
-      TORCH_NUM_THREADS: String(cpuCount),
-    };
 
     const args = [
       resolvedInput,
@@ -989,15 +1440,6 @@ class AiStemsManager {
       '--normalization',
       '0.9',
     ];
-
-    this.emitJob(sender, {
-      trackId: payload.trackId,
-      status: 'loading-model',
-      pct: 4,
-      stage: 'Loading RoFormer model...',
-      trackHash,
-      modelFilename,
-    });
 
     // Launch audio-separator CLI via venv Python with Python 3.14 @beartype compatibility shim
     const sepRunnerScript = [
@@ -1014,72 +1456,50 @@ class AiStemsManager {
       'sys.exit(_ret if isinstance(_ret, int) else 0)',
     ].join('\n');
 
-    return new Promise<StemsJobProgress>((resolve) => {
-      const child = spawn(paths.venvPython, ['-c', sepRunnerScript, ...args], {
-        shell: false,
-        env,
-        stdio: ['ignore', 'pipe', 'pipe'],
+    const runAttempt = (
+      forceCpu: boolean
+    ): Promise<{
+      outcome: 'ok' | 'cancelled' | 'error';
+      code: number | null;
+      signal: NodeJS.Signals | null;
+      tail: string[];
+      errorMsg?: string;
+    }> => {
+      const env = this.buildWorkerEnv(gpu, forceCpu);
+      const initialStage = forceCpu
+        ? 'AMD GPU fallback → CPU...'
+        : gpu.backend === 'rocm'
+          ? 'Loading RoFormer on AMD GPU...'
+          : gpu.backend === 'cuda'
+            ? 'Loading RoFormer on CUDA GPU...'
+            : 'Loading RoFormer model...';
+
+      this.emitJob(sender, {
+        trackId: payload.trackId,
+        status: 'loading-model',
+        pct: 4,
+        stage: initialStage,
+        trackHash,
+        modelFilename,
       });
-      this.activeJob = { trackId: payload.trackId, trackHash, child };
 
-      let currentPct = 4;
-      let currentStage = 'Loading RoFormer model...';
-      let currentStatus: StemsJobProgress['status'] = 'loading-model';
-      let buffer = '';
-      const tail: string[] = [];
-      let cancelledByUser = false;
+      return new Promise((resolveAttempt) => {
+        const child = spawn(paths.venvPython, ['-c', sepRunnerScript, ...args], {
+          shell: false,
+          env,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        this.activeJob = { trackId: payload.trackId, trackHash, child };
 
-      // Gentle heartbeat progress during cold model load before tqdm prints first %
-      const heartbeat = setInterval(() => {
-        if (currentStatus === 'loading-model' && currentPct < 14) {
-          currentPct += 1;
-          this.emitJob(sender, {
-            trackId: payload.trackId,
-            status: currentStatus,
-            pct: currentPct,
-            stage: currentStage,
-            trackHash,
-            modelFilename,
-          });
-        }
-      }, 1400);
+        let currentPct = 4;
+        let currentStage = initialStage;
+        let currentStatus: StemsJobProgress['status'] = 'loading-model';
+        let buffer = '';
+        const tail: string[] = [];
 
-      const handleChunk = (chunk: Buffer) => {
-        buffer += chunk.toString('utf8');
-        const parts = buffer.split(/[\r\n]+/);
-        buffer = parts.pop() ?? '';
-        for (const rawLine of parts) {
-          const line = rawLine.trim();
-          if (!line) continue;
-          tail.push(line);
-          if (tail.length > 30) tail.shift();
-
-          const parsed = parseWorkerProgressLine(line);
-          let changed = false;
-
-          if (parsed.stage) {
-            currentStage = parsed.stage;
-            if (parsed.stage.toLowerCase().includes('separat')) currentStatus = 'separating';
-            else if (parsed.stage.toLowerCase().includes('encod')) currentStatus = 'saving';
-            changed = true;
-          }
-          if (typeof parsed.pct === 'number') {
-            // Map tqdm 0-100 inference into smooth 12-94% range so UI never jumps backwards
-            const mapped =
-              currentStage.toLowerCase().includes('download')
-                ? Math.min(25, Math.round(5 + parsed.pct * 0.2))
-                : Math.min(94, Math.round(12 + parsed.pct * 0.82));
-            if (mapped > currentPct) {
-              currentPct = mapped;
-              if (currentStatus === 'loading-model' && mapped >= 14) {
-                currentStatus = 'separating';
-                currentStage = 'Separating Vocals...';
-              }
-              changed = true;
-            }
-          }
-
-          if (changed) {
+        const heartbeat = setInterval(() => {
+          if (currentStatus === 'loading-model' && currentPct < 14) {
+            currentPct += 1;
             this.emitJob(sender, {
               trackId: payload.trackId,
               status: currentStatus,
@@ -1089,140 +1509,198 @@ class AiStemsManager {
               modelFilename,
             });
           }
-        }
-      };
+        }, 1400);
 
-      child.stdout?.on('data', handleChunk);
-      child.stderr?.on('data', handleChunk);
+        const handleChunk = (chunk: Buffer) => {
+          buffer += chunk.toString('utf8');
+          const parts = buffer.split(/[\r\n]+/);
+          buffer = parts.pop() ?? '';
+          for (const rawLine of parts) {
+            const line = rawLine.trim();
+            if (!line) continue;
+            tail.push(line);
+            if (tail.length > 30) tail.shift();
 
-      child.on('error', async (err) => {
-        clearInterval(heartbeat);
-        if (this.activeJob?.child === child) this.activeJob = null;
-        await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
-        const fail: StemsJobProgress = {
-          trackId: payload.trackId,
-          status: 'error',
-          pct: 0,
-          stage: 'Worker failed',
-          error: err.message,
-        };
-        this.emitJob(sender, fail);
-        resolve(fail);
-      });
+            const parsed = parseWorkerProgressLine(line);
+            let changed = false;
 
-      child.on('close', async (code, signal) => {
-        clearInterval(heartbeat);
-        if (this.activeJob?.child === child) this.activeJob = null;
+            if (parsed.stage) {
+              currentStage = parsed.stage;
+              if (parsed.stage.toLowerCase().includes('separat')) currentStatus = 'separating';
+              else if (parsed.stage.toLowerCase().includes('encod')) currentStatus = 'saving';
+              changed = true;
+            }
+            if (typeof parsed.pct === 'number') {
+              const mapped =
+                currentStage.toLowerCase().includes('download')
+                  ? Math.min(25, Math.round(5 + parsed.pct * 0.2))
+                  : Math.min(94, Math.round(12 + parsed.pct * 0.82));
+              if (mapped > currentPct) {
+                currentPct = mapped;
+                if (currentStatus === 'loading-model' && mapped >= 14) {
+                  currentStatus = 'separating';
+                  currentStage = 'Separating Vocals...';
+                }
+                changed = true;
+              }
+            }
 
-        if (signal === 'SIGTERM' || signal === 'SIGKILL') {
-          cancelledByUser = true;
-        }
-
-        if (cancelledByUser) {
-          await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
-          const cancelled: StemsJobProgress = {
-            trackId: payload.trackId,
-            status: 'cancelled',
-            pct: 0,
-            stage: 'Cancelled',
-          };
-          this.emitJob(sender, cancelled);
-          resolve(cancelled);
-          return;
-        }
-
-        if (code !== 0) {
-          await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
-          const errMsg = tail.slice(-3).join(' | ') || `audio-separator exited with code ${code}`;
-          const fail: StemsJobProgress = {
-            trackId: payload.trackId,
-            status: 'error',
-            pct: 0,
-            stage: 'Separation failed',
-            error: errMsg,
-          };
-          this.emitJob(sender, fail);
-          resolve(fail);
-          return;
-        }
-
-        try {
-          this.emitJob(sender, {
-            trackId: payload.trackId,
-            status: 'saving',
-            pct: 96,
-            stage: 'Caching isolated stems...',
-            trackHash,
-            modelFilename,
-          });
-
-          const outFiles = await fs.readdir(tempDir);
-          const audioFiles = outFiles.filter((f) => /\.(flac|wav|mp3|ogg)$/i.test(f));
-          const vocalFile = audioFiles.find((f) => /\(vocals?\)/i.test(f) || /vocals/i.test(f));
-          const instFile = audioFiles.find(
-            (f) => /\(instrumental\)/i.test(f) || /instrumental|no[_\s-]?vocals|other/i.test(f)
-          );
-
-          if (!vocalFile || !instFile) {
-            throw new Error(`Expected 2 output stem files (Vocals & Instrumental), found: ${audioFiles.join(', ') || 'none'}`);
+            if (changed) {
+              this.emitJob(sender, {
+                trackId: payload.trackId,
+                status: currentStatus,
+                pct: currentPct,
+                stage: currentStage,
+                trackHash,
+                modelFilename,
+              });
+            }
           }
+        };
 
-          await fs.rm(finalDir, { recursive: true, force: true }).catch(() => {});
-          await fs.mkdir(finalDir, { recursive: true });
+        child.stdout?.on('data', handleChunk);
+        child.stderr?.on('data', handleChunk);
 
-          const vocalExt = path.extname(vocalFile).toLowerCase() || '.flac';
-          const instExt = path.extname(instFile).toLowerCase() || '.flac';
-          const vocalsDest = path.join(finalDir, `vocals${vocalExt}`);
-          const instDest = path.join(finalDir, `instrumental${instExt}`);
+        child.on('error', (err) => {
+          clearInterval(heartbeat);
+          if (this.activeJob?.child === child) this.activeJob = null;
+          resolveAttempt({ outcome: 'error', code: null, signal: null, tail, errorMsg: err.message });
+        });
 
-          await fs.rename(path.join(tempDir, vocalFile), vocalsDest);
-          await fs.rename(path.join(tempDir, instFile), instDest);
-          await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
-
-          const [vStat, iStat] = await Promise.all([fs.stat(vocalsDest), fs.stat(instDest)]);
-          const meta: StemCacheMeta = {
-            trackHash,
-            modelFilename,
-            vocalsFile: path.basename(vocalsDest),
-            instrumentalFile: path.basename(instDest),
-            createdAt: Date.now(),
-            lastAccessedAt: Date.now(),
-            totalBytes: vStat.size + iStat.size,
-          };
-          await fs.writeFile(path.join(finalDir, 'meta.json'), JSON.stringify(meta, null, 2), 'utf8');
-
-          // Evict oldest LRU entries if over user's cache limit
-          await this.enforceCacheLimit(trackHash);
-
-          const ready: StemsJobProgress = {
-            trackId: payload.trackId,
-            status: 'ready',
-            pct: 100,
-            stage: 'Stems Ready',
-            cached: false,
-            trackHash,
-            vocalsPath: vocalsDest,
-            instrumentalPath: instDest,
-            vocalsUrl: encodeVaultAudioUrl(vocalsDest),
-            instrumentalUrl: encodeVaultAudioUrl(instDest),
-            modelFilename,
-          };
-          this.emitJob(sender, ready);
-          resolve(ready);
-        } catch (err) {
-          await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
-          const fail: StemsJobProgress = {
-            trackId: payload.trackId,
-            status: 'error',
-            pct: 0,
-            stage: 'Failed to finalize stems',
-            error: err instanceof Error ? err.message : String(err),
-          };
-          this.emitJob(sender, fail);
-          resolve(fail);
-        }
+        child.on('close', (code, signal) => {
+          clearInterval(heartbeat);
+          if (this.activeJob?.child === child) this.activeJob = null;
+          if (signal === 'SIGTERM' || signal === 'SIGKILL') {
+            resolveAttempt({ outcome: 'cancelled', code, signal, tail });
+            return;
+          }
+          if (code === 0) {
+            resolveAttempt({ outcome: 'ok', code, signal, tail });
+          } else {
+            resolveAttempt({
+              outcome: 'error',
+              code,
+              signal,
+              tail,
+              errorMsg: tail.slice(-3).join(' | ') || `audio-separator exited with code ${code}`,
+            });
+          }
+        });
       });
-    });
+    };
+
+    let attempt = await runAttempt(false);
+
+    // Automatic safe CPU retry if an AMD ROCm HIP/MIOpen kernel error occurs at runtime
+    if (
+      attempt.outcome === 'error' &&
+      gpu.backend === 'rocm' &&
+      isRocmRuntimeFailure(attempt.tail, attempt.code, attempt.signal)
+    ) {
+      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      await fs.mkdir(tempDir, { recursive: true });
+      attempt = await runAttempt(true);
+    }
+
+    if (attempt.outcome === 'cancelled') {
+      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      const cancelled: StemsJobProgress = {
+        trackId: payload.trackId,
+        status: 'cancelled',
+        pct: 0,
+        stage: 'Cancelled',
+      };
+      this.emitJob(sender, cancelled);
+      return cancelled;
+    }
+
+    if (attempt.outcome !== 'ok') {
+      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      const fail: StemsJobProgress = {
+        trackId: payload.trackId,
+        status: 'error',
+        pct: 0,
+        stage: 'Separation failed',
+        error: attempt.errorMsg || 'Separation failed',
+      };
+      this.emitJob(sender, fail);
+      return fail;
+    }
+
+    try {
+      this.emitJob(sender, {
+        trackId: payload.trackId,
+        status: 'saving',
+        pct: 96,
+        stage: 'Caching isolated stems...',
+        trackHash,
+        modelFilename,
+      });
+
+      const outFiles = await fs.readdir(tempDir);
+      const audioFiles = outFiles.filter((f) => /\.(flac|wav|mp3|ogg)$/i.test(f));
+      const vocalFile = audioFiles.find((f) => /\(vocals?\)/i.test(f) || /vocals/i.test(f));
+      const instFile = audioFiles.find(
+        (f) => /\(instrumental\)/i.test(f) || /instrumental|no[_\s-]?vocals|other/i.test(f)
+      );
+
+      if (!vocalFile || !instFile) {
+        throw new Error(`Expected 2 output stem files (Vocals & Instrumental), found: ${audioFiles.join(', ') || 'none'}`);
+      }
+
+      await fs.rm(finalDir, { recursive: true, force: true }).catch(() => {});
+      await fs.mkdir(finalDir, { recursive: true });
+
+      const vocalExt = path.extname(vocalFile).toLowerCase() || '.flac';
+      const instExt = path.extname(instFile).toLowerCase() || '.flac';
+      const vocalsDest = path.join(finalDir, `vocals${vocalExt}`);
+      const instDest = path.join(finalDir, `instrumental${instExt}`);
+
+      await fs.rename(path.join(tempDir, vocalFile), vocalsDest);
+      await fs.rename(path.join(tempDir, instFile), instDest);
+      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+
+      const [vStat, iStat] = await Promise.all([fs.stat(vocalsDest), fs.stat(instDest)]);
+      const meta: StemCacheMeta = {
+        trackHash,
+        modelFilename,
+        vocalsFile: path.basename(vocalsDest),
+        instrumentalFile: path.basename(instDest),
+        createdAt: Date.now(),
+        lastAccessedAt: Date.now(),
+        totalBytes: vStat.size + iStat.size,
+      };
+      await fs.writeFile(path.join(finalDir, 'meta.json'), JSON.stringify(meta, null, 2), 'utf8');
+
+      await this.enforceCacheLimit(trackHash);
+
+      const ready: StemsJobProgress = {
+        trackId: payload.trackId,
+        status: 'ready',
+        pct: 100,
+        stage: 'Stems Ready',
+        cached: false,
+        trackHash,
+        vocalsPath: vocalsDest,
+        instrumentalPath: instDest,
+        vocalsUrl: encodeVaultAudioUrl(vocalsDest),
+        instrumentalUrl: encodeVaultAudioUrl(instDest),
+        modelFilename,
+      };
+      this.emitJob(sender, ready);
+      return ready;
+    } catch (err) {
+      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      const fail: StemsJobProgress = {
+        trackId: payload.trackId,
+        status: 'error',
+        pct: 0,
+        stage: 'Failed to finalize stems',
+        error: err instanceof Error ? err.message : String(err),
+      };
+      this.emitJob(sender, fail);
+      return fail;
+    }
   }
 }
 
