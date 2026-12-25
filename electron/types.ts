@@ -89,6 +89,8 @@ export interface AudioTrack {
   addedAt: number;
   playCount: number;
   lastPlayedAt: number | null;
+  loudnessLufs?: number | null;
+  loudnessGainDb?: number | null;
 }
 
 export interface TrackChapter {
@@ -290,8 +292,18 @@ export interface StemsSetupProgress {
   error?: string | null;
 }
 
+export type VocalCleanerLevel = 'light' | 'studio' | 'ultra';
+export type AudioExportFormat = 'wav' | 'flac';
+
+export interface VocalCleanerConfig {
+  enabled: boolean;
+  level: VocalCleanerLevel;
+  useAiDereverb: boolean;
+}
+
 export interface StemsJobProgress {
   trackId: string;
+  jobKind?: 'separate' | 'dereverb';
   status: 'idle' | 'queued' | 'loading-model' | 'separating' | 'saving' | 'ready' | 'error' | 'cancelled';
   pct: number;
   stage: string;
@@ -301,6 +313,9 @@ export interface StemsJobProgress {
   instrumentalPath?: string | null;
   vocalsUrl?: string | null;
   instrumentalUrl?: string | null;
+  dryVocalsPath?: string | null;
+  dryVocalsUrl?: string | null;
+  hasDryVocals?: boolean;
   modelFilename?: string;
   performanceMode?: StemPerformanceMode;
   error?: string | null;
@@ -313,6 +328,9 @@ export interface CachedStemVariant {
   instrumentalPath: string;
   vocalsUrl: string;
   instrumentalUrl: string;
+  dryVocalsPath?: string | null;
+  dryVocalsUrl?: string | null;
+  hasDryVocals?: boolean;
   modelFilename: string;
 }
 
@@ -323,8 +341,31 @@ export interface CachedStemsResult {
   instrumentalPath?: string;
   vocalsUrl?: string;
   instrumentalUrl?: string;
+  dryVocalsPath?: string | null;
+  dryVocalsUrl?: string | null;
+  hasDryVocals?: boolean;
   modelFilename?: string;
   performanceMode?: StemPerformanceMode;
   availableModes?: CachedStemVariant[];
 }
+
+export interface StemsCacheListItem {
+  trackHash: string;
+  modelFilename: string;
+  performanceMode: StemPerformanceMode;
+  sourceFilePath?: string | null;
+  trackTitle?: string | null;
+  trackArtist?: string | null;
+  vocalsPath: string;
+  instrumentalPath: string;
+  vocalsUrl: string;
+  instrumentalUrl: string;
+  dryVocalsPath?: string | null;
+  dryVocalsUrl?: string | null;
+  hasDryVocals: boolean;
+  totalBytes: number;
+  createdAt: number;
+  lastAccessedAt: number;
+}
+
 

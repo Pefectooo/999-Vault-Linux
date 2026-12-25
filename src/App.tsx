@@ -31,6 +31,7 @@ import { PlaylistView } from './components/PlaylistView';
 import { SongInfoView } from './components/SongInfoView';
 import { StatsView } from './components/StatsView';
 import { VaultMapView } from './components/VaultMapView';
+import { StemsVaultView } from './components/StemsVaultView';
 import { SettingsView } from './components/SettingsView';
 import { PlayerBar } from './components/PlayerBar';
 import { KaraokeViewer } from './components/KaraokeViewer';
@@ -231,6 +232,7 @@ const MainWorkspace: React.FC = () => {
           {activeView === 'song-info' && <SongInfoView />}
           {activeView === 'stats' && <StatsView />}
           {activeView === 'vault-map' && <VaultMapView />}
+          {activeView === 'stems-vault' && <StemsVaultView />}
           {activeView === 'settings' && <SettingsView />}
         </main>
         {lyricsPanelPosition === 'right' && <LyricsPanel />}

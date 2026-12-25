@@ -4,10 +4,11 @@ import { useUIStore } from '../stores/useUIStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { useEqStore } from '../stores/useEqStore';
-import { useStemsStore } from '../stores/useStemsStore';
+import { useStemsStore, formatVocalCleanerLevelLabel } from '../stores/useStemsStore';
 import { renderTrackMixToWav } from '../audio/wavExporter';
 import { vaultApi } from '../utils/vaultBridge';
 import { VocalIsolatorControl } from './VocalIsolatorControl';
+import type { AudioExportFormat } from '../types';
 
 interface FxQuickPreset {
   id: string;
@@ -34,19 +35,34 @@ export const StudioFxModal: React.FC = () => {
   const [exporting, setExporting] = useState(false);
   const [exportPct, setExportPct] = useState(0);
   const [exportStage, setExportStage] = useState('');
+  const [exportFormat, setExportFormat] = useState<AudioExportFormat>('flac');
+  const [exportSource, setExportSource] = useState<'mix' | 'clean-vocal' | 'instrumental'>('mix');
 
   const stemsActive = useStemsStore((s) => s.stemsActive);
+  const activeTrackId = useStemsStore((s) => s.activeTrackId);
+  const activePerformanceMode = useStemsStore((s) => s.activePerformanceMode);
+  const readyByTrackId = useStemsStore((s) => s.readyByTrackId);
+  const variantsByTrackId = useStemsStore((s) => s.variantsByTrackId);
   const stemsMode = useStemsStore((s) => s.mode);
   const stemsVocalLevel = useStemsStore((s) => s.vocalLevel);
+  const stemsInstLevel = useStemsStore((s) => s.instLevel);
+  const vocalCleaner = useStemsStore((s) => s.vocalCleaner);
 
   if (!open) return null;
+
+  const trackStemEntry = track
+    ? (stemsActive && activeTrackId === track.id && activePerformanceMode
+        ? variantsByTrackId[track.id]?.[activePerformanceMode]
+        : undefined) ?? readyByTrackId[track.id]
+    : undefined;
+  const hasCachedStems = Boolean(trackStemEntry);
 
   const activeCount = [
     slowedReverb.enabled,
     studioFx.nightcoreEnabled,
     studioFx.spatial8DEnabled,
     studioFx.lofiEnabled,
-    stemsActive && (stemsMode !== 'full' || stemsVocalLevel < 0.99),
+    stemsActive && (stemsMode !== 'full' || stemsVocalLevel < 0.99 || vocalCleaner.enabled),
   ].filter(Boolean).length;
 
   const presets: FxQuickPreset[] = [
@@ -94,21 +110,74 @@ export const StudioFxModal: React.FC = () => {
     },
   ];
 
-  const handleExportWav = async () => {
+  const handleExportAudio = async () => {
     if (!track || exporting) return;
     setExporting(true);
     setExportPct(5);
     setExportStage('Preparing mix...');
     try {
       const fxTags: string[] = [];
-      if (slowedReverb.enabled) fxTags.push(`Slowed ${Math.round(slowedReverb.speed * 100)}%`);
-      if (studioFx.nightcoreEnabled) fxTags.push(`Nightcore ${Math.round(studioFx.nightcoreSpeed * 100)}%`);
-      if (studioFx.spatial8DEnabled) fxTags.push('8D');
-      if (studioFx.lofiEnabled) fxTags.push('LoFi');
+      if (exportSource === 'clean-vocal') {
+        fxTags.push(`Clean Acapella ${formatVocalCleanerLevelLabel(vocalCleaner.level)}`);
+        if (vocalCleaner.useAiDereverb && trackStemEntry?.hasDryVocals) fxTags.push('AI Dry');
+      } else if (exportSource === 'instrumental') {
+        fxTags.push('Instrumental');
+      } else {
+        if (stemsActive && activeTrackId === track.id && stemsMode === 'acapella') {
+          fxTags.push(vocalCleaner.enabled ? `Acapella Clean` : 'Acapella');
+        } else if (stemsActive && activeTrackId === track.id && stemsMode === 'instrumental') {
+          fxTags.push('Instrumental');
+        }
+        if (slowedReverb.enabled) fxTags.push(`Slowed ${Math.round(slowedReverb.speed * 100)}%`);
+        if (studioFx.nightcoreEnabled) fxTags.push(`Nightcore ${Math.round(studioFx.nightcoreSpeed * 100)}%`);
+        if (studioFx.spatial8DEnabled) fxTags.push('8D');
+        if (studioFx.lofiEnabled) fxTags.push('LoFi');
+      }
       const suffix = fxTags.length > 0 ? ` (${fxTags.join(' + ')})` : ' (Studio Mix)';
+
+      const effectiveVocalsUrl = trackStemEntry
+        ? vocalCleaner.useAiDereverb && trackStemEntry.dryVocalsUrl
+          ? trackStemEntry.dryVocalsUrl
+          : trackStemEntry.vocalsUrl
+        : null;
+
+      const useStemsForExport =
+        Boolean(trackStemEntry) &&
+        (exportSource === 'clean-vocal' ||
+          exportSource === 'instrumental' ||
+          (stemsActive && activeTrackId === track.id));
+
+      const exportVocalLevel =
+        exportSource === 'clean-vocal'
+          ? 1.0
+          : exportSource === 'instrumental'
+            ? 0.0
+            : stemsActive && activeTrackId === track.id
+              ? stemsVocalLevel
+              : 1.0;
+
+      const exportInstLevel =
+        exportSource === 'clean-vocal'
+          ? 0.0
+          : exportSource === 'instrumental'
+            ? 1.0
+            : stemsActive && activeTrackId === track.id
+              ? stemsInstLevel
+              : 1.0;
+
+      const effectiveCleaner =
+        exportSource === 'clean-vocal'
+          ? { ...vocalCleaner, enabled: true }
+          : vocalCleaner;
 
       const wavBytes = await renderTrackMixToWav({
         audioUrl: vaultApi.toAudioUrl(track.filePath),
+        stemVocalsUrl: useStemsForExport ? effectiveVocalsUrl : null,
+        stemInstUrl: useStemsForExport ? trackStemEntry?.instrumentalUrl ?? null : null,
+        vocalLevel: exportVocalLevel,
+        instLevel: exportInstLevel,
+        vocalCleaner: useStemsForExport ? effectiveCleaner : null,
+        bypassMasterFx: exportSource === 'clean-vocal',
         eqConfig: {
           enabled: eq.enabled,
           presetId: eq.presetId,
@@ -130,9 +199,13 @@ export const StudioFxModal: React.FC = () => {
         },
       });
 
-      const savedPath = await vaultApi.dialogs.saveWavFile(`${track.title}${suffix}.wav`, wavBytes);
+      const savedPath = await vaultApi.dialogs.saveAudioFile(
+        `${track.title}${suffix}`,
+        wavBytes,
+        exportFormat
+      );
       if (savedPath) {
-        pushToast('WAV Mix Exported', savedPath, 'success');
+        pushToast(`Wyeksportowano (${exportFormat.toUpperCase()})`, savedPath, 'success');
       }
     } catch (err) {
       pushToast(
@@ -158,7 +231,7 @@ export const StudioFxModal: React.FC = () => {
         {/* Header */}
         <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-white/[0.08]">
           <div className="min-w-0">
-            <h2 className="text-lg font-semibold text-white tracking-tight">Studio FX Lab &amp; WAV Exporter</h2>
+            <h2 className="text-lg font-semibold text-white tracking-tight">Studio FX Lab &amp; Audio Exporter</h2>
             <p className="text-xs text-[var(--text-muted)] mt-0.5 tabular-nums">
               {activeCount > 0 ? `${activeCount} active processor${activeCount > 1 ? 's' : ''}` : 'All processors bypassed'}
               {' · '}
@@ -409,38 +482,89 @@ export const StudioFxModal: React.FC = () => {
           </div>
         </div>
 
-        {/* Footer: Offline WAV Mix Exporter */}
-        <div className="px-6 py-4 border-t border-white/[0.08] bg-white/[0.02] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            {exporting ? (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs text-white/85 tabular-nums">
-                  <span>{exportStage}</span>
-                  <span className="font-mono">{exportPct}%</span>
-                </div>
-                <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
-                  <div
-                    className="h-full transition-all duration-200"
-                    style={{ width: `${exportPct}%`, background: 'var(--accent)' }}
-                  />
-                </div>
+        {/* Footer: Offline WAV / FLAC Mix & Clean Vocal Exporter */}
+        <div className="px-6 py-4 border-t border-white/[0.08] bg-white/[0.02] space-y-3">
+          {exporting ? (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs text-white/85 tabular-nums">
+                <span>{exportStage}</span>
+                <span className="font-mono">{exportPct}%</span>
               </div>
-            ) : (
-              <div className="text-xs text-[var(--text-secondary)]">
-                Render the active track offline with all enabled EQ, Reverb, Nightcore, Lo-Fi, and 8D effects to a lossless 16-bit WAV file.
+              <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
+                <div
+                  className="h-full transition-all duration-200"
+                  style={{ width: `${exportPct}%`, background: 'var(--accent)' }}
+                />
               </div>
-            )}
-          </div>
-          <button
-            type="button"
-            disabled={!track || exporting}
-            onClick={() => void handleExportWav()}
-            className="flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold text-[#0a0b0f] disabled:opacity-40 transition whitespace-nowrap shrink-0"
-            style={{ background: 'var(--accent)' }}
-          >
-            <Download size={14} />
-            <span>{exporting ? 'Rendering Mix...' : 'Export WAV Mix'}</span>
-          </button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              {/* Source selector */}
+              <div className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.08]">
+                {(
+                  [
+                    { id: 'mix', label: 'Aktywny Miks', needsStems: false },
+                    { id: 'clean-vocal', label: 'Czysty Wokal', needsStems: true },
+                    { id: 'instrumental', label: 'Instrumental', needsStems: true },
+                  ] as const
+                ).map((src) => {
+                  const disabled = src.needsStems && !hasCachedStems;
+                  const active = exportSource === src.id;
+                  return (
+                    <button
+                      key={src.id}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => setExportSource(src.id)}
+                      title={
+                        disabled
+                          ? 'Najpierw wyizoluj utwór w AI Vocal Isolator powyżej'
+                          : src.id === 'clean-vocal'
+                            ? 'Eksportuje sterylny wokal z wbudowanym Vocal Cleaner DSP (+ AI De-Reverb jeśli aktywny)'
+                            : undefined
+                      }
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition whitespace-nowrap disabled:opacity-35 ${
+                        active ? 'bg-white/[0.15] text-white' : 'text-white/65 hover:text-white'
+                      }`}
+                    >
+                      {src.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-2.5">
+                {/* Format selector: FLAC / WAV */}
+                <div className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.08]">
+                  {(['flac', 'wav'] as const).map((fmt) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      onClick={() => setExportFormat(fmt)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold uppercase transition ${
+                        exportFormat === fmt ? 'bg-white/[0.15] text-white' : 'text-white/60 hover:text-white'
+                      }`}
+                    >
+                      {fmt}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={!track || exporting || (exportSource !== 'mix' && !hasCachedStems)}
+                  onClick={() => void handleExportAudio()}
+                  className="flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold text-[#0a0b0f] disabled:opacity-40 transition whitespace-nowrap shrink-0"
+                  style={{ background: 'var(--accent)' }}
+                >
+                  <Download size={14} />
+                  <span>
+                    Eksportuj {exportFormat.toUpperCase()}
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

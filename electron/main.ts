@@ -1,5 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, Notification, shell } from 'electron';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -29,8 +31,9 @@ import { MprisService } from './mpris.js';
 import { DiscordRpcClient } from './discordRpc.js';
 import { collectMemoryStats, performMemorySweep } from './memorySweeper.js';
 import { getWaveformSample, saveComputedWaveformPeaks } from './waveformHelper.js';
-import { aiStemsManager, getAiStemsPaths } from './aiStems.js';
+import { aiStemsManager, getAiStemsPaths, measureTrackLoudness } from './aiStems.js';
 import type {
+  AudioExportFormat,
   AudioTrack,
   ApiProxyRequest,
   DiscordStatePayload,
@@ -270,6 +273,73 @@ function registerIpcHandlers(): void {
     if (res.canceled || !res.filePath) return null;
     await fs.writeFile(res.filePath, Buffer.from(wavBytes));
     return res.filePath;
+  });
+
+  ipcMain.handle(
+    'dialog:saveAudioFile',
+    async (_e, defaultName: string, wavBytes: Uint8Array, format: AudioExportFormat) => {
+      const wantFlac = format === 'flac';
+      const safeBase = (defaultName.replace(/[/\\?%*:|"<>]/g, '_') || '999-vault-export').replace(
+        /\.(wav|flac)$/i,
+        ''
+      );
+      const ext = wantFlac ? 'flac' : 'wav';
+      const res = await dialog.showSaveDialog({
+        title: wantFlac ? 'Export Lossless FLAC Audio' : 'Export 16-bit WAV Audio',
+        defaultPath: `${safeBase}.${ext}`,
+        filters: wantFlac
+          ? [
+              { name: 'FLAC Lossless Audio', extensions: ['flac'] },
+              { name: 'WAV Audio', extensions: ['wav'] },
+            ]
+          : [{ name: 'WAV Audio', extensions: ['wav'] }],
+      });
+      if (res.canceled || !res.filePath) return null;
+
+      const outputPath = res.filePath;
+      const shouldEncodeFlac = wantFlac && !outputPath.toLowerCase().endsWith('.wav');
+      if (!shouldEncodeFlac) {
+        await fs.writeFile(outputPath, Buffer.from(wavBytes));
+        return outputPath;
+      }
+
+      const tmpWav = path.join(os.tmpdir(), `999-vault-export-${Date.now()}-${Math.random().toString(36).slice(2)}.wav`);
+      try {
+        await fs.writeFile(tmpWav, Buffer.from(wavBytes));
+        const encodedOk = await new Promise<boolean>((resolve) => {
+          const child = spawn(
+            'ffmpeg',
+            ['-y', '-hide_banner', '-loglevel', 'error', '-i', tmpWav, '-c:a', 'flac', '-compression_level', '5', outputPath],
+            { shell: false, stdio: 'ignore' }
+          );
+          const timer = setTimeout(() => {
+            child.kill('SIGKILL');
+            resolve(false);
+          }, 120000);
+          child.on('error', () => {
+            clearTimeout(timer);
+            resolve(false);
+          });
+          child.on('close', (code) => {
+            clearTimeout(timer);
+            resolve(code === 0);
+          });
+        });
+        if (encodedOk) {
+          return outputPath;
+        }
+        // Automatic fallback to WAV if ffmpeg is unavailable
+        const fallbackWav = outputPath.replace(/\.flac$/i, '.wav');
+        await fs.writeFile(fallbackWav, Buffer.from(wavBytes));
+        return fallbackWav;
+      } finally {
+        await fs.rm(tmpWav, { force: true }).catch(() => {});
+      }
+    }
+  );
+
+  ipcMain.handle('audio:measureLoudness', async (_e, filePath: string) => {
+    return measureTrackLoudness(filePath);
   });
 
   ipcMain.handle('dialog:pickM3u8File', async () => {
@@ -608,9 +678,28 @@ function registerIpcHandlers(): void {
         mtimeMs: number;
         modelFilename?: string;
         performanceMode?: 'fast' | 'balanced' | 'studio';
+        trackTitle?: string;
+        trackArtist?: string;
       }
     ) => aiStemsManager.separateTrack(event.sender, payload)
   );
+
+  ipcMain.handle(
+    'stems:dereverb',
+    (
+      event,
+      payload: {
+        trackId: string;
+        trackHash: string;
+        vocalsPath: string;
+        performanceMode?: 'fast' | 'balanced' | 'studio';
+      }
+    ) => aiStemsManager.dereverbVocals(event.sender, payload)
+  );
+
+  ipcMain.handle('stems:listCacheEntries', () => aiStemsManager.listCacheEntries());
+
+  ipcMain.handle('stems:deleteCacheEntry', (_e, trackHash: string) => aiStemsManager.deleteCacheEntry(trackHash));
 
   ipcMain.handle('stems:cancel', (_e, trackId?: string) => aiStemsManager.cancelSeparation(trackId));
 

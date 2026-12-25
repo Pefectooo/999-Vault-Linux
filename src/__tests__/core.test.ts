@@ -59,21 +59,25 @@ import {
   computeCollectorBadges,
 } from '../utils/vaultExplorer';
 import {
+  AI_DEREVERB_MODEL,
   AVAILABLE_STEM_MODELS,
   DEFAULT_STEM_MODEL,
   buildBeartypeCompatPrelude,
   buildRocmWheelChannels,
   buildSeparatorPerformanceArgs,
   computeHsaOverrideForGfx,
+  computeLoudnessGainDb,
   computeStemTrackHash,
   decodeKfdGfxTargetVersion,
   isRocmRuntimeFailure,
   normalizeAudioSeparatorVersion,
+  parseEbur128IntegratedLufs,
   parsePythonMajorMinor,
   parseWorkerProgressLine,
   resolveValidModelFilename,
   resolveValidPerformanceMode,
 } from '../../electron/aiStems';
+import { getVocalCleanerParams } from '../audio/vocalCleanerDsp';
 import type { AudioTrack, GameSongRecord, TrackerCatalogSong } from '../types';
 
 function makeTrack(overrides: Partial<AudioTrack>): AudioTrack {
@@ -2239,5 +2243,54 @@ describe('Creative Studio & Cinema Upgrade', () => {
     ]);
   });
 });
+
+describe('Acapella Vocal Cleaner DSP, AI De-Reverb & Loudness Normalization', () => {
+  it('scales Vocal Cleaner DSP parameters monotonically across Lekki, Studio, and Ultra Dry tiers', () => {
+    const light = getVocalCleanerParams('light');
+    const studio = getVocalCleanerParams('studio');
+    const ultra = getVocalCleanerParams('ultra');
+
+    expect(light.hpfHz).toBeLessThan(studio.hpfHz);
+    expect(studio.hpfHz).toBeLessThan(ultra.hpfHz);
+
+    expect(light.bleedNotchDb).toBeGreaterThan(studio.bleedNotchDb);
+    expect(studio.bleedNotchDb).toBeGreaterThan(ultra.bleedNotchDb);
+
+    expect(light.deEsserDb).toBeGreaterThan(studio.deEsserDb);
+    expect(studio.deEsserDb).toBeGreaterThan(ultra.deEsserDb);
+
+    expect(light.gateThresholdDb).toBeLessThan(studio.gateThresholdDb);
+    expect(studio.gateThresholdDb).toBeLessThan(ultra.gateThresholdDb);
+
+    expect(light.gateFloorGain).toBeGreaterThan(studio.gateFloorGain);
+    expect(studio.gateFloorGain).toBeGreaterThan(ultra.gateFloorGain);
+  });
+
+  it('exports the expected Mel-Band RoFormer AI De-Reverb model checkpoint', () => {
+    expect(AI_DEREVERB_MODEL).toBe('dereverb_mel_band_roformer_anvuew_sdr_19.1729.ckpt');
+  });
+
+  it('parses ffmpeg EBU R128 integrated LUFS output and clamps target -14 LUFS gain safely', () => {
+    const sampleStderr = [
+      '[Parsed_ebur128_0 @ 0x55] t: 180.0    M: -12.1 S: -11.4     I:  -9.8 LUFS       LRA:   5.2 LU',
+      '  Summary:',
+      '    Integrated loudness:',
+      '      I:         -8.6 LUFS',
+      '      Threshold: -19.2 LUFS',
+    ].join('\n');
+
+    expect(parseEbur128IntegratedLufs(sampleStderr)).toBeCloseTo(-8.6, 2);
+    expect(parseEbur128IntegratedLufs('no loudness data here')).toBeNull();
+
+    // Target -14 LUFS: -8.6 LUFS track needs -5.4 dB attenuation
+    expect(computeLoudnessGainDb(-8.6)).toBeCloseTo(-5.4, 2);
+    // Quiet -20 LUFS track gets +6.0 dB boost
+    expect(computeLoudnessGainDb(-20.0)).toBeCloseTo(6.0, 2);
+    // Extreme values clamp safely inside [-12, +9] dB
+    expect(computeLoudnessGainDb(-40.0)).toBe(9);
+    expect(computeLoudnessGainDb(2.0)).toBe(-12);
+  });
+});
+
 
 

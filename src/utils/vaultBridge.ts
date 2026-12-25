@@ -1,8 +1,10 @@
 import type {
+  AudioExportFormat,
   AudioTrack,
   CachedStemsResult,
   MemoryStats,
   ScanProgress,
+  StemsCacheListItem,
   StemsEngineStatus,
   StemsJobProgress,
   StemsSetupProgress,
@@ -43,11 +45,19 @@ export interface VaultBridgeApi {
     pickLrcFile: () => Promise<{ filePath: string; content: string } | null>;
     saveLrcFile: (defaultName: string, content: string) => Promise<string | null>;
     saveWavFile: (defaultName: string, wavBytes: Uint8Array) => Promise<string | null>;
+    saveAudioFile: (
+      defaultName: string,
+      wavBytes: Uint8Array,
+      format: AudioExportFormat
+    ) => Promise<string | null>;
     pickM3u8File: () => Promise<{ name: string; paths: string[]; cancelled?: boolean }>;
     saveM3u8File: (payload: {
       name: string;
       tracks: Array<{ title: string; artist: string; duration: number; filePath: string }>;
     }) => Promise<string | null>;
+  };
+  audio: {
+    measureLoudness: (filePath: string) => Promise<{ lufs: number | null; gainDb: number }>;
   };
   storage: {
     read: <T>(name: string, fallback: T) => Promise<T>;
@@ -159,7 +169,19 @@ export interface VaultBridgeApi {
       mtimeMs: number;
       modelFilename?: string;
       performanceMode?: 'fast' | 'balanced' | 'studio';
+      trackTitle?: string;
+      trackArtist?: string;
     }) => Promise<StemsJobProgress>;
+    dereverb: (payload: {
+      trackId: string;
+      trackHash: string;
+      vocalsPath: string;
+      performanceMode?: 'fast' | 'balanced' | 'studio';
+    }) => Promise<StemsJobProgress>;
+    listCacheEntries: () => Promise<StemsCacheListItem[]>;
+    deleteCacheEntry: (
+      trackHash: string
+    ) => Promise<{ ok: boolean; freedBytes: number; status: StemsEngineStatus }>;
     cancel: (trackId?: string) => Promise<boolean>;
     exportStem: (sourceStemPath: string, defaultName: string) => Promise<string | null>;
     onSetupProgress: (cb: (progress: StemsSetupProgress) => void) => () => void;
@@ -239,6 +261,10 @@ const browserFallbackApi: VaultBridgeApi = {
       URL.revokeObjectURL(url);
       return fileName;
     },
+    saveAudioFile: async (defaultName, wavBytes) => {
+      // Browser preview always saves WAV directly
+      return browserFallbackApi.dialogs.saveWavFile(defaultName, wavBytes);
+    },
     pickM3u8File: async () => ({ name: '', paths: [], cancelled: true }),
     saveM3u8File: async (payload) => {
       const lines = ['#EXTM3U', `#PLAYLIST:${payload.name}`];
@@ -256,6 +282,9 @@ const browserFallbackApi: VaultBridgeApi = {
       URL.revokeObjectURL(url);
       return `${safe}.m3u8`;
     },
+  },
+  audio: {
+    measureLoudness: async () => ({ lufs: null, gainDb: 0 }),
   },
   storage: {
     read: async <T>(name: string, fallback: T): Promise<T> => {
@@ -507,11 +536,27 @@ const browserFallbackApi: VaultBridgeApi = {
     checkCached: async () => ({ cached: false, trackHash: '', availableModes: [] }),
     separate: async (payload) => ({
       trackId: payload.trackId,
+      jobKind: 'separate',
       status: 'error',
       pct: 0,
       stage: 'Requires Linux desktop app',
       performanceMode: payload.performanceMode ?? 'fast',
       error: 'Separacja AI Stems (Mel-Band / BS-RoFormer) wymaga natywnej aplikacji Linux Electron.',
+    }),
+    dereverb: async (payload) => ({
+      trackId: payload.trackId,
+      jobKind: 'dereverb',
+      status: 'error',
+      pct: 0,
+      stage: 'Requires Linux desktop app',
+      performanceMode: payload.performanceMode ?? 'balanced',
+      error: 'AI De-Reverb wymaga natywnej aplikacji Linux Electron.',
+    }),
+    listCacheEntries: async () => [],
+    deleteCacheEntry: async () => ({
+      ok: false,
+      freedBytes: 0,
+      status: await browserFallbackApi.stems.getStatus(),
     }),
     cancel: async () => false,
     exportStem: async () => null,

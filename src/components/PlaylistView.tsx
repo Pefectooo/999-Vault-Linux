@@ -16,10 +16,12 @@ import {
   Sparkles,
   Disc3,
   Sliders,
+  Mic2,
 } from 'lucide-react';
 import { usePlaylistStore } from '../stores/usePlaylistStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
+import { useStemsStore } from '../stores/useStemsStore';
 import { useUIStore } from '../stores/useUIStore';
 import { vaultApi } from '../utils/vaultBridge';
 import { formatDuration, getEffectiveCoverUrl } from '../utils/format';
@@ -326,6 +328,16 @@ export const PlaylistView: React.FC = () => {
                   title="Order tracks by Camelot Wheel musical key & BPM for DJ-smooth transitions"
                 >
                   <Disc3 size={13.5} style={{ color: 'var(--accent)' }} /> Harmonic Mix
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    useStemsStore.getState().enqueueBatchSeparation(queueTracks);
+                  }}
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-[var(--border-subtle)] text-xs text-white"
+                  title="Separuj wszystkie utwory z playlisty w tle (Kolejka AI Stems)"
+                >
+                  <Mic2 size={13.5} style={{ color: 'var(--accent)' }} /> Kolejka AI Stems
                 </button>
               </>
             )}

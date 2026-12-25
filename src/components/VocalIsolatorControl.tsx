@@ -1,15 +1,37 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Mic2, MicOff, Music2, Download, Loader2, Settings, X, Sparkles, Check, Plus } from 'lucide-react';
+import {
+  Mic2,
+  MicOff,
+  Music2,
+  Download,
+  Loader2,
+  Settings,
+  X,
+  Sparkles,
+  Check,
+  Plus,
+  Wand2,
+} from 'lucide-react';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
-import { useStemsStore, formatPerformanceModeLabel } from '../stores/useStemsStore';
+import {
+  useStemsStore,
+  formatPerformanceModeLabel,
+  formatVocalCleanerLevelLabel,
+} from '../stores/useStemsStore';
 import { useUIStore } from '../stores/useUIStore';
-import type { StemPerformanceMode, StemPlaybackMode } from '../types';
+import type { StemPerformanceMode, StemPlaybackMode, VocalCleanerLevel } from '../types';
 
 const QUALITY_MODES: Array<{ id: StemPerformanceMode; shortLabel: string; hint: string }> = [
   { id: 'fast', shortLabel: 'Szybki', hint: 'FP16 · Overlap 2 (najszybszy)' },
   { id: 'balanced', shortLabel: 'Balanced', hint: 'FP16 · Overlap 4 (zbalansowany)' },
   { id: 'studio', shortLabel: 'Studio Max', hint: 'FP32 · Overlap 8 (najwyższa jakość)' },
+];
+
+const CLEANER_TIERS: Array<{ id: VocalCleanerLevel; label: string; hint: string }> = [
+  { id: 'light', label: 'Lekki', hint: 'Delikatny HPF 90 Hz, redukcja brumu i łagodna bramka' },
+  { id: 'studio', label: 'Studio', hint: 'Czysty wokal: HPF 110 Hz, bleed notch, de-esser, gate i limiter' },
+  { id: 'ultra', label: 'Ultra Dry', hint: 'Maksymalnie sterylny wokal: ciasna bramka szumów, mocniejszy de-esser i limiter' },
 ];
 
 interface VocalIsolatorControlProps {
@@ -37,6 +59,7 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
   const stemsActive = useStemsStore((s) => s.stemsActive);
   const mode = useStemsStore((s) => s.mode);
   const vocalLevel = useStemsStore((s) => s.vocalLevel);
+  const vocalCleaner = useStemsStore((s) => s.vocalCleaner);
 
   const checkTrackCached = useStemsStore((s) => s.checkTrackCached);
   const separateAndActivateTrack = useStemsStore((s) => s.separateAndActivateTrack);
@@ -45,6 +68,8 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
   const activateCachedForTrack = useStemsStore((s) => s.activateCachedForTrack);
   const setMode = useStemsStore((s) => s.setMode);
   const setVocalLevel = useStemsStore((s) => s.setVocalLevel);
+  const setVocalCleaner = useStemsStore((s) => s.setVocalCleaner);
+  const dereverbTrack = useStemsStore((s) => s.dereverbTrack);
   const exportTrackStem = useStemsStore((s) => s.exportTrackStem);
 
   const setSettingsTab = useUIStore((s) => s.setSettingsTab);
@@ -71,12 +96,16 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
   const currentPerfMode: StemPerformanceMode | null = isCurrentActive
     ? activePerformanceMode ?? cachedEntry?.performanceMode ?? null
     : cachedEntry?.performanceMode ?? null;
+  const activeEntry = (currentPerfMode ? trackVariants[currentPerfMode] : undefined) ?? cachedEntry;
+  const hasDryVocals = Boolean(activeEntry?.hasDryVocals && activeEntry?.dryVocalsUrl);
   const isRunning = Boolean(
     job && (job.status === 'queued' || job.status === 'loading-model' || job.status === 'separating' || job.status === 'saving')
   );
-  const isModifiedMix = isCurrentActive && (mode !== 'full' || vocalLevel < 0.99);
+  const isDereverbRunning = isRunning && job?.jobKind === 'dereverb';
+  const isModifiedMix =
+    isCurrentActive && (mode !== 'full' || vocalLevel < 0.99 || vocalCleaner.enabled || (vocalCleaner.useAiDereverb && hasDryVocals));
 
-  // Check disk cache (including all cached quality modes) whenever active track changes
+  // Check disk cache (including all cached quality modes & dry vocals) whenever active track changes
   useEffect(() => {
     if (track) {
       void checkTrackCached(track);
@@ -130,6 +159,33 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
       return;
     }
     setVocalLevel(value);
+  };
+
+  const handleToggleCleaner = async () => {
+    const nextEnabled = !vocalCleaner.enabled;
+    await setVocalCleaner({ enabled: nextEnabled });
+    if (nextEnabled && track && !isCurrentActive && cachedEntry) {
+      await activateCachedForTrack(track.id, cachedEntry, 'acapella');
+    }
+  };
+
+  const handleSelectCleanerLevel = async (level: VocalCleanerLevel) => {
+    await setVocalCleaner({ enabled: true, level });
+    if (track && !isCurrentActive && cachedEntry) {
+      await activateCachedForTrack(track.id, cachedEntry, 'acapella');
+    }
+  };
+
+  const handleAiDereverbClick = async () => {
+    if (!track) return;
+    if (hasDryVocals) {
+      await setVocalCleaner({ useAiDereverb: !vocalCleaner.useAiDereverb });
+      if (!isCurrentActive && activeEntry) {
+        await activateCachedForTrack(track.id, activeEntry, 'acapella');
+      }
+      return;
+    }
+    await dereverbTrack(track, currentPerfMode ?? undefined);
   };
 
   const activeModelMeta = status?.availableModels.find((m) => m.filename === status.selectedModel);
@@ -256,7 +312,7 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
       );
     }
 
-    // Stems are ready (and remain interactive even if a second quality mode is rendering in the background!)
+    // Stems are ready (interactive even while another quality mode or AI De-Reverb renders in the background)
     return (
       <div className="space-y-3.5">
         {/* 3-Way Segmented Mix Mode Selector */}
@@ -308,8 +364,98 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
           />
         </div>
 
+        {/* Hybrid Acapella Vocal Cleaner (Instant DSP + Optional AI De-Reverb) */}
+        <div className="space-y-2 pt-2 border-t border-white/[0.07]">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-white">
+                <Wand2
+                  size={12}
+                  style={{ color: vocalCleaner.enabled ? 'var(--accent)' : 'var(--text-muted)' }}
+                />
+                <span>Oczyść wokal</span>
+              </div>
+              <div className="text-[10px] text-[var(--text-muted)] truncate">
+                HPF · De-Esser · Bramka · Limiter
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleToggleCleaner()}
+              className={`px-2.5 py-1 rounded-lg text-[10.5px] font-semibold transition whitespace-nowrap ${
+                vocalCleaner.enabled
+                  ? 'text-[#0a0b0f]'
+                  : 'bg-white/[0.07] text-white/70 hover:text-white hover:bg-white/[0.12]'
+              }`}
+              style={vocalCleaner.enabled ? { background: 'var(--accent)' } : undefined}
+              title="Włącz lub wyłącz natychmiastowe oczyszczanie wokalu (DSP tylko na ścieżce wokalu)"
+            >
+              {vocalCleaner.enabled ? 'Wł.' : 'Wył.'}
+            </button>
+          </div>
+
+          {/* 3 Cleanliness Tiers */}
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.07]">
+            {CLEANER_TIERS.map((tier) => {
+              const selected = vocalCleaner.enabled && vocalCleaner.level === tier.id;
+              return (
+                <button
+                  key={tier.id}
+                  type="button"
+                  title={tier.hint}
+                  onClick={() => void handleSelectCleanerLevel(tier.id)}
+                  className={`px-2 py-1 rounded-lg text-[10.5px] font-semibold transition whitespace-nowrap ${
+                    selected
+                      ? 'bg-white/[0.15] text-white'
+                      : 'text-white/60 hover:text-white hover:bg-white/[0.06]'
+                  }`}
+                >
+                  {tier.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Optional Local AI De-Reverb (Mel-Band RoFormer) */}
+          <button
+            type="button"
+            disabled={isRunning && !hasDryVocals}
+            onClick={() => void handleAiDereverbClick()}
+            className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[10.5px] font-medium transition disabled:opacity-45 ${
+              hasDryVocals && vocalCleaner.useAiDereverb
+                ? 'border-[var(--accent)]/45 bg-[var(--accent)]/12 text-white'
+                : 'border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.08] text-white/75 hover:text-white'
+            }`}
+            title={
+              hasDryVocals
+                ? 'Przełącz natychmiast między surowym wokalem a sterylnym wokalem po AI De-Reverb'
+                : 'Uruchom lokalny model AI De-Reverb (Mel-Band RoFormer), aby usunąć pogłos studia z wokalu'
+            }
+          >
+            <span className="flex items-center gap-1.5 truncate">
+              {isDereverbRunning ? (
+                <Loader2 size={11} className="animate-spin shrink-0" style={{ color: 'var(--accent)' }} />
+              ) : hasDryVocals ? (
+                <Check
+                  size={11}
+                  className="shrink-0"
+                  style={{ color: vocalCleaner.useAiDereverb ? 'var(--accent)' : '#34d399' }}
+                />
+              ) : (
+                <Sparkles size={11} className="shrink-0 text-white/60" />
+              )}
+              <span className="truncate">
+                {hasDryVocals ? 'AI De-Reverb (Dry)' : 'Usuń pogłos (AI De-Reverb)'}
+              </span>
+            </span>
+            <span className="font-mono text-[10px] text-white/65 shrink-0">
+              {hasDryVocals ? (vocalCleaner.useAiDereverb ? 'WŁ.' : 'WYŁ.') : 'RoFormer'}
+            </span>
+          </button>
+        </div>
+
         {/* Per-Song Multi-Mode Quality Switcher / Upgrade (Fast / Balanced / Studio Max) */}
-        <div className="space-y-1.5 pt-1 border-t border-white/[0.07]">
+        <div className="space-y-1.5 pt-2 border-t border-white/[0.07]">
           <div className="flex items-center justify-between text-[10.5px] text-[var(--text-muted)]">
             <span>Wersja jakości utworu</span>
             <span className="text-white/60">
@@ -322,7 +468,7 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
             {QUALITY_MODES.map((q) => {
               const hasCached = Boolean(trackVariants[q.id]);
               const isLoaded = currentPerfMode === q.id;
-              const isJobTarget = isRunning && job?.performanceMode === q.id;
+              const isJobTarget = isRunning && job?.jobKind !== 'dereverb' && job?.performanceMode === q.id;
               return (
                 <button
                   key={q.id}
@@ -362,18 +508,23 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
           </div>
         </div>
 
-        {/* Live Background Upgrade Progress (while existing stems keep playing smoothly!) */}
+        {/* Live Background Upgrade / De-Reverb Progress */}
         {isRunning && renderProgressBlock()}
 
         {/* Quick Export Isolated Stems */}
-        <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/[0.07]">
+        <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/[0.07]">
           <button
             type="button"
-            onClick={() => void exportTrackStem(track, 'vocals')}
+            onClick={() => void exportTrackStem(track, 'vocals', { applyVocalCleaner: vocalCleaner.enabled, format: 'flac' })}
             className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.11] text-[11px] font-medium text-white/80 hover:text-white transition whitespace-nowrap"
+            title={
+              vocalCleaner.enabled
+                ? `Eksportuj oczyszczony wokal (${formatVocalCleanerLevelLabel(vocalCleaner.level)}) do FLAC/WAV`
+                : 'Eksportuj wyizolowany wokal'
+            }
           >
             <Download size={11.5} />
-            <span>Wokal</span>
+            <span>{vocalCleaner.enabled ? 'Wokal (Clean)' : 'Wokal'}</span>
           </button>
           <button
             type="button"
@@ -404,7 +555,7 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
                 {isCurrentActive
                   ? `${formatPerformanceModeLabel(currentPerfMode)} · ${
                       mode === 'acapella'
-                        ? 'Acapella 100%'
+                        ? `Acapella${vocalCleaner.enabled ? ` · Clean ${formatVocalCleanerLevelLabel(vocalCleaner.level)}` : ''}`
                         : mode === 'instrumental'
                           ? 'Instrumental 0%'
                           : `Wokal ${vocalPct}%`
@@ -434,7 +585,9 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
     isCurrentActive && mode === 'instrumental'
       ? 'Inst'
       : isCurrentActive && mode === 'acapella'
-        ? 'Vox'
+        ? vocalCleaner.enabled
+          ? 'Vox+'
+          : 'Vox'
         : isCurrentActive && vocalLevel < 0.99
           ? `${vocalPct}%`
           : null;
@@ -491,7 +644,7 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
 
       {open && (
         <div
-          className={`animate-pop-in absolute ${placementClass} ${alignClass} z-[88] w-[308px] rounded-2xl border border-white/14 bg-[#0f111a]/96 backdrop-blur-2xl shadow-2xl p-4 space-y-3`}
+          className={`animate-pop-in absolute ${placementClass} ${alignClass} z-[88] w-[316px] rounded-2xl border border-white/14 bg-[#0f111a]/96 backdrop-blur-2xl shadow-2xl p-4 space-y-3`}
         >
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">

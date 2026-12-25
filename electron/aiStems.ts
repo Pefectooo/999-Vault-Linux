@@ -10,6 +10,7 @@ import type {
   CachedStemVariant,
   StemModelOption,
   StemPerformanceMode,
+  StemsCacheListItem,
   StemsEngineStatus,
   StemsJobProgress,
   StemsSetupProgress,
@@ -45,6 +46,8 @@ export const AVAILABLE_STEM_MODELS: StemModelOption[] = [
 
 export const DEFAULT_STEM_MODEL = AVAILABLE_STEM_MODELS[0]!.filename;
 
+export const AI_DEREVERB_MODEL = 'dereverb_mel_band_roformer_anvuew_sdr_19.1729.ckpt';
+
 export const DEFAULT_STEM_PERFORMANCE_MODE: StemPerformanceMode = 'fast';
 
 interface PersistedStemsConfig {
@@ -57,8 +60,12 @@ interface StemCacheMeta {
   trackHash: string;
   modelFilename: string;
   performanceMode?: StemPerformanceMode;
+  sourceFilePath?: string;
+  trackTitle?: string;
+  trackArtist?: string;
   vocalsFile: string;
   instrumentalFile: string;
+  dryVocalsFile?: string | null;
   createdAt: number;
   lastAccessedAt: number;
   totalBytes: number;
@@ -332,6 +339,50 @@ export function isRocmRuntimeFailure(
   return /hipError|HSA_STATUS_ERROR|miopen|rocblas|invalid device function|no kernel image is available|memory access fault|segmentation fault|rocm.*error|out of memory|cuda error|aotriton/i.test(
     joined
   );
+}
+
+/**
+ * Parses integrated loudness (LUFS) from `ffmpeg -af ebur128` stderr output.
+ * Extracts the final Summary `I: -XX.X LUFS` value.
+ */
+export function parseEbur128IntegratedLufs(ffmpegOutput: string): number | null {
+  if (!ffmpegOutput) return null;
+  const summaryIdx = ffmpegOutput.lastIndexOf('Summary:');
+  const searchRegion = summaryIdx >= 0 ? ffmpegOutput.slice(summaryIdx) : ffmpegOutput;
+  const matches = [...searchRegion.matchAll(/\bI:\s*(-?\d+(?:\.\d+)?)\s*LUFS\b/gi)];
+  const last = matches[matches.length - 1];
+  if (!last || !last[1]) return null;
+  const value = parseFloat(last[1]);
+  if (!Number.isFinite(value) || value < -65 || value > 3) return null;
+  return Math.round(value * 100) / 100;
+}
+
+/**
+ * Computes ReplayGain / Loudness Normalization gain in dB relative to target (-14 LUFS),
+ * safely clamped to [-12 dB, +9 dB] to prevent excessive noise floor lift or clipping.
+ */
+export function computeLoudnessGainDb(lufs: number, targetLufs = -14): number {
+  if (!Number.isFinite(lufs)) return 0;
+  const raw = targetLufs - lufs;
+  const clamped = Math.max(-12, Math.min(9, raw));
+  return Math.round(clamped * 100) / 100;
+}
+
+export async function measureTrackLoudness(
+  filePath: string
+): Promise<{ lufs: number | null; gainDb: number }> {
+  const resolved = path.resolve(filePath);
+  if (!(await fileExists(resolved))) {
+    return { lufs: null, gainDb: 0 };
+  }
+  const res = await runCommandCapture(
+    'ffmpeg',
+    ['-hide_banner', '-nostats', '-i', resolved, '-af', 'ebur128=framelog=quiet', '-f', 'null', '-'],
+    25000
+  );
+  const lufs = parseEbur128IntegratedLufs(`${res.stdout}\n${res.stderr}`);
+  if (lufs === null) return { lufs: null, gainDb: 0 };
+  return { lufs, gainDb: computeLoudnessGainDb(lufs) };
 }
 
 async function fileExists(p: string): Promise<boolean> {
@@ -920,6 +971,116 @@ class AiStemsManager {
     };
   }
 
+  public async listCacheEntries(): Promise<StemsCacheListItem[]> {
+    const { cacheDir } = getAiStemsPaths();
+    await fs.mkdir(cacheDir, { recursive: true }).catch(() => {});
+    let subdirs: string[] = [];
+    try {
+      subdirs = await fs.readdir(cacheDir);
+    } catch {
+      return [];
+    }
+
+    const items: StemsCacheListItem[] = [];
+    for (const name of subdirs) {
+      if (!/^[a-f0-9]{12,40}$/i.test(name)) continue;
+      const entryDir = path.join(cacheDir, name);
+      try {
+        const st = await fs.stat(entryDir);
+        if (!st.isDirectory()) continue;
+
+        const pairCandidates = [
+          { v: path.join(entryDir, 'vocals.flac'), i: path.join(entryDir, 'instrumental.flac') },
+          { v: path.join(entryDir, 'vocals.wav'), i: path.join(entryDir, 'instrumental.wav') },
+        ];
+        let matchedPair: { v: string; i: string } | null = null;
+        for (const p of pairCandidates) {
+          if ((await fileExists(p.v)) && (await fileExists(p.i))) {
+            matchedPair = p;
+            break;
+          }
+        }
+        if (!matchedPair) continue;
+
+        const dryFlac = path.join(entryDir, 'vocals_dry.flac');
+        const dryWav = path.join(entryDir, 'vocals_dry.wav');
+        const dryVocalsPath = (await fileExists(dryFlac))
+          ? dryFlac
+          : (await fileExists(dryWav))
+            ? dryWav
+            : null;
+
+        let meta: Partial<StemCacheMeta> = {};
+        try {
+          const raw = await fs.readFile(path.join(entryDir, 'meta.json'), 'utf8');
+          meta = JSON.parse(raw) as Partial<StemCacheMeta>;
+        } catch {
+          // ignore missing meta
+        }
+
+        const files = await fs.readdir(entryDir);
+        let dirBytes = 0;
+        for (const f of files) {
+          const fst = await fs.stat(path.join(entryDir, f)).catch(() => null);
+          if (fst?.isFile()) dirBytes += fst.size;
+        }
+
+        items.push({
+          trackHash: name,
+          modelFilename: resolveValidModelFilename(meta.modelFilename),
+          performanceMode: resolveValidPerformanceMode(meta.performanceMode),
+          sourceFilePath: meta.sourceFilePath ?? null,
+          trackTitle: meta.trackTitle ?? null,
+          trackArtist: meta.trackArtist ?? null,
+          vocalsPath: matchedPair.v,
+          instrumentalPath: matchedPair.i,
+          vocalsUrl: encodeVaultAudioUrl(matchedPair.v),
+          instrumentalUrl: encodeVaultAudioUrl(matchedPair.i),
+          dryVocalsPath,
+          dryVocalsUrl: dryVocalsPath ? encodeVaultAudioUrl(dryVocalsPath) : null,
+          hasDryVocals: Boolean(dryVocalsPath),
+          totalBytes: dirBytes,
+          createdAt: typeof meta.createdAt === 'number' ? meta.createdAt : st.birthtimeMs || st.mtimeMs,
+          lastAccessedAt: typeof meta.lastAccessedAt === 'number' ? meta.lastAccessedAt : st.mtimeMs,
+        });
+      } catch {
+        // skip unreadable folder
+      }
+    }
+
+    items.sort((a, b) => b.lastAccessedAt - a.lastAccessedAt);
+    return items;
+  }
+
+  public async deleteCacheEntry(
+    trackHash: string
+  ): Promise<{ ok: boolean; freedBytes: number; status: StemsEngineStatus }> {
+    if (!/^[a-f0-9]{12,40}$/i.test(trackHash)) {
+      return { ok: false, freedBytes: 0, status: await this.getStatus() };
+    }
+    if (this.activeJob && this.activeJob.trackHash === trackHash) {
+      return { ok: false, freedBytes: 0, status: await this.getStatus() };
+    }
+    const cacheRoot = path.resolve(getAiStemsPaths().cacheDir);
+    const targetDir = path.resolve(path.join(cacheRoot, trackHash));
+    if (!targetDir.startsWith(cacheRoot + path.sep)) {
+      return { ok: false, freedBytes: 0, status: await this.getStatus() };
+    }
+
+    let freedBytes = 0;
+    try {
+      const files = await fs.readdir(targetDir);
+      for (const f of files) {
+        const fst = await fs.stat(path.join(targetDir, f)).catch(() => null);
+        if (fst?.isFile()) freedBytes += fst.size;
+      }
+      await fs.rm(targetDir, { recursive: true, force: true });
+      return { ok: true, freedBytes, status: await this.getStatus() };
+    } catch {
+      return { ok: false, freedBytes: 0, status: await this.getStatus() };
+    }
+  }
+
   private spawnStreaming(
     cmd: string,
     args: string[],
@@ -1506,6 +1667,13 @@ class AiStemsManager {
         } catch {
           // ignore missing meta
         }
+        const dryFlac = path.join(entryDir, 'vocals_dry.flac');
+        const dryWav = path.join(entryDir, 'vocals_dry.wav');
+        const dryVocalsPath = (await fileExists(dryFlac))
+          ? dryFlac
+          : (await fileExists(dryWav))
+            ? dryWav
+            : null;
         return {
           performanceMode: resolvedMode,
           trackHash,
@@ -1513,6 +1681,9 @@ class AiStemsManager {
           instrumentalPath: pair.i,
           vocalsUrl: encodeVaultAudioUrl(pair.v),
           instrumentalUrl: encodeVaultAudioUrl(pair.i),
+          dryVocalsPath,
+          dryVocalsUrl: dryVocalsPath ? encodeVaultAudioUrl(dryVocalsPath) : null,
+          hasDryVocals: Boolean(dryVocalsPath),
           modelFilename,
         };
       }
@@ -1573,6 +1744,9 @@ class AiStemsManager {
         instrumentalPath: selected.instrumentalPath,
         vocalsUrl: selected.vocalsUrl,
         instrumentalUrl: selected.instrumentalUrl,
+        dryVocalsPath: selected.dryVocalsPath ?? null,
+        dryVocalsUrl: selected.dryVocalsUrl ?? null,
+        hasDryVocals: Boolean(selected.hasDryVocals),
         modelFilename,
         performanceMode: selected.performanceMode,
         availableModes,
@@ -1623,6 +1797,8 @@ class AiStemsManager {
       mtimeMs: number;
       modelFilename?: string;
       performanceMode?: StemPerformanceMode;
+      trackTitle?: string;
+      trackArtist?: string;
     }
   ): Promise<StemsJobProgress> {
     const cfg = await this.ensureConfig();
@@ -1643,6 +1819,7 @@ class AiStemsManager {
     if (cached.cached && cached.vocalsPath && cached.instrumentalPath) {
       const done: StemsJobProgress = {
         trackId: payload.trackId,
+        jobKind: 'separate',
         status: 'ready',
         pct: 100,
         stage: `Loaded ${perfLabel} from local stems cache`,
@@ -1652,6 +1829,9 @@ class AiStemsManager {
         instrumentalPath: cached.instrumentalPath,
         vocalsUrl: cached.vocalsUrl,
         instrumentalUrl: cached.instrumentalUrl,
+        dryVocalsPath: cached.dryVocalsPath ?? null,
+        dryVocalsUrl: cached.dryVocalsUrl ?? null,
+        hasDryVocals: Boolean(cached.hasDryVocals),
         modelFilename,
         performanceMode: activePerfMode,
       };
@@ -1979,8 +2159,12 @@ class AiStemsManager {
         trackHash,
         modelFilename,
         performanceMode: activePerfMode,
+        sourceFilePath: resolvedInput,
+        trackTitle: payload.trackTitle,
+        trackArtist: payload.trackArtist,
         vocalsFile: path.basename(vocalsDest),
         instrumentalFile: path.basename(instDest),
+        dryVocalsFile: null,
         createdAt: Date.now(),
         lastAccessedAt: Date.now(),
         totalBytes: vStat.size + iStat.size,
@@ -1991,6 +2175,7 @@ class AiStemsManager {
 
       const ready: StemsJobProgress = {
         trackId: payload.trackId,
+        jobKind: 'separate',
         status: 'ready',
         pct: 100,
         stage: `Stems Ready (${perfLabel})`,
@@ -2000,6 +2185,9 @@ class AiStemsManager {
         instrumentalPath: instDest,
         vocalsUrl: encodeVaultAudioUrl(vocalsDest),
         instrumentalUrl: encodeVaultAudioUrl(instDest),
+        dryVocalsPath: null,
+        dryVocalsUrl: null,
+        hasDryVocals: false,
         modelFilename,
         performanceMode: activePerfMode,
       };
@@ -2009,9 +2197,436 @@ class AiStemsManager {
       await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
       const fail: StemsJobProgress = {
         trackId: payload.trackId,
+        jobKind: 'separate',
         status: 'error',
         pct: 0,
         stage: 'Failed to finalize stems',
+        performanceMode: activePerfMode,
+        error: err instanceof Error ? err.message : String(err),
+      };
+      this.emitJob(sender, fail);
+      return fail;
+    }
+  }
+
+  /**
+   * Runs local Mel-Band RoFormer AI De-Reverb on an already-isolated vocal stem,
+   * caching `vocals_dry.flac` inside the same stem cache folder for instant toggling.
+   */
+  public async dereverbVocals(
+    sender: WebContents | null,
+    payload: {
+      trackId: string;
+      trackHash: string;
+      vocalsPath: string;
+      performanceMode?: StemPerformanceMode;
+    }
+  ): Promise<StemsJobProgress> {
+    const paths = getAiStemsPaths();
+    const cacheRoot = path.resolve(paths.cacheDir);
+    const activePerfMode = resolveValidPerformanceMode(payload.performanceMode ?? 'balanced');
+
+    if (!/^[a-f0-9]{12,40}$/i.test(payload.trackHash)) {
+      return {
+        trackId: payload.trackId,
+        jobKind: 'dereverb',
+        status: 'error',
+        pct: 0,
+        stage: 'Invalid cache hash',
+        performanceMode: activePerfMode,
+        error: 'Nieprawidłowy identyfikator folderu cache.',
+      };
+    }
+
+    const entryDir = path.resolve(path.join(cacheRoot, payload.trackHash));
+    const resolvedVocals = path.resolve(payload.vocalsPath);
+    if (
+      !entryDir.startsWith(cacheRoot + path.sep) ||
+      !resolvedVocals.startsWith(cacheRoot + path.sep) ||
+      !(await fileExists(resolvedVocals))
+    ) {
+      return {
+        trackId: payload.trackId,
+        jobKind: 'dereverb',
+        status: 'error',
+        pct: 0,
+        stage: 'Vocals stem not found',
+        performanceMode: activePerfMode,
+        error: 'Nie znaleziono wyizolowanej ścieżki wokalu w lokalnym cache.',
+      };
+    }
+
+    const instFlac = path.join(entryDir, 'instrumental.flac');
+    const instWav = path.join(entryDir, 'instrumental.wav');
+    const instrumentalPath = (await fileExists(instFlac))
+      ? instFlac
+      : (await fileExists(instWav))
+        ? instWav
+        : null;
+
+    // 1. Instant cache hit if vocals_dry already exists
+    const existingDryFlac = path.join(entryDir, 'vocals_dry.flac');
+    const existingDryWav = path.join(entryDir, 'vocals_dry.wav');
+    const existingDry = (await fileExists(existingDryFlac))
+      ? existingDryFlac
+      : (await fileExists(existingDryWav))
+        ? existingDryWav
+        : null;
+    if (existingDry) {
+      const ready: StemsJobProgress = {
+        trackId: payload.trackId,
+        jobKind: 'dereverb',
+        status: 'ready',
+        pct: 100,
+        stage: 'AI De-Reverb gotowy (cache)',
+        cached: true,
+        trackHash: payload.trackHash,
+        vocalsPath: resolvedVocals,
+        instrumentalPath,
+        vocalsUrl: encodeVaultAudioUrl(resolvedVocals),
+        instrumentalUrl: instrumentalPath ? encodeVaultAudioUrl(instrumentalPath) : null,
+        dryVocalsPath: existingDry,
+        dryVocalsUrl: encodeVaultAudioUrl(existingDry),
+        hasDryVocals: true,
+        modelFilename: AI_DEREVERB_MODEL,
+        performanceMode: activePerfMode,
+      };
+      this.emitJob(sender, ready);
+      return ready;
+    }
+
+    if (!(await fileExists(paths.venvPython)) || !(await fileExists(paths.venvSeparator))) {
+      const errState: StemsJobProgress = {
+        trackId: payload.trackId,
+        jobKind: 'dereverb',
+        status: 'error',
+        pct: 0,
+        stage: 'AI engine not installed',
+        performanceMode: activePerfMode,
+        error: 'Silnik AI nie jest zainstalowany. Otwórz Settings → AI Stems.',
+      };
+      this.emitJob(sender, errState);
+      return errState;
+    }
+
+    if (this.activeJob) {
+      this.cancelSeparation();
+      await new Promise((r) => setTimeout(r, 250));
+    }
+
+    const gpu = await this.detectGpu();
+    const torchProbe = await this.probeTorchGpu(gpu);
+    const hasVerifiedGpu = torchProbe.active && (gpu.backend === 'rocm' || gpu.backend === 'cuda');
+    const workerGpu = {
+      backend: gpu.backend,
+      amdHsaOverride: torchProbe.effectiveHsaOverride ?? gpu.amdHsaOverride,
+    };
+
+    const tempDir = path.join(paths.cacheDir, `.tmp-dry-${payload.trackHash}-${Date.now()}`);
+    await fs.mkdir(paths.modelsDir, { recursive: true });
+    await fs.mkdir(tempDir, { recursive: true });
+
+    const baseArgs = [
+      resolvedVocals,
+      '--model_filename',
+      AI_DEREVERB_MODEL,
+      '--model_file_dir',
+      paths.modelsDir,
+      '--output_dir',
+      tempDir,
+      '--output_format',
+      'FLAC',
+      '--normalization',
+      '0.9',
+    ];
+
+    const sepRunnerScript = [
+      buildBeartypeCompatPrelude(),
+      'import importlib.metadata',
+      'sys.argv = ["audio-separator", *sys.argv[1:]]',
+      '_eps = importlib.metadata.entry_points(group="console_scripts")',
+      '_ep = next((e for e in _eps if e.name == "audio-separator"), None)',
+      'if _ep is not None:',
+      '    _ret = _ep.load()()',
+      '    sys.exit(_ret if isinstance(_ret, int) else 0)',
+      'from audio_separator.utils.cli import main as _cli_main',
+      '_ret = _cli_main()',
+      'sys.exit(_ret if isinstance(_ret, int) else 0)',
+    ].join('\n');
+
+    const runAttempt = (
+      forceCpu: boolean,
+      conservativeGpu = false
+    ): Promise<{
+      outcome: 'ok' | 'cancelled' | 'error';
+      code: number | null;
+      signal: NodeJS.Signals | null;
+      tail: string[];
+      errorMsg?: string;
+    }> => {
+      const useGpu = !forceCpu && hasVerifiedGpu;
+      const env = this.buildWorkerEnv(workerGpu, !useGpu, conservativeGpu);
+      const perfArgs = buildSeparatorPerformanceArgs('fast', useGpu, conservativeGpu);
+      const attemptArgs = [...baseArgs, ...perfArgs];
+      const deviceTag = useGpu
+        ? gpu.backend === 'rocm'
+          ? 'AMD GPU'
+          : 'CUDA GPU'
+        : 'CPU';
+      const initialStage = `AI De-Reverb (${deviceTag})...`;
+
+      this.emitJob(sender, {
+        trackId: payload.trackId,
+        jobKind: 'dereverb',
+        status: 'loading-model',
+        pct: 5,
+        stage: initialStage,
+        trackHash: payload.trackHash,
+        modelFilename: AI_DEREVERB_MODEL,
+        performanceMode: activePerfMode,
+      });
+
+      return new Promise((resolveAttempt) => {
+        const child = spawn(paths.venvPython, ['-c', sepRunnerScript, ...attemptArgs], {
+          shell: false,
+          env,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        this.activeJob = { trackId: payload.trackId, trackHash: payload.trackHash, child };
+
+        let currentPct = 5;
+        let currentStage = initialStage;
+        let currentStatus: StemsJobProgress['status'] = 'loading-model';
+        let buffer = '';
+        const tail: string[] = [];
+
+        const heartbeat = setInterval(() => {
+          if (currentStatus === 'loading-model' && currentPct < 15) {
+            currentPct += 1;
+            this.emitJob(sender, {
+              trackId: payload.trackId,
+              jobKind: 'dereverb',
+              status: currentStatus,
+              pct: currentPct,
+              stage: currentStage,
+              trackHash: payload.trackHash,
+              modelFilename: AI_DEREVERB_MODEL,
+              performanceMode: activePerfMode,
+            });
+          }
+        }, 1400);
+
+        const handleChunk = (chunk: Buffer) => {
+          buffer += chunk.toString('utf8');
+          const parts = buffer.split(/[\r\n]+/);
+          buffer = parts.pop() ?? '';
+          for (const rawLine of parts) {
+            const line = rawLine.trim();
+            if (!line) continue;
+            tail.push(line);
+            if (tail.length > 30) tail.shift();
+
+            const parsed = parseWorkerProgressLine(line);
+            let changed = false;
+            if (parsed.stage) {
+              if (parsed.stage.toLowerCase().includes('download')) {
+                currentStage = 'Pobieranie modelu AI De-Reverb...';
+              } else if (parsed.stage.toLowerCase().includes('encod')) {
+                currentStatus = 'saving';
+                currentStage = 'Zapisywanie suchego wokalu...';
+              } else {
+                currentStatus = 'separating';
+                currentStage = `AI De-Reverb (${deviceTag})...`;
+              }
+              changed = true;
+            }
+            if (typeof parsed.pct === 'number') {
+              const mapped = currentStage.toLowerCase().includes('pobieran')
+                ? Math.min(28, Math.round(5 + parsed.pct * 0.23))
+                : Math.min(94, Math.round(14 + parsed.pct * 0.8));
+              if (mapped > currentPct) {
+                currentPct = mapped;
+                if (currentStatus === 'loading-model' && mapped >= 14) {
+                  currentStatus = 'separating';
+                  currentStage = `AI De-Reverb (${deviceTag})...`;
+                }
+                changed = true;
+              }
+            }
+
+            if (changed) {
+              this.emitJob(sender, {
+                trackId: payload.trackId,
+                jobKind: 'dereverb',
+                status: currentStatus,
+                pct: currentPct,
+                stage: currentStage,
+                trackHash: payload.trackHash,
+                modelFilename: AI_DEREVERB_MODEL,
+                performanceMode: activePerfMode,
+              });
+            }
+          }
+        };
+
+        child.stdout?.on('data', handleChunk);
+        child.stderr?.on('data', handleChunk);
+
+        child.on('error', (err) => {
+          clearInterval(heartbeat);
+          if (this.activeJob?.child === child) this.activeJob = null;
+          resolveAttempt({ outcome: 'error', code: null, signal: null, tail, errorMsg: err.message });
+        });
+
+        child.on('close', (code, signal) => {
+          clearInterval(heartbeat);
+          if (this.activeJob?.child === child) this.activeJob = null;
+          if (signal === 'SIGTERM' || signal === 'SIGKILL') {
+            resolveAttempt({ outcome: 'cancelled', code, signal, tail });
+            return;
+          }
+          if (code === 0) {
+            resolveAttempt({ outcome: 'ok', code, signal, tail });
+          } else {
+            resolveAttempt({
+              outcome: 'error',
+              code,
+              signal,
+              tail,
+              errorMsg: tail.slice(-3).join(' | ') || `AI De-Reverb exited with code ${code}`,
+            });
+          }
+        });
+      });
+    };
+
+    let attempt = await runAttempt(!hasVerifiedGpu, false);
+    if (attempt.outcome === 'error' && hasVerifiedGpu) {
+      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      await fs.mkdir(tempDir, { recursive: true });
+      attempt = await runAttempt(false, true);
+    }
+    if (
+      attempt.outcome === 'error' &&
+      hasVerifiedGpu &&
+      isRocmRuntimeFailure(attempt.tail, attempt.code, attempt.signal)
+    ) {
+      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      await fs.mkdir(tempDir, { recursive: true });
+      attempt = await runAttempt(true, false);
+    }
+
+    if (attempt.outcome === 'cancelled') {
+      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      const cancelled: StemsJobProgress = {
+        trackId: payload.trackId,
+        jobKind: 'dereverb',
+        status: 'cancelled',
+        pct: 0,
+        stage: 'Anulowano AI De-Reverb',
+        performanceMode: activePerfMode,
+      };
+      this.emitJob(sender, cancelled);
+      return cancelled;
+    }
+
+    if (attempt.outcome !== 'ok') {
+      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      const fail: StemsJobProgress = {
+        trackId: payload.trackId,
+        jobKind: 'dereverb',
+        status: 'error',
+        pct: 0,
+        stage: 'AI De-Reverb nie powiódł się',
+        performanceMode: activePerfMode,
+        error: attempt.errorMsg || 'AI De-Reverb failed',
+      };
+      this.emitJob(sender, fail);
+      return fail;
+    }
+
+    try {
+      const outFiles = await fs.readdir(tempDir);
+      const audioFiles = outFiles.filter((f) => /\.(flac|wav|mp3|ogg)$/i.test(f));
+      const dryFile =
+        audioFiles.find((f) => /\(no[_\s-]?reverb\)|noreverb|no[_\s-]?reverb|\(dry\)|_dry\./i.test(f)) ??
+        audioFiles.find((f) => !/\(reverb\)|_reverb/i.test(f)) ??
+        audioFiles[0];
+
+      if (!dryFile) {
+        throw new Error(`Nie znaleziono pliku wyjściowego AI De-Reverb (${outFiles.join(', ') || 'brak'})`);
+      }
+
+      const dryExt = path.extname(dryFile).toLowerCase() || '.flac';
+      const dryDest = path.join(entryDir, `vocals_dry${dryExt}`);
+      await fs.rm(dryDest, { force: true }).catch(() => {});
+      await fs.rename(path.join(tempDir, dryFile), dryDest);
+      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+
+      // Update meta.json with dryVocalsFile and refreshed totalBytes
+      const metaPath = path.join(entryDir, 'meta.json');
+      try {
+        const files = await fs.readdir(entryDir);
+        let dirBytes = 0;
+        for (const f of files) {
+          const fst = await fs.stat(path.join(entryDir, f)).catch(() => null);
+          if (fst?.isFile()) dirBytes += fst.size;
+        }
+        let parsed: Partial<StemCacheMeta> = {};
+        try {
+          parsed = JSON.parse(await fs.readFile(metaPath, 'utf8')) as Partial<StemCacheMeta>;
+        } catch {
+          // ignore
+        }
+        const nextMeta: StemCacheMeta = {
+          trackHash: payload.trackHash,
+          modelFilename: parsed.modelFilename ?? DEFAULT_STEM_MODEL,
+          performanceMode: parsed.performanceMode ?? activePerfMode,
+          sourceFilePath: parsed.sourceFilePath,
+          trackTitle: parsed.trackTitle,
+          trackArtist: parsed.trackArtist,
+          vocalsFile: parsed.vocalsFile ?? path.basename(resolvedVocals),
+          instrumentalFile: parsed.instrumentalFile ?? (instrumentalPath ? path.basename(instrumentalPath) : 'instrumental.flac'),
+          dryVocalsFile: path.basename(dryDest),
+          createdAt: parsed.createdAt ?? Date.now(),
+          lastAccessedAt: Date.now(),
+          totalBytes: dirBytes,
+        };
+        await fs.writeFile(metaPath, JSON.stringify(nextMeta, null, 2), 'utf8');
+      } catch {
+        // ignore meta update errors
+      }
+
+      await this.enforceCacheLimit(payload.trackHash);
+
+      const ready: StemsJobProgress = {
+        trackId: payload.trackId,
+        jobKind: 'dereverb',
+        status: 'ready',
+        pct: 100,
+        stage: 'AI De-Reverb gotowy',
+        cached: false,
+        trackHash: payload.trackHash,
+        vocalsPath: resolvedVocals,
+        instrumentalPath,
+        vocalsUrl: encodeVaultAudioUrl(resolvedVocals),
+        instrumentalUrl: instrumentalPath ? encodeVaultAudioUrl(instrumentalPath) : null,
+        dryVocalsPath: dryDest,
+        dryVocalsUrl: encodeVaultAudioUrl(dryDest),
+        hasDryVocals: true,
+        modelFilename: AI_DEREVERB_MODEL,
+        performanceMode: activePerfMode,
+      };
+      this.emitJob(sender, ready);
+      return ready;
+    } catch (err) {
+      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      const fail: StemsJobProgress = {
+        trackId: payload.trackId,
+        jobKind: 'dereverb',
+        status: 'error',
+        pct: 0,
+        stage: 'Błąd zapisu AI De-Reverb',
         performanceMode: activePerfMode,
         error: err instanceof Error ? err.message : String(err),
       };

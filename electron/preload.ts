@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
+  AudioExportFormat,
   AudioTrack,
   ApiProxyRequest,
   CachedStemsResult,
@@ -7,6 +8,7 @@ import type {
   M3u8ExportInput,
   MprisStatePayload,
   ScanProgress,
+  StemsCacheListItem,
   StemsEngineStatus,
   StemsJobProgress,
   StemsSetupProgress,
@@ -32,10 +34,20 @@ const vaultApi = {
       ipcRenderer.invoke('dialog:saveLrcFile', defaultName, content),
     saveWavFile: (defaultName: string, wavBytes: Uint8Array): Promise<string | null> =>
       ipcRenderer.invoke('dialog:saveWavFile', defaultName, wavBytes),
+    saveAudioFile: (
+      defaultName: string,
+      wavBytes: Uint8Array,
+      format: AudioExportFormat
+    ): Promise<string | null> => ipcRenderer.invoke('dialog:saveAudioFile', defaultName, wavBytes, format),
     pickM3u8File: (): Promise<{ name: string; paths: string[]; cancelled?: boolean }> =>
       ipcRenderer.invoke('dialog:pickM3u8File'),
     saveM3u8File: (payload: M3u8ExportInput): Promise<string | null> =>
       ipcRenderer.invoke('dialog:saveM3u8File', payload),
+  },
+
+  audio: {
+    measureLoudness: (filePath: string): Promise<{ lufs: number | null; gainDb: number }> =>
+      ipcRenderer.invoke('audio:measureLoudness', filePath),
   },
 
   storage: {
@@ -184,7 +196,20 @@ const vaultApi = {
       mtimeMs: number;
       modelFilename?: string;
       performanceMode?: 'fast' | 'balanced' | 'studio';
+      trackTitle?: string;
+      trackArtist?: string;
     }): Promise<StemsJobProgress> => ipcRenderer.invoke('stems:separate', payload),
+    dereverb: (payload: {
+      trackId: string;
+      trackHash: string;
+      vocalsPath: string;
+      performanceMode?: 'fast' | 'balanced' | 'studio';
+    }): Promise<StemsJobProgress> => ipcRenderer.invoke('stems:dereverb', payload),
+    listCacheEntries: (): Promise<StemsCacheListItem[]> => ipcRenderer.invoke('stems:listCacheEntries'),
+    deleteCacheEntry: (
+      trackHash: string
+    ): Promise<{ ok: boolean; freedBytes: number; status: StemsEngineStatus }> =>
+      ipcRenderer.invoke('stems:deleteCacheEntry', trackHash),
     cancel: (trackId?: string): Promise<boolean> => ipcRenderer.invoke('stems:cancel', trackId),
     exportStem: (sourceStemPath: string, defaultName: string): Promise<string | null> =>
       ipcRenderer.invoke('stems:exportStem', sourceStemPath, defaultName),

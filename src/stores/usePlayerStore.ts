@@ -372,11 +372,30 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     playTracker.startSession(track.id, track.duration || 0, Date.now());
     useStatsStore.getState().recordTrackOpened(track.id);
     audioEngine.setFadeMultiplier(1);
+    audioEngine.setTrackLoudnessGainDb(typeof track.loudnessGainDb === 'number' ? track.loudnessGainDb : 0);
 
     const url = vaultApi.toAudioUrl(track.filePath);
     const hasTransition = useCrossfade || (audioEngine.getTransitionLengthSec() > 0 && state.isPlaying);
     await audioEngine.loadAndPlay(url, 0, hasTransition);
     void get().loadLyricsForTrack(track, false);
+
+    // Background EBU R128 loudness measurement & caching (target -14 LUFS)
+    if (vaultApi.isElectron && track.loudnessLufs == null && track.filePath) {
+      const targetId = track.id;
+      void vaultApi.audio
+        .measureLoudness(track.filePath)
+        .then((res) => {
+          if (res.lufs === null) return;
+          useLibraryStore.getState().updateTrack(targetId, {
+            loudnessLufs: res.lufs,
+            loudnessGainDb: res.gainDb,
+          });
+          if (get().currentTrackId === targetId) {
+            audioEngine.setTrackLoudnessGainDb(res.gainDb);
+          }
+        })
+        .catch(() => {});
+    }
   },
 
   playOrToggleTrack: async (track, queue, stationId = null, useCrossfade = false) => {

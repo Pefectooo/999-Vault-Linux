@@ -23,11 +23,13 @@ import {
   Disc3,
   SlidersHorizontal,
   GitCompareArrows,
+  Mic2,
 } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { usePlaylistStore } from '../stores/usePlaylistStore';
+import { useStemsStore } from '../stores/useStemsStore';
 import { useThemeStore } from '../stores/useThemeStore';
 import { ERA_STATIONS } from '../constants/eras';
 import type { ActiveView } from '../types';
@@ -70,6 +72,11 @@ export const Sidebar: React.FC = () => {
     if (compact) setErasOpen(false);
   }, [compact]);
 
+  const stemsQueueActive = useStemsStore(
+    (s) => s.batchQueue.filter((j) => j.status === 'queued' || j.status === 'running').length
+  );
+  const stemsCacheCount = useStemsStore((s) => s.status?.cacheCount ?? 0);
+
   if (sidebarWidth === 'hidden') return null;
   const favCount = tracks.filter((t) => t.isFavorite).length;
 
@@ -77,6 +84,7 @@ export const Sidebar: React.FC = () => {
     { id: 'home', label: 'Home Hub', icon: <Home size={16} /> },
     { id: 'library', label: 'All Local Tracks', icon: <Library size={16} />, badge: tracks.length || undefined },
     { id: 'favorites', label: 'Favorites', icon: <Heart size={16} />, badge: favCount || undefined },
+    { id: 'stems-vault', label: 'Stems Vault', icon: <Mic2 size={16} />, badge: stemsQueueActive || stemsCacheCount || undefined },
     { id: 'tracker', label: 'Tracker & Timeline', icon: <CalendarClock size={16} /> },
     { id: 'snippets', label: 'Snippets Vault', icon: <Film size={16} /> },
     { id: 'radio', label: 'Smart Radio', icon: <Radio size={16} /> },

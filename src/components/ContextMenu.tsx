@@ -817,7 +817,7 @@ export const ContextMenu: React.FC = () => {
             onMouseEnter={() => enterSubmenu('stems')}
             onMouseLeave={scheduleClose}
           >
-            <div className="animate-pop-in w-60 rounded-2xl border border-white/14 bg-[#12141c]/98 backdrop-blur-2xl shadow-2xl p-1.5">
+            <div className="animate-pop-in w-64 rounded-2xl border border-white/14 bg-[#12141c]/98 backdrop-blur-2xl shadow-2xl p-1.5">
               {isCurrent && (
                 <>
                   <button
@@ -834,6 +834,32 @@ export const ContextMenu: React.FC = () => {
                   <div className="my-1 border-t border-white/[0.08]" />
                 </>
               )}
+              <button
+                type="button"
+                onClick={() => {
+                  close();
+                  useStemsStore.getState().enqueueBatchSeparation([track]);
+                }}
+                className="w-full flex items-center gap-2 text-left px-3 py-2 rounded-xl text-white hover:bg-white/[0.09]"
+              >
+                <ListPlus size={13} className="text-sky-300" />
+                <span>Dodaj do kolejki AI Stems</span>
+              </button>
+              <div className="my-1 border-t border-white/[0.08]" />
+              <button
+                type="button"
+                onClick={() => {
+                  close();
+                  void useStemsStore.getState().exportTrackStem(track, 'vocals', {
+                    applyVocalCleaner: true,
+                    format: 'flac',
+                  });
+                }}
+                className="w-full flex items-center gap-2 text-left px-3 py-2 rounded-xl text-emerald-300 hover:bg-white/[0.09] font-medium"
+              >
+                <Sparkles size={13} />
+                <span>Eksportuj Oczyszczony Wokal</span>
+              </button>
               <button
                 type="button"
                 onClick={() => {
