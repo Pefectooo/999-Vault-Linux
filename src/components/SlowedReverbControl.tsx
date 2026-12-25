@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, Waves, RotateCcw } from 'lucide-react';
+import { Bookmark, ChevronDown, Waves, RotateCcw, Trash2 } from 'lucide-react';
 import { usePlayerStore } from '../stores/usePlayerStore';
+import { useLibraryStore } from '../stores/useLibraryStore';
 import { useUIStore } from '../stores/useUIStore';
 
 interface SlowedReverbControlProps {
@@ -14,10 +15,16 @@ export const SlowedReverbControl: React.FC<SlowedReverbControlProps> = ({
   popoverAlign = 'right',
   popoverPlacement = 'up',
 }) => {
+  const currentTrackId = usePlayerStore((s) => s.currentTrackId);
   const slowedReverb = usePlayerStore((s) => s.slowedReverb);
   const toggleSlowedReverb = usePlayerStore((s) => s.toggleSlowedReverb);
   const setSlowedReverb = usePlayerStore((s) => s.setSlowedReverb);
+  const saveCurrentDspToTrack = usePlayerStore((s) => s.saveCurrentDspToTrack);
+  const clearTrackDspProfile = usePlayerStore((s) => s.clearTrackDspProfile);
+  const currentTrack = useLibraryStore((s) => s.tracks.find((t) => t.id === currentTrackId));
   const pushHudToast = useUIStore((s) => s.pushHudToast);
+  const pushToast = useUIStore((s) => s.pushToast);
+  const hasSavedTrackDsp = Boolean(currentTrack?.dspProfile);
 
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -79,6 +86,13 @@ export const SlowedReverbControl: React.FC<SlowedReverbControlProps> = ({
         >
           <Waves size={14} />
           <span>{slowedReverb.enabled ? `${slowedReverb.speed.toFixed(2)}x` : compact ? 'S+R' : 'Slowed'}</span>
+          {hasSavedTrackDsp && (
+            <span
+              className="w-1.5 h-1.5 rounded-full shrink-0"
+              style={{ background: 'var(--accent)' }}
+              title="Custom DSP saved for this track"
+            />
+          )}
         </button>
 
         <button
@@ -219,6 +233,41 @@ export const SlowedReverbControl: React.FC<SlowedReverbControlProps> = ({
               className="vault-slider w-full"
             />
           </div>
+
+          {/* Per-Track Remembered DSP */}
+          {currentTrack && (
+            <div className="pt-2 border-t border-white/[0.08] flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  saveCurrentDspToTrack(currentTrack.id);
+                  pushToast(
+                    'Saved DSP for Track',
+                    `${currentTrack.title} will auto-restore these FX & speed settings.`,
+                    'success'
+                  );
+                }}
+                className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] text-[11px] font-semibold text-white transition"
+              >
+                <Bookmark size={12.5} style={hasSavedTrackDsp ? { color: 'var(--accent)' } : undefined} />
+                <span>{hasSavedTrackDsp ? 'Update Track DSP' : 'Remember DSP for Track'}</span>
+              </button>
+              {hasSavedTrackDsp && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearTrackDspProfile(currentTrack.id);
+                    pushToast('Cleared Saved Track DSP', currentTrack.title, 'info');
+                  }}
+                  className="p-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 transition"
+                  title="Forget saved DSP for this track"
+                  aria-label="Clear saved track DSP"
+                >
+                  <Trash2 size={13} />
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

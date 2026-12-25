@@ -96,6 +96,24 @@ export interface AudioTrack {
   rating?: number | null;
   userTags?: string[];
   analyzedAt?: number | null;
+  dspProfile?: unknown;
+}
+
+export interface BatchRenameRequestItem {
+  trackId: string;
+  sourcePath: string;
+  targetFileName: string;
+  sidecarLrcPath?: string | null;
+}
+
+export interface BatchRenameResultItem {
+  trackId: string;
+  ok: boolean;
+  oldPath: string;
+  newPath?: string;
+  newFileName?: string;
+  newLrcPath?: string | null;
+  error?: string;
 }
 
 export interface FolderWatcherDelta {

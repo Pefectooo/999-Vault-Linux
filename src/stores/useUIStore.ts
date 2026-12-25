@@ -68,6 +68,7 @@ interface UIState {
   lyricsSyncTrackId: string | null;
   lrcCreatorTrackId: string | null;
   quickMetadataTrackId: string | null;
+  batchRenameTrackIds: string[] | null;
   customRadioModal: { open: boolean; editing: RadioStation | null };
   contextMenu: ContextMenuState | null;
   geniusDrawer: { open: boolean; data: GeniusSongData | null; activeAnnotationId: number | null };
@@ -114,6 +115,8 @@ interface UIState {
   openLyricsSync: (trackId: string | null) => void;
   openLrcCreator: (trackId: string | null) => void;
   openQuickMetadata: (trackId: string | null) => void;
+  openBatchRename: (trackIds: string[]) => void;
+  closeBatchRename: () => void;
   openCustomRadioModal: (editing?: RadioStation | null) => void;
   closeCustomRadioModal: () => void;
   openContextMenu: (menu: ContextMenuState) => void;
@@ -125,7 +128,12 @@ interface UIState {
   closeClipMaker: () => void;
   openMashupWithTrack: (deck: 'vocal' | 'inst', trackId: string) => void;
   setMiniPlayerOpen: (open: boolean) => void;
-  pushToast: (title: string, description?: string, variant?: ToastMessage['variant']) => void;
+  pushToast: (
+    title: string,
+    description?: string,
+    variant?: ToastMessage['variant'],
+    opts?: { actionLabel?: string; onAction?: () => void }
+  ) => void;
   dismissToast: (id: string) => void;
   pushHudToast: (title: string, detail?: string, variant?: HudToastMessage['variant'], durationMs?: number) => void;
   dismissHudToast: () => void;
@@ -157,6 +165,7 @@ export const useUIStore = create<UIState>((set, get) => ({
   lyricsSyncTrackId: null,
   lrcCreatorTrackId: null,
   quickMetadataTrackId: null,
+  batchRenameTrackIds: null,
   customRadioModal: { open: false, editing: null },
   contextMenu: null,
   geniusDrawer: { open: false, data: null, activeAnnotationId: null },
@@ -230,6 +239,9 @@ export const useUIStore = create<UIState>((set, get) => ({
   openLyricsSync: (lyricsSyncTrackId) => set({ lyricsSyncTrackId, contextMenu: null }),
   openLrcCreator: (lrcCreatorTrackId) => set({ lrcCreatorTrackId, contextMenu: null }),
   openQuickMetadata: (quickMetadataTrackId) => set({ quickMetadataTrackId, contextMenu: null }),
+  openBatchRename: (trackIds) =>
+    set({ batchRenameTrackIds: trackIds.length > 0 ? trackIds : null, contextMenu: null }),
+  closeBatchRename: () => set({ batchRenameTrackIds: null }),
   openCustomRadioModal: (editing = null) => set({ customRadioModal: { open: true, editing } }),
   closeCustomRadioModal: () => set({ customRadioModal: { open: false, editing: null } }),
   openContextMenu: (contextMenu) => set({ contextMenu }),
@@ -260,12 +272,25 @@ export const useUIStore = create<UIState>((set, get) => ({
     })),
   setMiniPlayerOpen: (miniPlayerOpen) => set({ miniPlayerOpen }),
 
-  pushToast: (title, description, variant = 'info') => {
+  pushToast: (title, description, variant = 'info', opts) => {
     const id = makeId('toast');
-    set((s) => ({ toasts: [...s.toasts.slice(-3), { id, title, description, variant }] }));
+    const hasAction = Boolean(opts?.actionLabel && opts?.onAction);
+    set((s) => ({
+      toasts: [
+        ...s.toasts.slice(-3),
+        {
+          id,
+          title,
+          description,
+          variant,
+          actionLabel: opts?.actionLabel,
+          onAction: opts?.onAction,
+        },
+      ],
+    }));
     window.setTimeout(() => {
       get().dismissToast(id);
-    }, 3800);
+    }, hasAction ? 6500 : 3800);
   },
 
   dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),

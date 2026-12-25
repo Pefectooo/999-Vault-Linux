@@ -21,6 +21,7 @@ import {
   X,
   Check,
   Activity,
+  MoveHorizontal,
 } from 'lucide-react';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
@@ -29,6 +30,7 @@ import { useAnalyzerStore } from '../stores/useAnalyzerStore';
 import { useUIStore } from '../stores/useUIStore';
 import { vaultApi } from '../utils/vaultBridge';
 import { formatDuration } from '../utils/format';
+import { loadWaveformPeaks } from '../utils/waveformPeaks';
 import { TrackCover } from './TrackCover';
 import { DEFAULT_MASHUP_PARAMS, MashupEngine, type MashupMixParams } from '../audio/MashupEngine';
 import {
@@ -454,6 +456,13 @@ export const MashupStudioView: React.FC = () => {
     stage: '',
   });
   const [separatingDeck, setSeparatingDeck] = useState<'vocal' | 'inst' | null>(null);
+  const [vocalPeaks, setVocalPeaks] = useState<number[]>([]);
+  const [instPeaks, setInstPeaks] = useState<number[]>([]);
+  const [draggingVocalOffset, setDraggingVocalOffset] = useState(false);
+
+  const waveWrapRef = useRef<HTMLDivElement | null>(null);
+  const waveCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const dragOriginRef = useRef<{ x: number; startMs: number; width: number } | null>(null);
 
   // Sync external seed (e.g. from ContextMenu)
   useEffect(() => {
@@ -580,6 +589,152 @@ export const MashupStudioView: React.FC = () => {
     void loadDeck('inst', instTrack);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [instTrack?.id]);
+
+  // Load waveform peaks for visual dual-deck timeline
+  useEffect(() => {
+    let cancelled = false;
+    if (!vocalTrack) {
+      setVocalPeaks([]);
+      return;
+    }
+    void loadWaveformPeaks(vocalTrack.id, { track: vocalTrack, bars: 220 }).then((peaks) => {
+      if (!cancelled) setVocalPeaks(peaks);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [vocalTrack?.id, vocalTrack?.filePath]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!instTrack) {
+      setInstPeaks([]);
+      return;
+    }
+    void loadWaveformPeaks(instTrack.id, { track: instTrack, bars: 220 }).then((peaks) => {
+      if (!cancelled) setInstPeaks(peaks);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [instTrack?.id, instTrack?.filePath]);
+
+  // Render stacked high-DPI dual waveform canvas with BPM grid, visual vocal offset shift, and live playhead
+  useEffect(() => {
+    const canvas = waveCanvasRef.current;
+    const wrap = waveWrapRef.current;
+    if (!canvas || !wrap) return;
+
+    const draw = () => {
+      const rect = wrap.getBoundingClientRect();
+      const width = Math.max(240, Math.floor(rect.width));
+      const height = 112;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      if (canvas.width !== Math.floor(width * dpr) || canvas.height !== Math.floor(height * dpr)) {
+        canvas.width = Math.floor(width * dpr);
+        canvas.height = Math.floor(height * dpr);
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, width, height);
+
+      const midY = height / 2;
+      const totalDur = Math.max(duration, vocalTrack?.duration ?? 0, instTrack?.duration ?? 0, 1);
+
+      // Subtle lane divider
+      ctx.fillStyle = 'rgba(255,255,255,0.08)';
+      ctx.fillRect(0, midY - 0.5, width, 1);
+
+      // Beat-grid lines from Beat BPM (every 4 beats = 1 bar)
+      const effectiveBpm = instTrack?.bpm ? instTrack.bpm * params.instDeck.rate : 0;
+      if (effectiveBpm >= 50 && effectiveBpm <= 240) {
+        const barSec = (60 / effectiveBpm) * 4;
+        const stepBar = totalDur / barSec > 64 ? barSec * 4 : barSec * 2;
+        ctx.strokeStyle = 'rgba(255,255,255,0.065)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let t = stepBar; t < totalDur; t += stepBar) {
+          const x = Math.round((t / totalDur) * width) + 0.5;
+          ctx.moveTo(x, 0);
+          ctx.lineTo(x, height);
+        }
+        ctx.stroke();
+      }
+
+      // Deck A (Vocals) top lane — horizontally shifted by vocalOffsetMs
+      const vocalDur = (vocalTrack?.duration ?? totalDur) / Math.max(0.5, params.vocalDeck.rate);
+      const offsetShiftPx = (params.vocalOffsetMs / 1000 / totalDur) * width;
+      const vocalSpanPx = Math.min(width, (vocalDur / totalDur) * width);
+      if (vocalPeaks.length > 0) {
+        const barW = Math.max(1.5, vocalSpanPx / vocalPeaks.length - 1);
+        const laneCenter = midY / 2;
+        const maxH = midY * 0.42;
+        for (let i = 0; i < vocalPeaks.length; i++) {
+          const x = offsetShiftPx + (i / vocalPeaks.length) * vocalSpanPx;
+          if (x < -barW || x > width) continue;
+          const amp = Math.max(0.08, vocalPeaks[i] ?? 0.1);
+          const h = amp * maxH;
+          const played = x <= (playhead / totalDur) * width;
+          ctx.fillStyle = params.vocalDeck.muted
+            ? 'rgba(232,121,249,0.2)'
+            : played
+              ? 'rgba(232,121,249,0.92)'
+              : 'rgba(232,121,249,0.42)';
+          ctx.fillRect(x, laneCenter - h, barW, h * 2);
+        }
+      }
+
+      // Deck B (Beat) bottom lane
+      const instDur = (instTrack?.duration ?? totalDur) / Math.max(0.5, params.instDeck.rate);
+      const instSpanPx = Math.min(width, (instDur / totalDur) * width);
+      if (instPeaks.length > 0) {
+        const barW = Math.max(1.5, instSpanPx / instPeaks.length - 1);
+        const laneCenter = midY + midY / 2;
+        const maxH = midY * 0.42;
+        for (let i = 0; i < instPeaks.length; i++) {
+          const x = (i / instPeaks.length) * instSpanPx;
+          if (x > width) break;
+          const amp = Math.max(0.08, instPeaks[i] ?? 0.1);
+          const h = amp * maxH;
+          const played = x <= (playhead / totalDur) * width;
+          ctx.fillStyle = params.instDeck.muted
+            ? 'rgba(56,189,248,0.2)'
+            : played
+              ? 'rgba(56,189,248,0.9)'
+              : 'rgba(56,189,248,0.4)';
+          ctx.fillRect(x, laneCenter - h, barW, h * 2);
+        }
+      }
+
+      // Playhead bar
+      const headX = Math.max(0, Math.min(width, (playhead / totalDur) * width));
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(headX - 0.75, 0, 1.5, height);
+
+      ctx.restore();
+    };
+
+    draw();
+    const ro = new ResizeObserver(draw);
+    ro.observe(wrap);
+    return () => ro.disconnect();
+  }, [
+    vocalPeaks,
+    instPeaks,
+    playhead,
+    duration,
+    params.vocalOffsetMs,
+    params.vocalDeck.rate,
+    params.vocalDeck.muted,
+    params.instDeck.rate,
+    params.instDeck.muted,
+    vocalTrack?.duration,
+    instTrack?.duration,
+    instTrack?.bpm,
+  ]);
 
   // Push live params to MashupEngine
   useEffect(() => {
@@ -1123,6 +1278,115 @@ export const MashupStudioView: React.FC = () => {
           </div>
         </section>
       </div>
+
+      {/* Dual Visual Waveform Alignment Strip (Drag Vocal Lane for Offset, Click Beat Lane to Scrub) */}
+      <section className="rounded-2xl vault-panel p-4 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="font-semibold text-[var(--text-primary)]">Visual Sync Timeline</span>
+            <span className="text-[11px] text-[var(--text-muted)] flex items-center gap-1.5">
+              <MoveHorizontal size={12} className="text-fuchsia-300 shrink-0" />
+              Drag top lane to slide vocal offset · Click bottom lane to seek
+            </span>
+          </div>
+          <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums shrink-0">
+            <span className="text-fuchsia-300">
+              Vocals {params.vocalOffsetMs >= 0 ? `+${params.vocalOffsetMs}` : params.vocalOffsetMs} ms
+            </span>
+            {instTrack?.bpm ? (
+              <span className="text-sky-300">
+                Grid {Math.round(instTrack.bpm * params.instDeck.rate)} BPM
+              </span>
+            ) : null}
+            {params.vocalOffsetMs !== 0 && (
+              <button
+                type="button"
+                onClick={() => setParams((p) => ({ ...p, vocalOffsetMs: 0 }))}
+                className="px-2 py-0.5 rounded bg-white/[0.07] hover:bg-white/[0.14] text-white text-[10.5px] transition"
+              >
+                Reset 0 ms
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div
+          ref={waveWrapRef}
+          className="relative h-[112px] rounded-xl bg-black/35 border border-white/[0.08] overflow-hidden select-none"
+        >
+          <canvas ref={waveCanvasRef} className="w-full h-full block" />
+
+          {/* Top interactive overlay: Pointer-drag horizontally to shift vocal offset */}
+          <div
+            onPointerDown={(e) => {
+              e.currentTarget.setPointerCapture(e.pointerId);
+              const rect = e.currentTarget.getBoundingClientRect();
+              dragOriginRef.current = {
+                x: e.clientX,
+                startMs: params.vocalOffsetMs,
+                width: Math.max(120, rect.width),
+              };
+              setDraggingVocalOffset(true);
+            }}
+            onPointerMove={(e) => {
+              const origin = dragOriginRef.current;
+              if (!origin) return;
+              const dx = e.clientX - origin.x;
+              // Scale drag sensitivity smoothly: 1 full lane drag ≈ 10s (fine control at ~12ms per pixel)
+              const deltaMs = Math.round((dx / origin.width) * 10000);
+              const nextMs = Math.max(-5000, Math.min(5000, Math.round((origin.startMs + deltaMs) / 5) * 5));
+              setParams((p) => (p.vocalOffsetMs === nextMs ? p : { ...p, vocalOffsetMs: nextMs }));
+            }}
+            onPointerUp={(e) => {
+              dragOriginRef.current = null;
+              setDraggingVocalOffset(false);
+              try {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+              } catch {
+                // ignore
+              }
+            }}
+            onPointerCancel={() => {
+              dragOriginRef.current = null;
+              setDraggingVocalOffset(false);
+            }}
+            className={`absolute inset-x-0 top-0 h-1/2 cursor-ew-resize flex items-start justify-between px-2.5 py-1.5 transition-colors ${
+              draggingVocalOffset ? 'bg-fuchsia-500/12' : 'hover:bg-fuchsia-500/[0.06]'
+            }`}
+            title="Drag left or right to align Vocal Offset in milliseconds"
+          >
+            <span className="text-[10px] font-mono uppercase tracking-wider text-fuchsia-300/85 pointer-events-none">
+              Deck A · Vocals
+            </span>
+            {draggingVocalOffset && (
+              <span className="text-[10.5px] font-mono font-bold text-white bg-black/70 px-2 py-0.5 rounded pointer-events-none tabular-nums">
+                {params.vocalOffsetMs >= 0 ? `+${params.vocalOffsetMs}` : params.vocalOffsetMs} ms
+              </span>
+            )}
+          </div>
+
+          {/* Bottom interactive overlay: Click to seek playhead */}
+          <div
+            onClick={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+              const totalDur = Math.max(duration, vocalTrack?.duration ?? 0, instTrack?.duration ?? 0, 1);
+              const target = ratio * totalDur;
+              setPlayhead(target);
+              engineRef.current?.seek(target);
+            }}
+            className="absolute inset-x-0 bottom-0 h-1/2 cursor-pointer hover:bg-sky-500/[0.05] flex items-end justify-between px-2.5 py-1.5"
+            title="Click anywhere on Beat lane to seek playhead"
+          >
+            <span className="text-[10px] font-mono uppercase tracking-wider text-sky-300/85 pointer-events-none">
+              Deck B · Beat
+            </span>
+            <span className="text-[10px] font-mono text-white/60 tabular-nums pointer-events-none">
+              {formatDuration(playhead)} / {formatDuration(duration)}
+            </span>
+          </div>
+        </div>
+      </section>
 
       {/* Master Sync, Transport & Export Console — 3 strictly aligned columns */}
       <section className="rounded-2xl vault-panel p-5">

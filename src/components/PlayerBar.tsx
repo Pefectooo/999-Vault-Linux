@@ -19,6 +19,7 @@ import {
   PictureInPicture2,
   Scissors,
   MoreHorizontal,
+  Square,
 } from 'lucide-react';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
@@ -57,6 +58,8 @@ export const PlayerBar: React.FC = () => {
   const cycleRepeat = usePlayerStore((s) => s.cycleRepeat);
   const setVolume = usePlayerStore((s) => s.setVolume);
   const toggleMute = usePlayerStore((s) => s.toggleMute);
+  const stopAfterCurrentTrack = usePlayerStore((s) => s.stopAfterCurrentTrack);
+  const toggleStopAfterCurrentTrack = usePlayerStore((s) => s.toggleStopAfterCurrentTrack);
 
   const track = useLibraryStore((s) => s.tracks.find((t) => t.id === currentTrackId));
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite);
@@ -289,6 +292,21 @@ export const PlayerBar: React.FC = () => {
 
         {/* Right Zone: Clean, non-crowded controls + responsive Studio Tools overflow so Volume NEVER disappears */}
         <div className="flex items-center justify-end gap-1 min-w-0">
+          {stopAfterCurrentTrack && (
+            <VaultTooltip label="Stop After Current Track armed — click to cancel">
+              <button
+                type="button"
+                onClick={() => {
+                  toggleStopAfterCurrentTrack();
+                  pushHudToast('Stop After Track Cleared', undefined, 'info');
+                }}
+                className="flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/18 border border-amber-400/35 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/28 transition shrink-0"
+              >
+                <Square size={9.5} fill="currentColor" />
+                <span className="hidden xl:inline">Stop After</span>
+              </button>
+            </VaultTooltip>
+          )}
           <VocalIsolatorControl compact popoverPlacement="up" popoverAlign="right" />
           <SlowedReverbControl compact popoverAlign="right" />
 
@@ -443,6 +461,26 @@ export const PlayerBar: React.FC = () => {
                   <span className="flex items-center gap-2">
                     <PictureInPicture2 size={14} /> Mini-Player
                   </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextArmed = !stopAfterCurrentTrack;
+                    toggleStopAfterCurrentTrack();
+                    setToolsOpen(false);
+                    pushHudToast(
+                      nextArmed ? 'Stop After Current Track' : 'Stop After Track Cleared',
+                      undefined,
+                      'info'
+                    );
+                  }}
+                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs text-white/85 hover:bg-white/[0.08] transition"
+                >
+                  <span className="flex items-center gap-2">
+                    <Square size={13} style={stopAfterCurrentTrack ? { color: 'var(--accent)' } : undefined} />
+                    Stop After Current Track
+                  </span>
+                  {stopAfterCurrentTrack && <span className="text-[10px] text-amber-300 font-semibold">ON</span>}
                 </button>
                 <div className="pt-1 border-t border-white/[0.08] flex items-center justify-between px-2.5 py-1.5">
                   <span className="text-[11px] text-white/60">Sleep Timer</span>

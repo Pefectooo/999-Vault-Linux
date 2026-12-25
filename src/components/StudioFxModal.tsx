@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, RotateCcw, Download, Sliders, Radio, Zap, Disc3, Waves, Scissors } from 'lucide-react';
+import { X, RotateCcw, Download, Sliders, Radio, Zap, Disc3, Waves, Scissors, Bookmark, Trash2 } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
@@ -28,6 +28,8 @@ export const StudioFxModal: React.FC = () => {
   const setSlowedReverb = usePlayerStore((s) => s.setSlowedReverb);
   const setStudioFx = usePlayerStore((s) => s.setStudioFx);
   const resetStudioFx = usePlayerStore((s) => s.resetStudioFx);
+  const saveCurrentDspToTrack = usePlayerStore((s) => s.saveCurrentDspToTrack);
+  const clearTrackDspProfile = usePlayerStore((s) => s.clearTrackDspProfile);
   const eq = useEqStore();
 
   const track = useLibraryStore((s) => s.tracks.find((t) => t.id === currentTrackId));
@@ -239,6 +241,39 @@ export const StudioFxModal: React.FC = () => {
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {track && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    saveCurrentDspToTrack(track.id);
+                    pushToast(
+                      'Saved DSP for Track',
+                      `${track.title} will auto-restore these FX, EQ & speed settings.`,
+                      'success'
+                    );
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] border border-white/[0.1] text-xs font-medium text-white transition whitespace-nowrap"
+                >
+                  <Bookmark size={13} style={track.dspProfile ? { color: 'var(--accent)' } : undefined} />
+                  <span>{track.dspProfile ? 'Update Track DSP' : 'Remember for Track'}</span>
+                </button>
+                {track.dspProfile && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearTrackDspProfile(track.id);
+                      pushToast('Cleared Saved Track DSP', track.title, 'info');
+                    }}
+                    className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 transition"
+                    title="Clear saved DSP profile for this track"
+                    aria-label="Clear saved track DSP"
+                  >
+                    <Trash2 size={13.5} />
+                  </button>
+                )}
+              </>
+            )}
             <button
               type="button"
               onClick={resetStudioFx}

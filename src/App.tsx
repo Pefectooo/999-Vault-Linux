@@ -11,6 +11,7 @@ import { useStatsStore } from './stores/useStatsStore';
 import { useGamesStore } from './stores/useGamesStore';
 import { useStemsStore } from './stores/useStemsStore';
 import { useAnalyzerStore } from './stores/useAnalyzerStore';
+import { usePinsStore } from './stores/usePinsStore';
 import { useUIStore } from './stores/useUIStore';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useAdaptiveTheme } from './hooks/useAdaptiveTheme';
@@ -32,6 +33,7 @@ import { GamesView } from './components/GamesView';
 import { PlaylistView } from './components/PlaylistView';
 import { SongInfoView } from './components/SongInfoView';
 import { StatsView } from './components/StatsView';
+import { HistoryView } from './components/HistoryView';
 import { VaultMapView } from './components/VaultMapView';
 import { StemsVaultView } from './components/StemsVaultView';
 import { MashupStudioView } from './components/MashupStudioView';
@@ -46,6 +48,7 @@ import { QueueDrawer } from './components/QueueDrawer';
 import { EqualizerModal } from './components/EqualizerModal';
 import { CoverPickerModal } from './components/CoverPickerModal';
 import { QuickMetadataModal } from './components/QuickMetadataModal';
+import { BatchRenameModal } from './components/BatchRenameModal';
 import { LyricsSyncModal } from './components/LyricsSyncModal';
 import { LrcCreatorModal } from './components/LrcCreatorModal';
 import { CustomRadioModal } from './components/CustomRadioModal';
@@ -116,7 +119,7 @@ const ToastStack: React.FC = () => {
               className="mt-1 w-2 h-2 rounded-full shrink-0"
               style={{ background: accent, boxShadow: `0 0 8px ${accent}` }}
             />
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="text-xs font-semibold text-white">{t.title}</div>
               {t.description && (
                 <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 truncate">
@@ -124,6 +127,20 @@ const ToastStack: React.FC = () => {
                 </div>
               )}
             </div>
+            {t.actionLabel && t.onAction && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  t.onAction?.();
+                  dismissToast(t.id);
+                }}
+                className="px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 transition hover:brightness-110"
+                style={{ background: 'var(--accent-btn-bg)', color: 'var(--accent-btn-color)' }}
+              >
+                {t.actionLabel}
+              </button>
+            )}
           </div>
         );
       })}
@@ -203,6 +220,7 @@ const MainWorkspace: React.FC = () => {
       usePlayerStore.getState().hydrateAudioPrefs(),
       useEqStore.getState().hydrate(),
       useStemsStore.getState().hydrate(),
+      usePinsStore.getState().hydrate(),
     ]).then(() => {
       const settingsState = useSettingsStore.getState();
       if (settingsState.resumeSessionOnLaunch && !usePlayerStore.getState().currentTrackId) {
@@ -306,6 +324,7 @@ const MainWorkspace: React.FC = () => {
           {activeView === 'playlist' && <PlaylistView />}
           {activeView === 'song-info' && <SongInfoView />}
           {activeView === 'stats' && <StatsView />}
+          {activeView === 'history' && <HistoryView />}
           {activeView === 'vault-map' && <VaultMapView />}
           {activeView === 'stems-vault' && <StemsVaultView />}
           {activeView === 'mashup' && <MashupStudioView />}
@@ -326,6 +345,7 @@ const MainWorkspace: React.FC = () => {
       <EqualizerModal />
       <CoverPickerModal />
       <QuickMetadataModal />
+      <BatchRenameModal />
       <LyricsSyncModal />
       <LrcCreatorModal />
       <CustomRadioModal />

@@ -50,7 +50,7 @@ export const useStatsStore = create<StatsState>((set, get) => ({
       producerPlays: saved.producerPlays ?? {},
       statusPlays: saved.statusPlays ?? {},
       dailyActivity: saved.dailyActivity ?? {},
-      verifiedPlayLog: Array.isArray(saved.verifiedPlayLog) ? saved.verifiedPlayLog.slice(0, 200) : [],
+      verifiedPlayLog: Array.isArray(saved.verifiedPlayLog) ? saved.verifiedPlayLog.slice(0, 2000) : [],
       recentTrackIds: Array.isArray(saved.recentTrackIds) ? saved.recentTrackIds : [],
       hydrated: true,
     });
@@ -67,7 +67,7 @@ export const useStatsStore = create<StatsState>((set, get) => ({
       producerPlays: s.producerPlays,
       statusPlays: s.statusPlays,
       dailyActivity: s.dailyActivity,
-      verifiedPlayLog: s.verifiedPlayLog.slice(0, 200),
+      verifiedPlayLog: s.verifiedPlayLog.slice(0, 2000),
       recentTrackIds: s.recentTrackIds,
     });
   },
@@ -120,6 +120,8 @@ export const useStatsStore = create<StatsState>((set, get) => ({
         eraCode: track.eraCode,
         playedAt: Date.now(),
         durationSec: track.duration || 0,
+        producers: (track.producers ?? []).map((p) => p.name).filter(Boolean),
+        status: track.status ?? null,
       };
 
       return {
@@ -131,8 +133,8 @@ export const useStatsStore = create<StatsState>((set, get) => ({
           ...s.dailyActivity,
           [dayKey]: { seconds: prevDay.seconds, plays: prevDay.plays + 1 },
         },
-        verifiedPlayLog: [logEntry, ...s.verifiedPlayLog].slice(0, 200),
-        recentTrackIds: [track.id, ...s.recentTrackIds.filter((id) => id !== track.id)].slice(0, 30),
+        verifiedPlayLog: [logEntry, ...s.verifiedPlayLog].slice(0, 2000),
+        recentTrackIds: [track.id, ...s.recentTrackIds.filter((id) => id !== track.id)].slice(0, 50),
       };
     });
     scheduleStatsPersist(() => get().persist());

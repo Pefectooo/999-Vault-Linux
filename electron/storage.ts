@@ -35,7 +35,7 @@ export function getCacheDir(): string {
   return path.join(getAppConfigDir(), 'cache');
 }
 
-const allowedStores = ['library', 'playlists', 'radios', 'settings', 'stats', 'games', 'session'] as const;
+const allowedStores = ['library', 'playlists', 'radios', 'settings', 'stats', 'games', 'session', 'pins'] as const;
 type StoreName = (typeof allowedStores)[number];
 const allowedStoreSet = new Set<string>(allowedStores);
 

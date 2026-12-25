@@ -1,7 +1,8 @@
-import React from 'react';
-import { Play, Pause, Heart, Info, Image, MoreHorizontal, Check, Star } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Play, Pause, Heart, Info, Image, MoreHorizontal, Check, Star, Headphones } from 'lucide-react';
 import { formatDuration } from '../utils/format';
 import { getEraAccent } from '../constants/eras';
+import { previewAudioController } from '../audio/PreviewAudioController';
 import { TrackCover } from './TrackCover';
 import type { AudioTrack } from '../types';
 
@@ -59,6 +60,29 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(
     const heightClass = compact ? 'h-[44px]' : HEIGHT_CLASS[density];
     const artSize = compact ? 'w-7 h-7' : density === 'compact' ? 'w-9 h-9' : density === 'spacious' ? 'w-12 h-12' : 'w-10 h-10';
     const showCheckbox = Boolean(onToggleSelect && (selectionMode || selected));
+    const [isPreviewing, setIsPreviewing] = useState(false);
+
+    useEffect(() => {
+      if (!isPreviewing) return;
+      return previewAudioController.subscribe((activeId) => {
+        if (activeId !== track.id) setIsPreviewing(false);
+      });
+    }, [isPreviewing, track.id]);
+
+    const handlePreviewStart = (e: React.PointerEvent) => {
+      e.stopPropagation();
+      e.preventDefault();
+      setIsPreviewing(true);
+      previewAudioController.start(track);
+    };
+
+    const handlePreviewStop = (e: React.PointerEvent) => {
+      e.stopPropagation();
+      if (isPreviewing) {
+        setIsPreviewing(false);
+        previewAudioController.stop();
+      }
+    };
 
     return (
       <div
@@ -83,8 +107,8 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(
         }}
         className={`group grid items-center gap-3 px-4 rounded-xl cursor-pointer select-none transition-colors ${heightClass} ${
           compact
-            ? 'grid-cols-[36px_minmax(0,1fr)_90px_68px_112px]'
-            : 'grid-cols-[40px_minmax(180px,2.4fr)_minmax(110px,1.25fr)_90px_62px_116px]'
+            ? 'grid-cols-[36px_minmax(0,1fr)_90px_68px_138px]'
+            : 'grid-cols-[40px_minmax(180px,2.4fr)_minmax(110px,1.25fr)_90px_62px_142px]'
         } ${
           selected
             ? 'bg-[var(--accent)]/15 ring-1 ring-inset ring-[var(--accent)]/45 text-[var(--text-primary)]'
@@ -235,7 +259,28 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(
               <Heart size={14} fill={track.isFavorite ? 'currentColor' : 'none'} />
             </button>
           )}
-          <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+          <div
+            className={`flex items-center gap-0.5 transition-opacity ${
+              isPreviewing ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={(e) => e.stopPropagation()}
+              onPointerDown={handlePreviewStart}
+              onPointerUp={handlePreviewStop}
+              onPointerLeave={handlePreviewStop}
+              onPointerCancel={handlePreviewStop}
+              className={`p-1.5 rounded-lg transition ${
+                isPreviewing
+                  ? 'bg-[var(--accent)]/25 text-[var(--accent)] ring-1 ring-[var(--accent)]/50'
+                  : 'hover:bg-white/[0.1] text-[var(--text-secondary)] hover:text-white'
+              }`}
+              title="Hold to Preview Snippet (~30%)"
+              aria-label="Hold to preview track"
+            >
+              <Headphones size={14} />
+            </button>
             <button
               type="button"
               onClick={(e) => {

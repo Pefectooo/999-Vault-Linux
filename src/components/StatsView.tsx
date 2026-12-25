@@ -20,6 +20,7 @@ import {
   Gamepad2,
   ArrowUpRight,
   Sliders,
+  History,
 } from 'lucide-react';
 import { useStatsStore } from '../stores/useStatsStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
@@ -36,9 +37,10 @@ import {
   computeSonicAndVaultAnalytics,
   getLocalDateKey,
 } from '../utils/statsHelpers';
+import { computeRangeStats, type StatsTimeRange } from '../utils/historyAnalytics';
 import { TrackCover } from './TrackCover';
 import { WrappedCardModal } from './WrappedCardModal';
-import type { AudioTrack, GameModeId } from '../types';
+import type { GameModeId } from '../types';
 
 const ERA_BY_CODE = new Map(
   ERA_STATIONS.flatMap((e) => (e.eraCode ? [[e.eraCode, e] as const] : []))
@@ -72,45 +74,45 @@ export const StatsView: React.FC = () => {
   const [wrappedOpen, setWrappedOpen] = useState(false);
   const [activityDays, setActivityDays] = useState<14 | 30>(14);
   const [topTrackSort, setTopTrackSort] = useState<'plays' | 'time'>('plays');
+  const [timeRange, setTimeRange] = useState<StatsTimeRange>('all');
 
   const trackById = useMemo(() => new Map(tracks.map((t) => [t.id, t])), [tracks]);
 
-  const topTracks = useMemo(() => {
-    const ids = new Set<string>([...Object.keys(trackPlays), ...Object.keys(trackSeconds)]);
-    const rows = Array.from(ids)
-      .map((id) => ({
-        track: trackById.get(id),
-        plays: trackPlays[id] ?? 0,
-        seconds: trackSeconds[id] ?? 0,
-      }))
-      .filter((x): x is { track: AudioTrack; plays: number; seconds: number } => Boolean(x.track && (x.plays > 0 || x.seconds >= 15)));
+  const rangeStats = useMemo(
+    () =>
+      computeRangeStats(
+        {
+          totalSeconds,
+          totalPlays,
+          trackPlays,
+          trackSeconds,
+          eraSeconds,
+          producerPlays,
+          dailyActivity,
+          verifiedPlayLog,
+        },
+        tracks,
+        timeRange,
+        topTrackSort
+      ),
+    [
+      totalSeconds,
+      totalPlays,
+      trackPlays,
+      trackSeconds,
+      eraSeconds,
+      producerPlays,
+      dailyActivity,
+      verifiedPlayLog,
+      tracks,
+      timeRange,
+      topTrackSort,
+    ]
+  );
 
-    return rows
-      .sort((a, b) =>
-        topTrackSort === 'plays'
-          ? b.plays !== a.plays
-            ? b.plays - a.plays
-            : b.seconds - a.seconds
-          : b.seconds !== a.seconds
-            ? b.seconds - a.seconds
-            : b.plays - a.plays
-      )
-      .slice(0, 10);
-  }, [trackPlays, trackSeconds, trackById, topTrackSort]);
-
-  const topEras = useMemo(() => {
-    return Object.entries(eraSeconds)
-      .filter(([, secs]) => secs > 0)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 8);
-  }, [eraSeconds]);
-
-  const topProducers = useMemo(() => {
-    return Object.entries(producerPlays)
-      .filter(([, plays]) => plays > 0)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 8);
-  }, [producerPlays]);
+  const topTracks = rangeStats.topTracks;
+  const topEras = rangeStats.topEras;
+  const topProducers = rangeStats.topProducers;
 
   const statusBreakdown = useMemo(() => {
     const entries = Object.entries(statusPlays).filter(([, p]) => p > 0);
@@ -141,8 +143,10 @@ export const StatsView: React.FC = () => {
   }, [dailyActivity, activityDays]);
 
   const maxDailySec = Math.max(60, ...activityBars.map((d) => d.seconds));
-  const maxEraSec = topEras[0]?.[1] ?? 1;
-  const uniqueTracksPlayed = Object.values(trackPlays).filter((p) => p > 0).length;
+  const maxEraSec = topEras[0]?.seconds ?? 1;
+  const scopedTotalSeconds = rangeStats.totalSeconds;
+  const scopedTotalPlays = rangeStats.totalPlays;
+  const uniqueTracksPlayed = rangeStats.uniqueTracks;
 
   const { currentStreak, longestStreak } = useMemo(
     () => computeListeningStreaks(dailyActivity),
@@ -155,8 +159,8 @@ export const StatsView: React.FC = () => {
   );
 
   const clockStats = useMemo(
-    () => computeListeningClock(verifiedPlayLog),
-    [verifiedPlayLog]
+    () => computeListeningClock(rangeStats.filteredLog),
+    [rangeStats.filteredLog]
   );
 
   const sonic = useMemo(
@@ -203,14 +207,16 @@ export const StatsView: React.FC = () => {
     };
   }, [gameStats]);
 
-  const topEraCode = topEras[0]?.[0] ?? null;
+  const topEraCode = topEras[0]?.era ?? null;
   const topEraName = topEraCode ? (ERA_BY_CODE.get(topEraCode)?.name ?? topEraCode) : '—';
-  const topProducerName = topProducers[0]?.[0] ?? '—';
+  const topProducerName = topProducers[0]?.name ?? '—';
   const maxHourCount = Math.max(1, ...clockStats.hours);
   const maxWeekdayCount = Math.max(1, ...clockStats.weekdays.map((w) => w.plays));
   const maxYearTracks = Math.max(1, ...sonic.yearTimeline.map((y) => Math.max(y.plays, y.tracksCount)));
 
-  const avgPlaysPerTrack = uniqueTracksPlayed > 0 ? (totalPlays / uniqueTracksPlayed).toFixed(1) : '0.0';
+  const avgPlaysPerTrack = uniqueTracksPlayed > 0 ? (scopedTotalPlays / uniqueTracksPlayed).toFixed(1) : '0.0';
+  const rangeLabel =
+    timeRange === '7d' ? 'Last 7 Days' : timeRange === '30d' ? 'Last 30 Days' : timeRange === '1y' ? 'Last 12 Months' : 'All-Time';
 
   return (
     <div className="px-6 md:px-8 py-6 pb-20 space-y-6 max-w-6xl mx-auto">
@@ -238,7 +244,38 @@ export const StatsView: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-0.5 p-0.5 rounded-xl bg-white/[0.06] border border-[var(--border-subtle)]">
+            {(
+              [
+                ['7d', '7D'],
+                ['30d', '30D'],
+                ['1y', '1Y'],
+                ['all', 'All-Time'],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setTimeRange(key)}
+                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition ${
+                  timeRange === key ? 'bg-white text-black' : 'text-[var(--text-secondary)] hover:text-white'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setActiveView('history')}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-[var(--border-subtle)] text-xs font-semibold text-white transition"
+          >
+            <History size={13} style={{ color: 'var(--accent)' }} />
+            <span>History</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setWrappedOpen(true)}
@@ -289,11 +326,11 @@ export const StatsView: React.FC = () => {
             <span>Listening Time</span>
             <Clock size={14} style={{ color: 'var(--accent)' }} />
           </div>
-          <div className="text-3xl font-bold text-white mt-2 tabular-nums">{formatMinutes(totalSeconds)}</div>
+          <div className="text-3xl font-bold text-white mt-2 tabular-nums">{formatMinutes(scopedTotalSeconds)}</div>
           <div className="text-[11px] text-[var(--text-muted)] mt-1 tabular-nums">
-            {activitySummary.activeDays > 0
+            {timeRange === 'all' && activitySummary.activeDays > 0
               ? `Avg ${formatMinutes(activitySummary.avgSecondsPerActiveDay)}/active day (${activitySummary.activeDays}d)`
-              : 'Real accumulated playback'}
+              : `${rangeLabel} listening total`}
           </div>
         </div>
 
@@ -302,9 +339,9 @@ export const StatsView: React.FC = () => {
             <span>Verified Plays</span>
             <Flame size={14} style={{ color: 'var(--accent)' }} />
           </div>
-          <div className="text-3xl font-bold text-white mt-2 tabular-nums">{totalPlays.toLocaleString()}</div>
+          <div className="text-3xl font-bold text-white mt-2 tabular-nums">{scopedTotalPlays.toLocaleString()}</div>
           <div className="text-[11px] text-[var(--text-muted)] mt-1 tabular-nums">
-            {avgPlaysPerTrack} plays/song · ≥70% verified
+            {avgPlaysPerTrack} plays/song · {rangeLabel}
           </div>
         </div>
 
@@ -665,13 +702,13 @@ export const StatsView: React.FC = () => {
             <span className="text-[10.5px] text-[var(--text-muted)]">Click to filter Tracker</span>
           </div>
           {topEras.length === 0 ? (
-            <p className="text-xs text-[var(--text-muted)] py-8 text-center">No era listening data recorded yet.</p>
+            <p className="text-xs text-[var(--text-muted)] py-8 text-center">No era listening data in {rangeLabel.toLowerCase()}.</p>
           ) : (
             <div className="space-y-3">
-              {topEras.map(([code, secs]) => {
+              {topEras.map(({ era: code, seconds: secs, pct: sharePct }) => {
                 const era = ERA_BY_CODE.get(code);
                 const accent = getEraAccent(code);
-                const pct = Math.max(4, Math.round((secs / maxEraSec) * 100));
+                const barPct = Math.max(4, Math.round((secs / maxEraSec) * 100));
                 const clickable = code !== 'UNTAGGED';
                 return (
                   <button
@@ -694,10 +731,12 @@ export const StatsView: React.FC = () => {
                         <span>{era?.name ?? code}</span>
                         {clickable && <ArrowUpRight size={11} className="opacity-0 group-hover:opacity-100" />}
                       </span>
-                      <span className="font-mono tabular-nums text-[var(--text-secondary)]">{formatMinutes(secs)}</span>
+                      <span className="font-mono tabular-nums text-[var(--text-secondary)]">
+                        {formatMinutes(secs)} · <span className="text-white/80">{sharePct}%</span>
+                      </span>
                     </div>
                     <div className="h-2 rounded-full bg-white/[0.06] overflow-hidden">
-                      <div className="h-full rounded-full transition-all" style={{ width: `${pct}%`, background: accent }} />
+                      <div className="h-full rounded-full transition-all" style={{ width: `${barPct}%`, background: accent }} />
                     </div>
                   </button>
                 );
@@ -710,15 +749,18 @@ export const StatsView: React.FC = () => {
       {/* Creators Row: Top Producers, Top Engineers, Top Featured Artists (All Clickable -> Tracker) */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         <section className="vault-glass rounded-2xl border p-5 space-y-3">
-          <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white flex items-center gap-2">
-            <Disc3 size={14} style={{ color: 'var(--accent)' }} />
-            <span>Top Producers</span>
-          </h2>
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white flex items-center gap-2">
+              <Disc3 size={14} style={{ color: 'var(--accent)' }} />
+              <span>Top Producers</span>
+            </h2>
+            <span className="text-[10px] font-mono text-[var(--text-muted)]">{rangeLabel}</span>
+          </div>
           {topProducers.length === 0 ? (
             <p className="text-xs text-[var(--text-muted)] py-4">Auto-tag tracks to track favorite producers.</p>
           ) : (
             <div className="space-y-1.5">
-              {topProducers.slice(0, 6).map(([name, plays], i) => (
+              {topProducers.slice(0, 6).map(({ name, plays }, i) => (
                 <button
                   key={name}
                   type="button"
@@ -1072,23 +1114,34 @@ export const StatsView: React.FC = () => {
 
       {/* Recent Verified Plays Log */}
       <section className="vault-glass rounded-2xl border p-5 space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white flex items-center gap-2">
             <CheckCircle2 size={14} className="text-emerald-400" />
             <span>Recent Verified Plays Log</span>
           </h2>
-          <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
-            {verifiedPlayLog.length} logged
-          </span>
+          <div className="flex items-center gap-3">
+            <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
+              {rangeStats.filteredLog.length} in {rangeLabel.toLowerCase()}
+            </span>
+            <button
+              type="button"
+              onClick={() => setActiveView('history')}
+              className="text-[11px] font-semibold hover:underline flex items-center gap-1"
+              style={{ color: 'var(--accent)' }}
+            >
+              <span>Full Timeline</span>
+              <ArrowUpRight size={11} />
+            </button>
+          </div>
         </div>
 
-        {verifiedPlayLog.length === 0 ? (
+        {rangeStats.filteredLog.length === 0 ? (
           <p className="text-xs text-[var(--text-muted)] py-6 text-center">
-            No verified plays yet. Tracks appear here once you listen to 70%+ genuinely.
+            No verified plays in {rangeLabel.toLowerCase()}. Tracks appear here once you listen to 70%+ genuinely.
           </p>
         ) : (
           <div className="space-y-1 max-h-72 overflow-y-auto pr-1">
-            {verifiedPlayLog.slice(0, 30).map((entry) => {
+            {rangeStats.filteredLog.slice(0, 30).map((entry) => {
               const t = trackById.get(entry.trackId);
               return (
                 <div
@@ -1121,8 +1174,8 @@ export const StatsView: React.FC = () => {
       <WrappedCardModal
         open={wrappedOpen}
         onClose={() => setWrappedOpen(false)}
-        totalSeconds={totalSeconds}
-        verifiedPlays={totalPlays}
+        totalSeconds={scopedTotalSeconds}
+        verifiedPlays={scopedTotalPlays}
         uniqueTracks={uniqueTracksPlayed}
         currentStreak={currentStreak}
         longestStreak={longestStreak}

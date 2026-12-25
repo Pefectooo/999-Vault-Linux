@@ -114,7 +114,17 @@ import {
   normalizeLyricSearchText,
   searchLyricsContent,
 } from '../utils/lyricSearch';
-import type { AudioTrack, GameSongRecord, TrackerCatalogSong } from '../types';
+import {
+  formatTrackFileName,
+  buildBatchRenamePreview,
+} from '../utils/filenameFormatter';
+import {
+  groupPlaysIntoSessions,
+  computeRangeStats,
+} from '../utils/historyAnalytics';
+import { useUndoStore } from '../stores/useUndoStore';
+import { usePinsStore } from '../stores/usePinsStore';
+import type { AudioTrack, GameSongRecord, TrackerCatalogSong, VerifiedPlayEntry } from '../types';
 
 function makeTrack(overrides: Partial<AudioTrack>): AudioTrack {
   return {
@@ -2913,6 +2923,145 @@ describe('Lyric Snippet / Verse Search', () => {
 
     expect(searchLyricsContent(sampleLrc, 'completely unrelated lyrics')).toBeNull();
     expect(searchLyricsContent(sampleLrc, 'a')).toBeNull();
+  });
+});
+
+describe('Batch Filename Formatter', () => {
+  it('formats tokens cleanly, strips illegal characters, and removes empty brackets for missing tokens', () => {
+    const tagged = makeTrack({
+      id: 'fn1',
+      fileName: 'raw_leak.flac',
+      title: 'Lucid: Dreams? / Demo',
+      artist: 'Juice WRLD',
+      eraCode: 'GBGR',
+      versionLabel: 'OG',
+      bpm: 142,
+      musicalKey: 'F# Minor',
+      lrcPath: '/music/raw_leak.lrc',
+    });
+    expect(formatTrackFileName(tagged, '[{era}] {title} ({version})')).toBe('[GBGR] Lucid Dreams Demo (OG).flac');
+
+    const missingVersion = makeTrack({
+      id: 'fn2',
+      fileName: 'rental.mp3',
+      title: 'Rental',
+      eraCode: 'OUT',
+      versionLabel: null,
+    });
+    expect(formatTrackFileName(missingVersion, '[{era}] {title} ({version})')).toBe('[OUT] Rental.mp3');
+  });
+
+  it('detects intra-batch and library target collisions and flags .lrc sidecars', () => {
+    const a = makeTrack({
+      id: 'c1',
+      folderPath: '/vault',
+      fileName: 'song_a.mp3',
+      title: 'Rental',
+      eraCode: 'OUT',
+      lrcPath: '/vault/song_a.lrc',
+    });
+    const b = makeTrack({
+      id: 'c2',
+      folderPath: '/vault',
+      fileName: 'song_b.mp3',
+      title: 'Rental',
+      eraCode: 'OUT',
+    });
+    const rows = buildBatchRenamePreview([a, b], '[{era}] {title}', [a, b]);
+    expect(rows[0]?.conflict).toBe('duplicate-target');
+    expect(rows[1]?.conflict).toBe('duplicate-target');
+    expect(rows[0]?.hasSidecarLrc).toBe(true);
+    expect(rows[1]?.hasSidecarLrc).toBe(false);
+  });
+});
+
+describe('Listening History Sessions & Range Stats', () => {
+  const baseTime = new Date('2026-12-20T20:00:00Z').getTime();
+  const tracks = [
+    makeTrack({ id: 't1', title: 'Rental', eraCode: 'OUT', producers: [{ name: 'Seezyn' }] }),
+    makeTrack({ id: 't2', title: 'Lucid Dreams', eraCode: 'GBGR', producers: [{ name: 'Nick Mira' }] }),
+    makeTrack({ id: 't3', title: '734', eraCode: 'GBGR', producers: [{ name: 'Nick Mira' }] }),
+  ];
+
+  const entries: VerifiedPlayEntry[] = [
+    { id: 'e1', trackId: 't1', title: 'Rental', artist: 'Juice WRLD', eraCode: 'OUT', producers: ['Seezyn'], playedAt: baseTime - 5 * 60_000, durationSec: 210 },
+    { id: 'e2', trackId: 't2', title: 'Lucid Dreams', artist: 'Juice WRLD', eraCode: 'GBGR', producers: ['Nick Mira'], playedAt: baseTime, durationSec: 240 },
+    { id: 'e3', trackId: 't3', title: '734', artist: 'Juice WRLD', eraCode: 'GBGR', producers: ['Nick Mira'], playedAt: baseTime - 150 * 60_000, durationSec: 195 },
+    { id: 'e4', trackId: 't2', title: 'Lucid Dreams', artist: 'Juice WRLD', eraCode: 'GBGR', producers: ['Nick Mira'], playedAt: baseTime - 20 * 86_400_000, durationSec: 240 },
+  ];
+
+  it('groups plays separated by >30 minutes into distinct sessions with chronological replay order', () => {
+    const sessions = groupPlaysIntoSessions(entries);
+    expect(sessions).toHaveLength(3);
+    expect(sessions[0]?.entries).toHaveLength(2);
+    expect(sessions[0]?.uniqueTrackIds).toEqual(['t1', 't2']);
+    expect(sessions[0]?.totalSeconds).toBe(450);
+    expect(sessions[1]?.dominantEra).toBe('GBGR');
+  });
+
+  it('scopes stats accurately across 7d, 30d, and all-time ranges', () => {
+    const statsSnapshot = {
+      totalSeconds: 885,
+      totalPlays: 4,
+      trackPlays: { t1: 1, t2: 2, t3: 1 },
+      trackSeconds: { t1: 210, t2: 480, t3: 195 },
+      eraSeconds: { GBGR: 675, OUT: 210 },
+      producerPlays: { 'Nick Mira': 3, Seezyn: 1 },
+      dailyActivity: {},
+      verifiedPlayLog: entries,
+    };
+
+    const week = computeRangeStats(statsSnapshot, tracks, '7d', 'plays', new Date(baseTime + 1000));
+    expect(week.filteredLog).toHaveLength(3);
+    expect(week.totalPlays).toBe(3);
+    expect(week.topProducers[0]?.name).toBe('Nick Mira');
+    expect(week.topProducers[0]?.plays).toBe(2);
+
+    const month = computeRangeStats(statsSnapshot, tracks, '30d', 'plays', new Date(baseTime + 1000));
+    expect(month.filteredLog).toHaveLength(4);
+    expect(month.topEras[0]?.era).toBe('GBGR');
+    expect(month.topEras[0]?.pct).toBeGreaterThan(70);
+  });
+});
+
+describe('Undo Store & Sidebar Pins Store', () => {
+  it('pushes undo snapshots, executes undoLast / undoById once, and enforces stack limit', () => {
+    useUndoStore.getState().clear();
+    let restored = 0;
+    const id1 = useUndoStore.getState().pushUndo({
+      label: 'Test edit 1',
+      silentToast: true,
+      undo: () => { restored += 1; },
+    });
+    useUndoStore.getState().pushUndo({
+      label: 'Test edit 2',
+      silentToast: true,
+      undo: () => { restored += 10; },
+    });
+
+    expect(useUndoStore.getState().stack).toHaveLength(2);
+    expect(useUndoStore.getState().undoLast()).toBe(true);
+    expect(restored).toBe(10);
+    expect(useUndoStore.getState().undoById(id1)).toBe(true);
+    expect(restored).toBe(11);
+    expect(useUndoStore.getState().undoById(id1)).toBe(false);
+  });
+
+  it('toggles pins, syncs renamed playlist labels, and cleans up deleted playlist pins', () => {
+    usePinsStore.setState({ pins: [], hydrated: true });
+    const pinned = usePinsStore.getState().togglePin({
+      kind: 'playlist',
+      targetId: 'pl_1',
+      label: 'Late Night Vault',
+    });
+    expect(pinned).toBe(true);
+    expect(usePinsStore.getState().isPinned('playlist', 'pl_1')).toBe(true);
+
+    usePinsStore.getState().syncPlaylistLabel('pl_1', '999 Classics');
+    expect(usePinsStore.getState().pins[0]?.label).toBe('999 Classics');
+
+    usePinsStore.getState().removePlaylistPin('pl_1');
+    expect(usePinsStore.getState().isPinned('playlist', 'pl_1')).toBe(false);
   });
 });
 

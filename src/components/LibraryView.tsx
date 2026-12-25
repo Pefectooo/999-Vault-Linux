@@ -28,6 +28,8 @@ import {
   Mic2,
   Tags,
   Plus,
+  FileEdit,
+  Pin,
 } from 'lucide-react';
 import { useLibraryStore, type LibrarySortKey } from '../stores/useLibraryStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
@@ -36,6 +38,8 @@ import { useStemsStore } from '../stores/useStemsStore';
 import { useAnalyzerStore } from '../stores/useAnalyzerStore';
 import { useThemeStore } from '../stores/useThemeStore';
 import { useUIStore } from '../stores/useUIStore';
+import { usePinsStore } from '../stores/usePinsStore';
+import { useUndoStore } from '../stores/useUndoStore';
 import { ERA_STATIONS, getEraAccent } from '../constants/eras';
 import { TrackRow } from './TrackRow';
 import { TrackCover } from './TrackCover';
@@ -72,12 +76,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
   const searchQuery = useLibraryStore((s) => s.searchQuery);
   const eraFilter = useLibraryStore((s) => s.eraFilter);
   const statusFilter = useLibraryStore((s) => s.statusFilter);
+  const userTagFilter = useLibraryStore((s) => s.userTagFilter);
   const sortKey = useLibraryStore((s) => s.sortKey);
   const sortDir = useLibraryStore((s) => s.sortDir);
 
   const setSearchQuery = useLibraryStore((s) => s.setSearchQuery);
   const setEraFilter = useLibraryStore((s) => s.setEraFilter);
   const setStatusFilter = useLibraryStore((s) => s.setStatusFilter);
+  const setUserTagFilter = useLibraryStore((s) => s.setUserTagFilter);
   const setSort = useLibraryStore((s) => s.setSort);
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite);
   const setFavoriteBulk = useLibraryStore((s) => s.setFavoriteBulk);
@@ -114,10 +120,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
   const openCoverPicker = useUIStore((s) => s.openCoverPicker);
   const openContextMenu = useUIStore((s) => s.openContextMenu);
   const openPlaylist = useUIStore((s) => s.openPlaylist);
+  const openBatchRename = useUIStore((s) => s.openBatchRename);
   const pushToast = useUIStore((s) => s.pushToast);
+
+  const pins = usePinsStore((s) => s.pins);
+  const togglePin = usePinsStore((s) => s.togglePin);
 
   const [smartFilterOpen, setSmartFilterOpen] = useState(false);
   const [smartFilter, setSmartFilter] = useState<LibrarySmartFilterState>(DEFAULT_SMART_FILTER);
+
+  // Sync pinned sidebar tag selection into smartFilter
+  useEffect(() => {
+    setSmartFilter((prev) => (prev.userTag === userTagFilter ? prev : { ...prev, userTag: userTagFilter }));
+  }, [userTagFilter]);
 
   // Multi-select & bulk tools state
   const [selectionMode, setSelectionMode] = useState(false);
@@ -574,6 +589,34 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
           <option value="UNTAGGED">Untagged</option>
         </select>
 
+        {eraFilter !== 'ALL' && eraFilter !== 'UNTAGGED' && (
+          <button
+            type="button"
+            onClick={() => {
+              const era = ERA_STATIONS.find((s) => s.eraCode === eraFilter);
+              const added = togglePin({
+                kind: 'era',
+                targetId: eraFilter,
+                label: era?.shortName ?? eraFilter,
+                accent: era?.accent,
+              });
+              pushToast(
+                added ? `Pinned ${era?.shortName ?? eraFilter}` : `Unpinned ${era?.shortName ?? eraFilter}`,
+                undefined,
+                'info'
+              );
+            }}
+            className={`p-2 rounded-xl border transition ${
+              pins.some((p) => p.kind === 'era' && p.targetId === eraFilter)
+                ? 'border-[var(--accent)]/60 bg-[var(--accent)]/15 text-[var(--accent)]'
+                : 'border-[var(--border-subtle)] bg-white/[0.04] text-[var(--text-muted)] hover:text-white'
+            }`}
+            title="Pin this Era to Sidebar"
+          >
+            <Pin size={13} />
+          </button>
+        )}
+
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
@@ -749,7 +792,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
               <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50">Tag</span>
               <select
                 value={smartFilter.userTag}
-                onChange={(e) => setSmartFilter((p) => ({ ...p, userTag: e.target.value }))}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setUserTagFilter(val);
+                  setSmartFilter((p) => ({ ...p, userTag: val }));
+                }}
                 className="px-2.5 py-1 vault-input text-xs"
               >
                 <option value="ALL">All Tags</option>
@@ -759,6 +806,32 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
                   </option>
                 ))}
               </select>
+              {smartFilter.userTag && smartFilter.userTag !== 'ALL' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const tag = smartFilter.userTag!;
+                    const added = togglePin({
+                      kind: 'tag',
+                      targetId: tag,
+                      label: tag,
+                    });
+                    pushToast(
+                      added ? `Pinned #${tag}` : `Unpinned #${tag}`,
+                      undefined,
+                      'info'
+                    );
+                  }}
+                  className={`p-1.5 rounded-lg border transition ${
+                    pins.some((p) => p.kind === 'tag' && p.targetId === smartFilter.userTag)
+                      ? 'border-[var(--accent)]/60 bg-[var(--accent)]/15 text-[var(--accent)]'
+                      : 'border-white/[0.1] bg-white/[0.04] text-[var(--text-muted)] hover:text-white'
+                  }`}
+                  title="Pin this custom tag to Sidebar"
+                >
+                  <Pin size={12} />
+                </button>
+              )}
             </div>
 
             {/* Sort By (including Rating) */}
@@ -817,7 +890,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
               {activeSmartFilterCount > 0 && (
                 <button
                   type="button"
-                  onClick={() => setSmartFilter(DEFAULT_SMART_FILTER)}
+                  onClick={() => {
+                    setUserTagFilter('ALL');
+                    setSmartFilter(DEFAULT_SMART_FILTER);
+                  }}
                   className="px-2.5 py-1 rounded-lg text-[11px] text-white/60 hover:text-white hover:bg-white/[0.08] transition"
                 >
                   Clear Filters
@@ -886,8 +962,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
           {isTableMode && (
             <div className={`grid items-center gap-3 px-4 py-2.5 border-b border-[var(--border-subtle)] bg-black/20 ${
               libraryViewMode === 'compact-table'
-                ? 'grid-cols-[36px_minmax(0,1fr)_90px_68px_112px]'
-                : 'grid-cols-[40px_minmax(180px,2.4fr)_minmax(110px,1.25fr)_90px_62px_116px]'
+                ? 'grid-cols-[36px_minmax(0,1fr)_90px_68px_138px]'
+                : 'grid-cols-[40px_minmax(180px,2.4fr)_minmax(110px,1.25fr)_90px_62px_142px]'
             }`}>
               <div className="flex items-center justify-center">
                 {selectionMode || selectedIds.size > 0 ? (
@@ -1184,6 +1260,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
             <span>Batch Edit</span>
           </button>
 
+          <button
+            type="button"
+            onClick={() => {
+              setBulkPopover('none');
+              openBatchRename(selectedTracks.map((t) => t.id));
+            }}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] text-xs font-medium text-[var(--text-primary)] transition whitespace-nowrap"
+            title="Batch rename local files using Vault metadata template"
+          >
+            <FileEdit size={13} style={{ color: 'var(--accent)' }} />
+            <span className="hidden sm:inline">Rename Files</span>
+          </button>
+
           {/* Add to Playlist Popover */}
           <div className="relative">
             <button
@@ -1251,21 +1340,27 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
                   value={0}
                   size={17}
                   onChange={(next) => {
+                    const prevSnapshot = selectedTracks.map((t) => ({ trackId: t.id, patch: { rating: t.rating ?? null } }));
                     batchUpdateTracks(selectedTracks.map((t) => ({ trackId: t.id, patch: { rating: next } })));
                     setBulkPopover('none');
-                    pushToast(
+                    useUndoStore.getState().pushUndo(
                       next ? `Rated ${next} ★` : 'Ratings Cleared',
                       `${selectedTracks.length} track(s) updated`,
-                      'success'
+                      () => useLibraryStore.getState().batchUpdateTracks(prevSnapshot)
                     );
                   }}
                 />
                 <button
                   type="button"
                   onClick={() => {
+                    const prevSnapshot = selectedTracks.map((t) => ({ trackId: t.id, patch: { rating: t.rating ?? null } }));
                     batchUpdateTracks(selectedTracks.map((t) => ({ trackId: t.id, patch: { rating: null } })));
                     setBulkPopover('none');
-                    pushToast('Ratings Cleared', `${selectedTracks.length} track(s) updated`, 'info');
+                    useUndoStore.getState().pushUndo(
+                      'Ratings Cleared',
+                      `${selectedTracks.length} track(s) updated`,
+                      () => useLibraryStore.getState().batchUpdateTracks(prevSnapshot)
+                    );
                   }}
                   className="px-2 py-1 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] text-[10.5px] text-[var(--text-secondary)]"
                 >
@@ -1279,14 +1374,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
             type="button"
             onClick={() => {
               const allFav = selectedTracks.every((t) => t.isFavorite);
+              const prevSnapshot = selectedTracks.map((t) => ({ trackId: t.id, patch: { isFavorite: t.isFavorite } }));
               setFavoriteBulk(
                 selectedTracks.map((t) => t.id),
                 !allFav
               );
-              pushToast(
+              useUndoStore.getState().pushUndo(
                 allFav ? 'Removed from Favorites' : 'Added to Favorites',
                 `${selectedTracks.length} track(s)`,
-                'success'
+                () => useLibraryStore.getState().batchUpdateTracks(prevSnapshot)
               );
             }}
             className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] text-xs font-medium text-[var(--text-primary)] transition whitespace-nowrap"

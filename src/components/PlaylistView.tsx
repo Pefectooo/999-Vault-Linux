@@ -1,7 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
-  ListMusic,
   Play,
   Pause,
   Shuffle,
@@ -13,21 +12,25 @@ import {
   Check,
   Trash2,
   X,
-  Sparkles,
   Disc3,
   Sliders,
   Mic2,
+  GripVertical,
+  Pin,
 } from 'lucide-react';
 import { usePlaylistStore } from '../stores/usePlaylistStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useStemsStore } from '../stores/useStemsStore';
 import { useUIStore } from '../stores/useUIStore';
+import { usePinsStore } from '../stores/usePinsStore';
+import { useUndoStore } from '../stores/useUndoStore';
 import { vaultApi } from '../utils/vaultBridge';
 import { formatDuration, getEffectiveCoverUrl } from '../utils/format';
 import { evaluateSmartPlaylist, sortTracksHarmonically } from '../utils/harmonicMix';
 import { TrackRow } from './TrackRow';
 import { TrackCover } from './TrackCover';
+import { PlaylistCollageCover } from './PlaylistCollageCover';
 import type { AudioTrack } from '../types';
 
 export const PlaylistView: React.FC = () => {
@@ -50,12 +53,18 @@ export const PlaylistView: React.FC = () => {
   const importPlaylistM3u8 = usePlaylistStore((s) => s.importPlaylistM3u8);
 
   const allTracks = useLibraryStore((s) => s.tracks);
+  const toggleFavorite = useLibraryStore((s) => s.toggleFavorite);
   const currentTrackId = usePlayerStore((s) => s.currentTrackId);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const playTrack = usePlayerStore((s) => s.playTrack);
   const playOrToggleTrack = usePlayerStore((s) => s.playOrToggleTrack);
   const togglePlayPause = usePlayerStore((s) => s.togglePlayPause);
   const setShuffle = usePlayerStore((s) => s.setShuffle);
+
+  const pins = usePinsStore((s) => s.pins);
+  const togglePin = usePinsStore((s) => s.togglePin);
+  const syncPlaylistLabel = usePinsStore((s) => s.syncPlaylistLabel);
+  const removePlaylistPin = usePinsStore((s) => s.removePlaylistPin);
 
   const playlist = playlists.find((p) => p.id === activePlaylistId);
   const [search, setSearch] = useState('');
@@ -65,7 +74,8 @@ export const PlaylistView: React.FC = () => {
   const [coverModalOpen, setCoverModalOpen] = useState(false);
   const [coverScope, setCoverScope] = useState<'playlist' | 'all'>('playlist');
   const [coverSearch, setCoverSearch] = useState('');
-  const dragIndexRef = useRef<number | null>(null);
+  const [dragPlIndex, setDragPlIndex] = useState<number | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ plIndex: number; pos: 'before' | 'after' } | null>(null);
 
   const isSmart = Boolean(playlist?.isSmart && playlist.smartRules);
 
@@ -142,7 +152,9 @@ export const PlaylistView: React.FC = () => {
   };
 
   const commitEdit = () => {
-    updatePlaylist(playlist.id, { name: draftName.trim() || playlist.name, description: draftDesc.trim() });
+    const nextName = draftName.trim() || playlist.name;
+    updatePlaylist(playlist.id, { name: nextName, description: draftDesc.trim() });
+    syncPlaylistLabel(playlist.id, nextName);
     setEditing(false);
   };
 
@@ -190,19 +202,52 @@ export const PlaylistView: React.FC = () => {
         ...playlist.smartRules,
         sortBy: 'harmonic',
       });
+      pushToast(
+        'Harmonic Mix applied',
+        `${res.smoothTransitions}/${res.totalTransitions} smooth Camelot & BPM transitions`,
+        'success'
+      );
     } else {
+      const prevOrder = [...playlist.trackIds];
+      const plId = playlist.id;
       setPlaylistTrackOrder(
-        playlist.id,
+        plId,
         res.tracks.map((t) => t.id)
       );
+      useUndoStore.getState().pushUndo(
+        'Harmonic Mix Applied',
+        `${res.smoothTransitions}/${res.totalTransitions} smooth Camelot & BPM transitions`,
+        () => usePlaylistStore.getState().setPlaylistTrackOrder(plId, prevOrder)
+      );
     }
-    pushToast(
-      'Harmonic Mix applied',
-      `${res.smoothTransitions}/${res.totalTransitions} smooth Camelot & BPM transitions`,
-      'success'
-    );
   };
 
+  const handleDropReorder = (targetPlIndex: number) => {
+    if (isSmart || dragPlIndex === null || dragPlIndex === targetPlIndex) {
+      setDragPlIndex(null);
+      setDropTarget(null);
+      return;
+    }
+    const pos = dropTarget?.pos ?? 'before';
+    let destination = pos === 'after' ? targetPlIndex + 1 : targetPlIndex;
+    if (dragPlIndex < destination) destination -= 1;
+    const clampedDest = Math.max(0, Math.min(playlist.trackIds.length - 1, destination));
+    if (clampedDest !== dragPlIndex) {
+      const prevOrder = [...playlist.trackIds];
+      const plId = playlist.id;
+      const movedTrack = resolvedTracks.find((r) => r.plIndex === dragPlIndex)?.track;
+      reorderPlaylistTracks(plId, dragPlIndex, clampedDest);
+      useUndoStore.getState().pushUndo('Reordered Playlist', movedTrack?.title, () => {
+        usePlaylistStore.getState().setPlaylistTrackOrder(plId, prevOrder);
+      });
+    }
+    setDragPlIndex(null);
+    setDropTarget(null);
+  };
+
+  const isPinned = pins.some((p) => p.kind === 'playlist' && p.targetId === playlist.id);
+  const canDragReorder = !isSmart && !search.trim();
+  const resolvedTrackList = resolvedTracks.map((r) => r.track);
   const queueTracks = filtered.map((f) => f.track);
 
   return (
@@ -217,15 +262,9 @@ export const PlaylistView: React.FC = () => {
             setCoverModalOpen(true);
           }}
           className="group relative w-36 h-36 rounded-2xl overflow-hidden bg-white/[0.06] border border-[var(--border-subtle)] flex items-center justify-center shrink-0 shadow-xl"
-          title="Change playlist cover"
+          title="Change playlist cover (auto-collage when unset)"
         >
-          {playlist.coverUrl ? (
-            <img src={playlist.coverUrl} alt="" className="w-full h-full object-cover" />
-          ) : isSmart ? (
-            <Sparkles size={40} style={{ color: 'var(--accent)' }} />
-          ) : (
-            <ListMusic size={44} className="text-[var(--text-muted)]" />
-          )}
+          <PlaylistCollageCover playlist={playlist} tracks={resolvedTrackList} iconSize={40} />
           <div className="absolute inset-0 bg-black/55 opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center text-white text-xs gap-1 transition">
             <ImageIcon size={18} />
             <span>Change Cover</span>
@@ -352,6 +391,22 @@ export const PlaylistView: React.FC = () => {
             )}
             <button
               type="button"
+              onClick={() => {
+                const added = togglePin({ kind: 'playlist', targetId: playlist.id, label: playlist.name });
+                pushToast(added ? 'Pinned Playlist' : 'Unpinned Playlist', playlist.name, 'info');
+              }}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs transition ${
+                isPinned
+                  ? 'border-[var(--accent)]/60 bg-[var(--accent)]/15 text-white font-semibold'
+                  : 'bg-white/[0.05] hover:bg-white/[0.1] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-white'
+              }`}
+              title={isPinned ? 'Unpin from Sidebar' : 'Pin to Sidebar'}
+            >
+              <Pin size={13} style={isPinned ? { color: 'var(--accent)' } : undefined} />
+              <span>{isPinned ? 'Pinned' : 'Pin'}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => void handleImport()}
               className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] hover:text-white"
             >
@@ -368,6 +423,7 @@ export const PlaylistView: React.FC = () => {
               type="button"
               onClick={() => {
                 deletePlaylist(playlist.id);
+                removePlaylistPin(playlist.id);
                 setActiveView('library');
               }}
               className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-xs text-rose-300"
@@ -403,6 +459,15 @@ export const PlaylistView: React.FC = () => {
               {virtualizer.getVirtualItems().map((row) => {
                 const entry = filtered[row.index];
                 if (!entry) return null;
+                const isBefore =
+                  dropTarget?.plIndex === entry.plIndex &&
+                  dropTarget.pos === 'before' &&
+                  dragPlIndex !== entry.plIndex;
+                const isAfter =
+                  dropTarget?.plIndex === entry.plIndex &&
+                  dropTarget.pos === 'after' &&
+                  dragPlIndex !== entry.plIndex;
+                const isDragging = dragPlIndex === entry.plIndex;
                 return (
                   <div
                     key={`${entry.track.id}-${entry.plIndex}`}
@@ -414,38 +479,74 @@ export const PlaylistView: React.FC = () => {
                       height: `${row.size}px`,
                       transform: `translate3d(0, ${row.start}px, 0)`,
                     }}
+                    className={`relative flex items-center transition-opacity ${isDragging ? 'opacity-40' : ''}`}
+                    onDragEnd={() => {
+                      setDragPlIndex(null);
+                      setDropTarget(null);
+                    }}
                   >
-                    <TrackRow
-                      track={entry.track}
-                      index={row.index}
-                      draggable={!isSmart && !search.trim()}
-                      onDragStart={() => {
-                        if (!isSmart) dragIndexRef.current = entry.plIndex;
-                      }}
-                      onDragOver={(e) => e.preventDefault()}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        if (!isSmart && dragIndexRef.current !== null && dragIndexRef.current !== entry.plIndex) {
-                          reorderPlaylistTracks(playlist.id, dragIndexRef.current, entry.plIndex);
-                        }
-                        dragIndexRef.current = null;
-                      }}
-                      isCurrent={currentTrackId === entry.track.id}
-                      isPlaying={isPlaying}
-                      onPlay={() => void playOrToggleTrack(entry.track, queueTracks)}
-                      onInfo={() => openSongInfo(entry.track.id)}
-                      onCoverPicker={() => openCoverPicker(entry.track.id)}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        openContextMenu({
-                          track: entry.track,
-                          x: e.clientX,
-                          y: e.clientY,
-                          playlistId: isSmart ? undefined : playlist.id,
-                          playlistIndex: isSmart ? undefined : entry.plIndex,
-                        });
-                      }}
-                    />
+                    {isBefore && (
+                      <div
+                        className="pointer-events-none absolute top-0 left-3 right-3 h-0.5 rounded-full z-10"
+                        style={{ background: 'var(--accent)', boxShadow: '0 0 8px var(--accent-glow)' }}
+                      />
+                    )}
+                    {isAfter && (
+                      <div
+                        className="pointer-events-none absolute bottom-0 left-3 right-3 h-0.5 rounded-full z-10"
+                        style={{ background: 'var(--accent)', boxShadow: '0 0 8px var(--accent-glow)' }}
+                      />
+                    )}
+                    {canDragReorder && (
+                      <span
+                        className="pl-2 pr-0.5 text-white/25 hover:text-white/70 cursor-grab active:cursor-grabbing shrink-0"
+                        title="Drag to reorder"
+                      >
+                        <GripVertical size={13} />
+                      </span>
+                    )}
+                    <div className="flex-1 min-w-0">
+                      <TrackRow
+                        track={entry.track}
+                        index={row.index}
+                        draggable={canDragReorder}
+                        onDragStart={(e) => {
+                          if (!canDragReorder) return;
+                          setDragPlIndex(entry.plIndex);
+                          e.dataTransfer.effectAllowed = 'move';
+                        }}
+                        onDragOver={(e) => {
+                          if (!canDragReorder || dragPlIndex === null || dragPlIndex === entry.plIndex) return;
+                          e.preventDefault();
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const pos: 'before' | 'after' =
+                            e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
+                          if (dropTarget?.plIndex !== entry.plIndex || dropTarget.pos !== pos) {
+                            setDropTarget({ plIndex: entry.plIndex, pos });
+                          }
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          handleDropReorder(entry.plIndex);
+                        }}
+                        isCurrent={currentTrackId === entry.track.id}
+                        isPlaying={isPlaying}
+                        onPlay={() => void playOrToggleTrack(entry.track, queueTracks)}
+                        onInfo={() => openSongInfo(entry.track.id)}
+                        onCoverPicker={() => openCoverPicker(entry.track.id)}
+                        onToggleFavorite={() => toggleFavorite(entry.track.id)}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          openContextMenu({
+                            track: entry.track,
+                            x: e.clientX,
+                            y: e.clientY,
+                            playlistId: isSmart ? undefined : playlist.id,
+                            playlistIndex: isSmart ? undefined : entry.plIndex,
+                          });
+                        }}
+                      />
+                    </div>
                   </div>
                 );
               })}

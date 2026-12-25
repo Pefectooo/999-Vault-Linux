@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { X, Tag, Check, Plus, Layers } from 'lucide-react';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { useUIStore } from '../stores/useUIStore';
+import { useUndoStore } from '../stores/useUndoStore';
 import { ERA_STATIONS } from '../constants/eras';
 import {
   buildBatchTagPatch,
@@ -128,11 +129,28 @@ export const BatchTagEditorModal: React.FC<BatchTagEditorModalProps> = ({ tracks
       return;
     }
 
+    const prevPatches = tracks
+      .filter((track) => patches.some((p) => p.trackId === track.id))
+      .map((track) => ({
+        trackId: track.id,
+        patch: {
+          eraCode: track.eraCode,
+          eraName: track.eraName,
+          status: track.status,
+          album: track.album,
+          projectName: track.projectName,
+          year: track.year,
+          producers: [...track.producers],
+          rating: track.rating ?? null,
+          userTags: [...(track.userTags ?? [])],
+        },
+      }));
+
     batchUpdateTracks(patches);
-    pushToast(
+    useUndoStore.getState().pushUndo(
       'Batch Metadata Updated',
       `Updated ${patches.length} track${patches.length === 1 ? '' : 's'}`,
-      'success'
+      () => useLibraryStore.getState().batchUpdateTracks(prevPatches)
     );
     onClose();
   };

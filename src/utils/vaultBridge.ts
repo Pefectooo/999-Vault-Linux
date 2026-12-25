@@ -1,6 +1,8 @@
 import type {
   AudioExportFormat,
   AudioTrack,
+  BatchRenameRequestItem,
+  BatchRenameResultItem,
   CachedStemsResult,
   MemoryStats,
   ScanProgress,
@@ -137,6 +139,7 @@ export interface VaultBridgeApi {
     showInFolder: (filePath: string) => Promise<void>;
     trashItem: (filePath: string) => Promise<boolean>;
     openExternal: (url: string) => Promise<void>;
+    batchRenameFiles: (items: BatchRenameRequestItem[]) => Promise<BatchRenameResultItem[]>;
   };
   api: {
     proxy: (req: ApiProxyRequest) => Promise<ApiProxyResponse>;
@@ -553,6 +556,13 @@ const browserFallbackApi: VaultBridgeApi = {
     openExternal: async (url) => {
       window.open(url, '_blank', 'noopener,noreferrer');
     },
+    batchRenameFiles: async (items) =>
+      items.map((item) => ({
+        trackId: item.trackId,
+        ok: false,
+        oldPath: item.sourcePath,
+        error: 'Disk file renaming is available in the desktop Linux app',
+      })),
   },
   api: {
     proxy: async (req) => {

@@ -174,7 +174,43 @@ export function useMprisSync(): void {
       else if (cmd.type === 'prev') void player.previous();
       else if (cmd.type === 'seek' && typeof cmd.value === 'number') player.seek(cmd.value);
       else if (cmd.type === 'toggleSlowed') player.toggleSlowedReverb();
+      else if (cmd.type === 'toggleStopAfter') player.toggleStopAfterCurrentTrack();
       else if (cmd.type === 'openKaraoke') useUIStore.getState().setKaraokeOpen(true);
+      else if (cmd.type === 'setRating' && typeof cmd.value === 'number' && player.currentTrackId) {
+        const lib = useLibraryStore.getState();
+        const curr = lib.tracks.find((t) => t.id === player.currentTrackId);
+        const nextVal = curr?.rating === cmd.value ? null : cmd.value;
+        void lib.setTrackRating(player.currentTrackId, nextVal);
+      } else if (cmd.type === 'cycleStemsMode' && player.currentTrackId) {
+        const curr = useLibraryStore.getState().tracks.find((t) => t.id === player.currentTrackId);
+        if (!curr) return;
+        const stems = useStemsStore.getState();
+        if (stems.stemsActive && stems.activeTrackId === curr.id) {
+          const nextMode =
+            stems.mode === 'full' ? 'acapella' : stems.mode === 'acapella' ? 'instrumental' : 'full';
+          stems.setMode(nextMode);
+        } else {
+          const cached = stems.readyByTrackId[curr.id];
+          if (cached) {
+            void stems.activateCachedForTrack(curr.id, cached, 'acapella');
+          } else {
+            void stems.checkTrackCached(curr).then((found) => {
+              if (found) {
+                void useStemsStore.getState().activateCachedForTrack(curr.id, found, 'acapella');
+              } else {
+                const st = useStemsStore.getState();
+                if (st.status?.installed && (st.status.downloadedModels?.length ?? 0) > 0) {
+                  void st.separateAndActivateTrack(curr, 'acapella');
+                } else {
+                  useUIStore
+                    .getState()
+                    .pushToast('AI Stems Not Ready', 'Install AI Stems in Stems Vault to isolate vocals & beats.', 'info');
+                }
+              }
+            });
+          }
+        }
+      }
     });
 
     const unsubMiniClose = vaultApi.mini.onClosed(() => {
@@ -197,6 +233,7 @@ export function useMprisSync(): void {
   const repeat = usePlayerStore((s) => s.repeat);
   const queueIds = usePlayerStore((s) => s.queueIds);
   const slowedReverb = usePlayerStore((s) => s.slowedReverb);
+  const stopAfterCurrentTrack = usePlayerStore((s) => s.stopAfterCurrentTrack);
   const currentLyrics = usePlayerStore((s) => s.currentLyrics);
   const track = useLibraryStore((s) => s.tracks.find((t) => t.id === currentTrackId));
   const discordEnabled = useSettingsStore((s) => s.discordEnabled);
@@ -207,6 +244,7 @@ export function useMprisSync(): void {
   const stemsTrackId = useStemsStore((s) => s.activeTrackId);
   const stemMode = useStemsStore((s) => s.mode);
   const stemVocalLevel = useStemsStore((s) => s.vocalLevel);
+  const stemsReadyForTrack = useStemsStore((s) => (currentTrackId ? Boolean(s.readyByTrackId[currentTrackId]) : false));
   const accent = useThemeStore((s) => s.getEffectiveTokens().accent);
   const prevNotifiedTrackIdRef = useRef<string | null>(null);
   const [resolvedDiscordMeta, setResolvedDiscordMeta] = useState<DiscordResolvedMeta | null>(null);
@@ -276,10 +314,20 @@ export function useMprisSync(): void {
   useEffect(() => {
     const now = Date.now();
     // Push track/playstate immediately; throttle time ticks cleanly
-    const activeLyric =
+    const lyricState =
       currentLyrics && currentLyrics.lines.length > 0
-        ? currentLyrics.lines[findActiveLyricState(currentLyrics.lines, currentTime * 1000).lineIndex]?.text ?? ''
+        ? findActiveLyricState(currentLyrics.lines, currentTime * 1000)
+        : null;
+    const activeLyric =
+      lyricState && lyricState.lineIndex >= 0
+        ? currentLyrics?.lines[lyricState.lineIndex]?.text ?? ''
         : '';
+    const nextLyric =
+      lyricState && lyricState.lineIndex >= 0
+        ? currentLyrics?.lines[lyricState.lineIndex + 1]?.text ?? ''
+        : currentLyrics?.lines[0]?.text ?? '';
+
+    const isTrackUsingStems = Boolean(stemsActive && track && stemsTrackId === track.id);
 
     const miniState: MiniPlayerState = {
       trackId: track?.id ?? null,
@@ -291,9 +339,15 @@ export function useMprisSync(): void {
       currentTime,
       duration,
       activeLyric,
+      nextLyric,
       slowedReverb: slowedReverb.enabled,
       speed: slowedReverb.speed,
       accent,
+      rating: track?.rating ?? null,
+      stemsMode: isTrackUsingStems ? stemMode : 'full',
+      stemsActive: isTrackUsingStems,
+      stemsAvailable: stemsReadyForTrack || isTrackUsingStems,
+      stopAfterTrack: stopAfterCurrentTrack,
     };
     vaultApi.mini.syncState(miniState);
 
@@ -313,7 +367,6 @@ export function useMprisSync(): void {
       (track?.album && track.album.toLowerCase() !== 'local vault' ? track.album : null);
 
     const effectiveSpeed = slowedReverb.enabled ? Math.max(0.25, slowedReverb.speed) : 1;
-    const isTrackUsingStems = Boolean(stemsActive && track && stemsTrackId === track.id);
     const discordMixMode = isTrackUsingStems ? stemMode : 'full';
     const discordVocalLevel =
       isTrackUsingStems && stemMode === 'custom'
@@ -433,6 +486,8 @@ export function useMprisSync(): void {
     stemsTrackId,
     stemMode,
     stemVocalLevel,
+    stemsReadyForTrack,
+    stopAfterCurrentTrack,
     accent,
   ]);
 }

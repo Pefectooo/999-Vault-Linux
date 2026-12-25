@@ -162,6 +162,7 @@ class AudioEngineImpl {
 
   private volume = 0.85;
   private fadeMultiplier = 1;
+  private previewDuckMultiplier = 1;
   private muted = false;
   private transitionStyle: TransitionStyle = 'crossfade';
   private transitionLengthSec = 0;
@@ -1819,7 +1820,7 @@ class AudioEngineImpl {
     }
     const now = ctx.currentTime;
     if (this.masterGain) {
-      const targetVol = this.muted ? 0 : this.volume * this.fadeMultiplier;
+      const targetVol = this.muted ? 0 : this.volume * this.fadeMultiplier * this.previewDuckMultiplier;
       this.safeSetTarget(this.masterGain.gain, targetVol, now, 0.015);
     }
     if (!this.vocalCleaner.enabled && this.vocalGateGainNode) {
@@ -1930,7 +1931,7 @@ class AudioEngineImpl {
     this.volume = Math.max(0, Math.min(1, vol));
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(
-        this.muted ? 0 : this.volume * this.fadeMultiplier,
+        this.muted ? 0 : this.volume * this.fadeMultiplier * this.previewDuckMultiplier,
         this.ctx.currentTime,
         0.015
       );
@@ -1941,9 +1942,20 @@ class AudioEngineImpl {
     this.fadeMultiplier = Math.max(0, Math.min(1, mult));
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(
-        this.muted ? 0 : this.volume * this.fadeMultiplier,
+        this.muted ? 0 : this.volume * this.fadeMultiplier * this.previewDuckMultiplier,
         this.ctx.currentTime,
         0.03
+      );
+    }
+  }
+
+  public setPreviewDuckMultiplier(mult: number): void {
+    this.previewDuckMultiplier = Math.max(0, Math.min(1, mult));
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(
+        this.muted ? 0 : this.volume * this.fadeMultiplier * this.previewDuckMultiplier,
+        this.ctx.currentTime,
+        0.045
       );
     }
   }
@@ -1952,7 +1964,7 @@ class AudioEngineImpl {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(
-        muted ? 0 : this.volume * this.fadeMultiplier,
+        muted ? 0 : this.volume * this.fadeMultiplier * this.previewDuckMultiplier,
         this.ctx.currentTime,
         0.015
       );

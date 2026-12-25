@@ -16,11 +16,13 @@ import {
   History,
   ListMusic,
   Plus,
+  Square,
 } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { usePlaylistStore } from '../stores/usePlaylistStore';
+import { useUndoStore } from '../stores/useUndoStore';
 import { getEraAccent } from '../constants/eras';
 import { formatDuration } from '../utils/format';
 import { parseMusicalKeyToCamelot, sortTracksHarmonically } from '../utils/harmonicMix';
@@ -52,6 +54,8 @@ export const QueueDrawer: React.FC = () => {
   const shuffleRemainingQueue = usePlayerStore((s) => s.shuffleRemainingQueue);
   const clearQueue = usePlayerStore((s) => s.clearQueue);
   const setQueueOrder = usePlayerStore((s) => s.setQueueOrder);
+  const stopAfterCurrentTrack = usePlayerStore((s) => s.stopAfterCurrentTrack);
+  const toggleStopAfterCurrentTrack = usePlayerStore((s) => s.toggleStopAfterCurrentTrack);
   const tracks = useLibraryStore((s) => s.tracks);
   const createPlaylist = usePlaylistStore((s) => s.createPlaylist);
 
@@ -134,18 +138,26 @@ export const QueueDrawer: React.FC = () => {
     pushToast('Saved Queue as Playlist', `${pl.name} (${validIds.length} tracks)`, 'success');
   };
 
+  const snapshotQueueUndo = (label: string, description?: string) => {
+    const prevIds = [...usePlayerStore.getState().queueIds];
+    useUndoStore.getState().pushUndo(label, description, () => {
+      usePlayerStore.getState().setQueueOrder(prevIds);
+    });
+  };
+
   const handleHarmonicQueue = () => {
     const pool = queueIds.map((id) => byId.get(id)).filter((t): t is AudioTrack => Boolean(t));
     if (pool.length < 2) {
       pushToast('Need at least 2 tracks in queue', undefined, 'info');
       return;
     }
+    const prevIds = [...queueIds];
     const res = sortTracksHarmonically(pool, currentTrackId);
     setQueueOrder(res.tracks.map((t) => t.id));
-    pushToast(
+    useUndoStore.getState().pushUndo(
       'Queue sorted harmonically',
       `${res.smoothTransitions}/${res.totalTransitions} smooth Camelot & BPM transitions`,
-      'success'
+      () => usePlayerStore.getState().setQueueOrder(prevIds)
     );
   };
 
@@ -155,8 +167,32 @@ export const QueueDrawer: React.FC = () => {
       pushToast('Need at least 2 upcoming tracks to shuffle', undefined, 'info');
       return;
     }
+    const prevIds = [...queueIds];
     shuffleRemainingQueue();
-    pushToast('Up Next Shuffled', `Reordered ${remainingCount} upcoming tracks`, 'success');
+    useUndoStore.getState().pushUndo(
+      'Up Next Shuffled',
+      `Reordered ${remainingCount} upcoming tracks`,
+      () => usePlayerStore.getState().setQueueOrder(prevIds)
+    );
+  };
+
+  const handleClearQueue = () => {
+    if (queueIds.length === 0) return;
+    const prevIds = [...queueIds];
+    clearQueue();
+    useUndoStore.getState().pushUndo(
+      'Cleared Queue',
+      `Removed ${Math.max(0, prevIds.length - 1)} upcoming tracks`,
+      () => usePlayerStore.getState().setQueueOrder(prevIds)
+    );
+  };
+
+  const handleRemoveQueueItem = (idx: number, title: string) => {
+    const prevIds = [...queueIds];
+    removeFromQueue(idx);
+    useUndoStore.getState().pushUndo('Removed from Queue', title, () => {
+      usePlayerStore.getState().setQueueOrder(prevIds);
+    });
   };
 
   const handleDropOnRow = (targetIdx: number) => {
@@ -170,6 +206,9 @@ export const QueueDrawer: React.FC = () => {
     if (dragIdx < destination) destination -= 1;
     const clampedDest = Math.max(0, Math.min(queueIds.length - 1, destination));
     if (clampedDest !== dragIdx) {
+      const movedId = queueIds[dragIdx];
+      const movedTrack = movedId ? byId.get(movedId) : undefined;
+      snapshotQueueUndo('Reordered Queue', movedTrack?.title);
       moveQueueItem(dragIdx, clampedDest);
     }
     setDragIdx(null);
@@ -228,11 +267,33 @@ export const QueueDrawer: React.FC = () => {
               <span>Save</span>
             </button>
           </VaultTooltip>
+          <VaultTooltip label={stopAfterCurrentTrack ? 'Stop After Current Track: ON' : 'Stop After Current Track'}>
+            <button
+              type="button"
+              onClick={() => {
+                const nextArmed = !stopAfterCurrentTrack;
+                toggleStopAfterCurrentTrack();
+                pushToast(
+                  nextArmed ? 'Stop After Current Track' : 'Stop After Track Cleared',
+                  nextArmed ? 'Playback will stop after this track finishes.' : undefined,
+                  'info'
+                );
+              }}
+              className={`p-1.5 rounded-lg transition ${
+                stopAfterCurrentTrack
+                  ? 'bg-amber-500/20 border border-amber-400/40 text-amber-200'
+                  : 'bg-white/[0.06] hover:bg-white/[0.12] text-[var(--text-secondary)] hover:text-white'
+              }`}
+              aria-label="Stop After Current Track"
+            >
+              <Square size={12} fill={stopAfterCurrentTrack ? 'currentColor' : 'none'} />
+            </button>
+          </VaultTooltip>
           <VaultTooltip label="Clear Upcoming Queue">
             <button
               type="button"
               disabled={queueIds.length === 0}
-              onClick={clearQueue}
+              onClick={handleClearQueue}
               className="px-2 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[10.5px] text-[var(--text-secondary)] hover:text-white disabled:opacity-35 transition"
             >
               Clear
@@ -508,7 +569,7 @@ export const QueueDrawer: React.FC = () => {
                         )}
                         <button
                           type="button"
-                          onClick={() => removeFromQueue(idx)}
+                          onClick={() => handleRemoveQueueItem(idx, track.title)}
                           className="p-1 rounded hover:bg-rose-500/20 text-[var(--text-muted)] hover:text-rose-400"
                           title="Remove from queue"
                           aria-label="Remove from queue"

@@ -15,6 +15,8 @@ import {
 import { getNormalizedBaseTitle } from '../utils/versionGrouping';
 import { useLibraryStore } from './useLibraryStore';
 import { useStatsStore } from './useStatsStore';
+import { useEqStore } from './useEqStore';
+import { useStemsStore } from './useStemsStore';
 import { fetchJuiceWrldLyrics, matchLocalTrackToJuiceWrld } from '../api/juicewrldApi';
 import { PlaySessionTracker } from '../utils/playTracker';
 import { sanitizeSessionSnapshot } from '../utils/sessionResume';
@@ -26,6 +28,7 @@ import type {
   SleepTimerMode,
   SlowedReverbConfig,
   StudioFxConfig,
+  TrackDspProfile,
 } from '../types';
 
 export type RepeatMode = 'off' | 'all' | 'one';
@@ -62,6 +65,9 @@ interface PlayerState {
   sleepTimerMode: SleepTimerMode;
   sleepTimerEndsAt: number | null;
   sleepTimerRemainingSec: number;
+  sleepTimerFadeSec: 5 | 10 | 20 | 30;
+  stopAfterCurrentTrack: boolean;
+  activeTrackDspId: string | null;
   crossfadeSeconds: number;
   gaplessEnabled: boolean;
   activeStationId: string | null;
@@ -90,6 +96,11 @@ interface PlayerState {
   setLoopPoints: (a: number | null, b: number | null) => void;
   clearAbLoop: () => void;
   setSleepTimer: (mode: 'off' | 'end-of-track' | number) => void;
+  setSleepTimerFadeSec: (sec: 5 | 10 | 20 | 30) => void;
+  setStopAfterCurrentTrack: (enabled: boolean) => void;
+  toggleStopAfterCurrentTrack: () => boolean;
+  saveCurrentDspToTrack: (trackId: string) => TrackDspProfile | null;
+  clearTrackDspProfile: (trackId: string) => void;
   playNextInQueue: (trackId: string) => void;
   addToQueue: (trackId: string) => void;
   removeFromQueue: (index: number) => void;
@@ -130,6 +141,14 @@ let activeTickInterval: number | null = null;
 let abLoopGuardInterval: number | null = null;
 let sleepTimerInterval: number | null = null;
 let lastSessionSaveAt = 0;
+
+interface GlobalDspBaseline {
+  slowedReverb: SlowedReverbConfig;
+  studioFx: StudioFxConfig;
+  eqPresetId: string;
+}
+
+let globalDspBaseline: GlobalDspBaseline | null = null;
 
 function clearActiveTickInterval(): void {
   if (activeTickInterval !== null) {
@@ -184,6 +203,51 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     }
   };
 
+  const applyTrackDspIfSaved = (track: AudioTrack | null | undefined): void => {
+    const state = get();
+    const profile = track?.dspProfile ?? null;
+
+    if (profile && track) {
+      if (!globalDspBaseline) {
+        globalDspBaseline = {
+          slowedReverb: { ...state.slowedReverb },
+          studioFx: { ...state.studioFx },
+          eqPresetId: useEqStore.getState().presetId,
+        };
+      }
+      const nextSr = profile.slowedReverb ? { ...state.slowedReverb, ...profile.slowedReverb } : state.slowedReverb;
+      const nextFx = profile.studioFx ? { ...state.studioFx, ...profile.studioFx } : state.studioFx;
+      audioEngine.setSlowedReverb(nextSr);
+      audioEngine.setStudioFx(nextFx);
+      set({ slowedReverb: nextSr, studioFx: nextFx, activeTrackDspId: track.id });
+
+      if (profile.eqPresetId) {
+        useEqStore.getState().applyPreset(profile.eqPresetId);
+      }
+      if (profile.vocalCleaner) {
+        useStemsStore.getState().setVocalCleaner({
+          enabled: profile.vocalCleaner.enabled,
+          level: profile.vocalCleaner.level,
+          useAiDereverb: profile.vocalCleaner.useAiDereverb,
+        });
+      }
+      return;
+    }
+
+    if (globalDspBaseline) {
+      const base = globalDspBaseline;
+      globalDspBaseline = null;
+      audioEngine.setSlowedReverb(base.slowedReverb);
+      audioEngine.setStudioFx(base.studioFx);
+      set({ slowedReverb: base.slowedReverb, studioFx: base.studioFx, activeTrackDspId: null });
+      if (base.eqPresetId) {
+        useEqStore.getState().applyPreset(base.eqPresetId);
+      }
+    } else if (state.activeTrackDspId !== null) {
+      set({ activeTrackDspId: null });
+    }
+  };
+
   return {
   currentTrackId: null,
   queueIds: [],
@@ -204,6 +268,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
   sleepTimerMode: 'off',
   sleepTimerEndsAt: null,
   sleepTimerRemainingSec: 0,
+  sleepTimerFadeSec: 10,
+  stopAfterCurrentTrack: false,
+  activeTrackDspId: null,
   crossfadeSeconds: 0,
   gaplessEnabled: true,
   activeStationId: null,
@@ -286,18 +353,24 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         scheduleIdleGc(isPlaying, onIdleSweep);
       },
       onTransitionStart: () => {
-        if (get().sleepTimerMode === 'end-of-track') return;
+        if (get().sleepTimerMode === 'end-of-track' || get().stopAfterCurrentTrack) return;
         const { queueIds, queueIndex, repeat } = get();
         if (queueIds.length > 1 && (queueIndex + 1 < queueIds.length || repeat === 'all')) {
           void get().next(true);
         }
       },
       onEnded: () => {
-        if (get().sleepTimerMode === 'end-of-track') {
+        if (get().sleepTimerMode === 'end-of-track' || get().stopAfterCurrentTrack) {
           clearSleepTimerInterval();
           audioEngine.pause();
           audioEngine.setFadeMultiplier(1);
-          set({ sleepTimerMode: 'off', sleepTimerEndsAt: null, sleepTimerRemainingSec: 0, isPlaying: false });
+          set({
+            sleepTimerMode: 'off',
+            sleepTimerEndsAt: null,
+            sleepTimerRemainingSec: 0,
+            stopAfterCurrentTrack: false,
+            isPlaying: false,
+          });
           return;
         }
         void get().next(true);
@@ -317,6 +390,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         crossfadeSeconds?: number;
         gaplessEnabled?: boolean;
         smartShuffleRareGems?: boolean;
+        sleepTimerFadeSec?: 5 | 10 | 20 | 30;
         slowedReverb?: SlowedReverbConfig;
         studioFx?: Partial<StudioFxConfig>;
       };
@@ -327,6 +401,13 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     const crossfadeSeconds = typeof a.crossfadeSeconds === 'number' ? a.crossfadeSeconds : 0;
     const gaplessEnabled = typeof a.gaplessEnabled === 'boolean' ? a.gaplessEnabled : true;
     const smartShuffleRareGems = Boolean(a.smartShuffleRareGems);
+    const sleepTimerFadeSec: 5 | 10 | 20 | 30 =
+      a.sleepTimerFadeSec === 5 ||
+      a.sleepTimerFadeSec === 10 ||
+      a.sleepTimerFadeSec === 20 ||
+      a.sleepTimerFadeSec === 30
+        ? a.sleepTimerFadeSec
+        : 10;
     const slowedReverb = a.slowedReverb ?? get().slowedReverb;
     const studioFx: StudioFxConfig = { ...get().studioFx, ...(a.studioFx ?? {}) };
 
@@ -334,15 +415,39 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     audioEngine.setSlowedReverb(slowedReverb);
     audioEngine.setStudioFx(studioFx);
 
-    set({ volume, crossfadeSeconds, gaplessEnabled, smartShuffleRareGems, slowedReverb, studioFx });
+    set({
+      volume,
+      crossfadeSeconds,
+      gaplessEnabled,
+      smartShuffleRareGems,
+      sleepTimerFadeSec,
+      slowedReverb,
+      studioFx,
+    });
   },
 
   persistAudioPrefs: async () => {
     const prev = await vaultApi.storage.read<Record<string, unknown>>('settings', {});
-    const { volume, crossfadeSeconds, gaplessEnabled, smartShuffleRareGems, slowedReverb, studioFx } = get();
+    const {
+      volume,
+      crossfadeSeconds,
+      gaplessEnabled,
+      smartShuffleRareGems,
+      sleepTimerFadeSec,
+      slowedReverb,
+      studioFx,
+    } = get();
     await vaultApi.storage.write('settings', {
       ...prev,
-      audio: { volume, crossfadeSeconds, gaplessEnabled, smartShuffleRareGems, slowedReverb, studioFx },
+      audio: {
+        volume,
+        crossfadeSeconds,
+        gaplessEnabled,
+        smartShuffleRareGems,
+        sleepTimerFadeSec,
+        slowedReverb,
+        studioFx,
+      },
     });
   },
 
@@ -463,6 +568,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
     playTracker.startSession(track.id, track.duration || 0, Date.now());
     useStatsStore.getState().recordTrackOpened(track.id);
+    applyTrackDspIfSaved(track);
     audioEngine.setFadeMultiplier(1);
     audioEngine.setTrackLoudnessGainDb(typeof track.loudnessGainDb === 'number' ? track.loudnessGainDb : 0);
 
@@ -641,6 +747,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     });
     playTracker.startSession(track.id, track.duration || 0, Date.now());
     useStatsStore.getState().recordTrackOpened(track.id);
+    applyTrackDspIfSaved(track);
     audioEngine.setFadeMultiplier(1);
     await audioEngine.loadAndPlay(
       vaultApi.toAudioUrl(track.filePath),
@@ -697,6 +804,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
       playTracker.startSession(track.id, track.duration || 0, Date.now());
       useStatsStore.getState().recordTrackOpened(track.id);
+      applyTrackDspIfSaved(track);
       audioEngine.setFadeMultiplier(1);
       await audioEngine.loadAndPlay(
         vaultApi.toAudioUrl(track.filePath),
@@ -827,11 +935,77 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         });
         return;
       }
-      if (remainingSec <= 10) {
-        audioEngine.setFadeMultiplier(Math.max(0, remainingSec / 10));
+      const fadeWindowSec = Math.max(5, get().sleepTimerFadeSec || 10);
+      if (remainingSec <= fadeWindowSec) {
+        audioEngine.setFadeMultiplier(Math.max(0, remainingSec / fadeWindowSec));
       }
       set({ sleepTimerRemainingSec: Math.ceil(remainingSec) });
     }, 250);
+  },
+
+  setSleepTimerFadeSec: (sec) => {
+    set({ sleepTimerFadeSec: sec });
+    void get().persistAudioPrefs();
+  },
+
+  setStopAfterCurrentTrack: (enabled) => {
+    set({ stopAfterCurrentTrack: enabled });
+  },
+
+  toggleStopAfterCurrentTrack: () => {
+    const next = !get().stopAfterCurrentTrack;
+    set({ stopAfterCurrentTrack: next });
+    return next;
+  },
+
+  saveCurrentDspToTrack: (trackId) => {
+    const track = useLibraryStore.getState().getTrackById(trackId);
+    if (!track) return null;
+    const s = get();
+    const eqPresetId = useEqStore.getState().presetId;
+    const vocalCleaner = useStemsStore.getState().vocalCleaner;
+    const profile: TrackDspProfile = {
+      slowedReverb: { ...s.slowedReverb },
+      studioFx: { ...s.studioFx },
+      eqPresetId,
+      vocalCleaner: { ...vocalCleaner },
+      savedAt: Date.now(),
+    };
+    useLibraryStore.getState().updateTrack(trackId, { dspProfile: profile });
+    if (s.currentTrackId === trackId) {
+      if (!globalDspBaseline) {
+        globalDspBaseline = {
+          slowedReverb: {
+            enabled: false,
+            speed: 0.8,
+            tapePitchShift: true,
+            wetMix: 0.42,
+            decay: 3.2,
+          },
+          studioFx: {
+            spatial8DEnabled: false,
+            spatial8DSpeed: 0.14,
+            spatial8DDepth: 0.82,
+            nightcoreEnabled: false,
+            nightcoreSpeed: 1.2,
+            nightcorePitchShift: true,
+            lofiEnabled: false,
+            lofiWarmth: 0.55,
+            lofiCrackle: 0.18,
+          },
+          eqPresetId: 'flat',
+        };
+      }
+      set({ activeTrackDspId: trackId });
+    }
+    return profile;
+  },
+
+  clearTrackDspProfile: (trackId) => {
+    useLibraryStore.getState().updateTrack(trackId, { dspProfile: null });
+    if (get().currentTrackId === trackId) {
+      applyTrackDspIfSaved(null);
+    }
   },
 
   playNextInQueue: (trackId) => {

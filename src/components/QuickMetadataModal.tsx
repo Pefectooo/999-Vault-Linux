@@ -3,6 +3,7 @@ import { X, Check, Pencil, Activity, Tag, Plus, Loader2 } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { useAnalyzerStore } from '../stores/useAnalyzerStore';
+import { useUndoStore } from '../stores/useUndoStore';
 import { ERA_STATIONS } from '../constants/eras';
 import { parseMusicalKeyToCamelot } from '../utils/harmonicMix';
 import { normalizeUserTag, SUGGESTED_USER_TAGS } from '../utils/libraryFilters';
@@ -12,7 +13,6 @@ import type { TrackStatus } from '../types';
 export const QuickMetadataModal: React.FC = () => {
   const trackId = useUIStore((s) => s.quickMetadataTrackId);
   const close = () => useUIStore.getState().openQuickMetadata(null);
-  const pushToast = useUIStore((s) => s.pushToast);
 
   const track = useLibraryStore((s) => s.tracks.find((t) => t.id === trackId));
   const updateTrack = useLibraryStore((s) => s.updateTrack);
@@ -112,7 +112,25 @@ export const QuickMetadataModal: React.FC = () => {
       .map((l) => l.trim())
       .filter(Boolean);
 
-    updateTrack(track.id, {
+    const prevTrackSnapshot = {
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      projectName: track.projectName,
+      eraCode: track.eraCode,
+      eraName: track.eraName,
+      status: track.status,
+      year: track.year,
+      bpm: track.bpm,
+      musicalKey: track.musicalKey,
+      producers: [...track.producers],
+      rating: track.rating ?? null,
+      userTags: [...(track.userTags ?? [])],
+      notes: [...track.notes],
+    };
+    const targetId = track.id;
+
+    updateTrack(targetId, {
       title: cleanTitle,
       artist: cleanArtist,
       album: cleanAlbum || track.album,
@@ -129,7 +147,9 @@ export const QuickMetadataModal: React.FC = () => {
       notes,
     });
 
-    pushToast('Metadata Saved', cleanTitle, 'success');
+    useUndoStore.getState().pushUndo('Metadata Saved', cleanTitle, () => {
+      useLibraryStore.getState().updateTrack(targetId, prevTrackSnapshot);
+    });
     close();
   };
 

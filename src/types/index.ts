@@ -106,6 +106,43 @@ export interface AudioTrack {
   rating?: number | null;
   userTags?: string[];
   analyzedAt?: number | null;
+  dspProfile?: TrackDspProfile | null;
+}
+
+export interface TrackDspProfile {
+  slowedReverb?: SlowedReverbConfig;
+  studioFx?: StudioFxConfig;
+  eqPresetId?: string | null;
+  vocalCleaner?: VocalCleanerConfig;
+  savedAt: number;
+}
+
+export type PinnedItemKind = 'playlist' | 'era' | 'tag';
+
+export interface PinnedItem {
+  id: string;
+  kind: PinnedItemKind;
+  targetId: string;
+  label: string;
+  accent?: string | null;
+  pinnedAt: number;
+}
+
+export interface BatchRenameRequestItem {
+  trackId: string;
+  sourcePath: string;
+  targetFileName: string;
+  sidecarLrcPath?: string | null;
+}
+
+export interface BatchRenameResultItem {
+  trackId: string;
+  ok: boolean;
+  oldPath: string;
+  newPath?: string;
+  newFileName?: string;
+  newLrcPath?: string | null;
+  error?: string;
 }
 
 export interface TrackChapter {
@@ -772,6 +809,8 @@ export interface VerifiedPlayEntry {
   eraCode: string | null;
   playedAt: number;
   durationSec: number;
+  producers?: string[];
+  status?: TrackStatus | null;
 }
 
 export interface ListeningStats {
@@ -797,15 +836,22 @@ export interface MiniPlayerState {
   currentTime: number;
   duration: number;
   activeLyric: string;
+  nextLyric?: string;
   slowedReverb: boolean;
   speed: number;
   accent: string;
+  rating?: number | null;
+  stemsMode?: StemPlaybackMode;
+  stemsActive?: boolean;
+  stemsAvailable?: boolean;
+  stopAfterTrack?: boolean;
 }
 
 export type ActiveView =
   | 'home'
   | 'library'
   | 'favorites'
+  | 'history'
   | 'tracker'
   | 'snippets'
   | 'radio'
@@ -919,6 +965,8 @@ export interface ToastMessage {
   title: string;
   description?: string;
   variant: 'info' | 'success' | 'warning' | 'error';
+  actionLabel?: string;
+  onAction?: () => void;
 }
 
 export interface HudToastMessage {

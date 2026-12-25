@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { useUIStore } from '../stores/useUIStore';
+import { useUndoStore } from '../stores/useUndoStore';
 import { karaokeClock } from '../audio/KaraokeClock';
 import { formatDuration } from '../utils/format';
 
@@ -19,6 +20,14 @@ export function useKeyboardShortcuts(): void {
         e.preventDefault();
         const ui = useUIStore.getState();
         ui.setCommandSearchOpen(!ui.commandSearchOpen);
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && !isInput) {
+        if (useUndoStore.getState().stack.length > 0) {
+          e.preventDefault();
+          useUndoStore.getState().undoLast();
+        }
         return;
       }
 
@@ -40,6 +49,12 @@ export function useKeyboardShortcuts(): void {
           ui.closeAbCompare();
         } else if (ui.smartPlaylistModal.open) {
           ui.closeSmartPlaylistModal();
+        } else if (ui.batchRenameTrackIds) {
+          ui.closeBatchRename();
+        } else if (ui.quickMetadataTrackId) {
+          ui.openQuickMetadata(null);
+        } else if (ui.lrcCreatorTrackId) {
+          ui.openLrcCreator(null);
         } else if (ui.lyricsSyncTrackId) {
           ui.openLyricsSync(null);
         } else if (ui.coverPickerTrackId) {

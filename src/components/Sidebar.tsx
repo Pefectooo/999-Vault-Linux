@@ -27,6 +27,10 @@ import {
   Layers,
   Scissors,
   Keyboard,
+  History,
+  Pin,
+  Tag,
+  X,
 } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
@@ -34,8 +38,10 @@ import { usePlayerStore } from '../stores/usePlayerStore';
 import { usePlaylistStore } from '../stores/usePlaylistStore';
 import { useStemsStore } from '../stores/useStemsStore';
 import { useThemeStore } from '../stores/useThemeStore';
+import { usePinsStore } from '../stores/usePinsStore';
 import { ERA_STATIONS } from '../constants/eras';
 import { VaultTooltip } from './VaultTooltip';
+import { PlaylistCollageCover } from './PlaylistCollageCover';
 import type { ActiveView } from '../types';
 
 export const Sidebar: React.FC = () => {
@@ -57,6 +63,7 @@ export const Sidebar: React.FC = () => {
   const currentTrackId = usePlayerStore((s) => s.currentTrackId);
   const eraFilter = useLibraryStore((s) => s.eraFilter);
   const setEraFilter = useLibraryStore((s) => s.setEraFilter);
+  const setUserTagFilter = useLibraryStore((s) => s.setUserTagFilter);
   const scanning = useLibraryStore((s) => s.scanning);
   const addFoldersAndScan = useLibraryStore((s) => s.addFoldersAndScan);
 
@@ -65,8 +72,14 @@ export const Sidebar: React.FC = () => {
   const deletePlaylist = usePlaylistStore((s) => s.deletePlaylist);
   const importPlaylistM3u8 = usePlaylistStore((s) => s.importPlaylistM3u8);
 
+  const pins = usePinsStore((s) => s.pins);
+  const togglePin = usePinsStore((s) => s.togglePin);
+  const removePin = usePinsStore((s) => s.removePin);
+  const removePlaylistPin = usePinsStore((s) => s.removePlaylistPin);
+
   const sidebarWidth = useThemeStore((s) => s.layout.sidebarWidth);
   const sidebarLayout = useThemeStore((s) => s.sidebarLayout);
+  const [pinsOpen, setPinsOpen] = useState(true);
   const [erasOpen, setErasOpen] = useState(true);
   const [newPlOpen, setNewPlOpen] = useState(false);
   const [newPlName, setNewPlName] = useState('');
@@ -98,6 +111,7 @@ export const Sidebar: React.FC = () => {
     { id: 'games', label: '999 Vaultle', icon: <Gamepad2 size={16} /> },
     { id: 'vault-map', label: 'Vault Map', icon: <MapIcon size={16} /> },
     { id: 'stats', label: 'Listening Stats', icon: <BarChart3 size={16} /> },
+    { id: 'history', label: 'Listening History', icon: <History size={16} /> },
   ];
 
   const handleCreatePlaylist = (e: React.FormEvent) => {
@@ -142,6 +156,73 @@ export const Sidebar: React.FC = () => {
       }}
     >
       <div className="flex-1 min-h-0 overflow-y-auto pr-0.5 space-y-5">
+        {/* Pinned Quick-Jump Section */}
+        {!compact && pins.length > 0 && (
+          <section>
+            <button
+              type="button"
+              onClick={() => setPinsOpen((v) => !v)}
+              className="w-full flex items-center justify-between px-2.5 mb-1.5 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[var(--text-muted)] hover:text-white transition"
+            >
+              <span className="flex items-center gap-1.5">
+                <Pin size={11} style={{ color: 'var(--accent)' }} />
+                <span>Pinned ({pins.length})</span>
+              </span>
+              {pinsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            </button>
+            {pinsOpen && (
+              <div className="space-y-0.5">
+                {pins.map((pin) => (
+                  <div
+                    key={pin.id}
+                    onClick={() => {
+                      if (pin.kind === 'playlist') {
+                        openPlaylist(pin.targetId);
+                      } else if (pin.kind === 'era') {
+                        setUserTagFilter('ALL');
+                        setEraFilter(pin.targetId);
+                        setActiveView('library');
+                      } else if (pin.kind === 'tag') {
+                        setEraFilter('ALL');
+                        setUserTagFilter(pin.targetId);
+                        setActiveView('library');
+                      }
+                    }}
+                    className="group flex items-center justify-between px-2.5 py-1.5 rounded-lg cursor-pointer text-[var(--text-secondary)] hover:bg-white/[0.05] hover:text-white transition"
+                    title={`Pinned ${pin.kind}: ${pin.label}`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      {pin.kind === 'playlist' && <ListMusic size={13} className="shrink-0" style={{ color: 'var(--accent)' }} />}
+                      {pin.kind === 'era' && (
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ background: pin.accent || 'var(--accent)' }}
+                        />
+                      )}
+                      {pin.kind === 'tag' && <Tag size={12.5} className="shrink-0" style={{ color: 'var(--accent)' }} />}
+                      <span className="text-xs truncate">
+                        {pin.kind === 'tag' ? `#${pin.label}` : pin.label}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        removePin(pin.id);
+                      }}
+                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-white/[0.12] text-[var(--text-muted)] hover:text-white transition"
+                      title="Unpin"
+                      aria-label={`Unpin ${pin.label}`}
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
         {/* Collection */}
         <section>
           {!compact && (
@@ -157,7 +238,10 @@ export const Sidebar: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => {
-                      if (item.id === 'library') setEraFilter('ALL');
+                      if (item.id === 'library') {
+                        setEraFilter('ALL');
+                        setUserTagFilter('ALL');
+                      }
                       setActiveView(item.id);
                     }}
                     className={`w-full flex items-center ${
@@ -201,14 +285,20 @@ export const Sidebar: React.FC = () => {
                   const code = era.eraCode!;
                   const tagLabel = code === 'WIL' ? 'WIL' : era.shortName;
                   const active = activeView === 'library' && eraFilter === code;
+                  const pinned = pins.some((p) => p.kind === 'era' && p.targetId === code);
                   return (
                     <button
                       key={era.id}
                       type="button"
-                      title={`${era.name}${era.dateSpan ? ` (${era.dateSpan})` : ''}`}
+                      title={`${era.name}${era.dateSpan ? ` (${era.dateSpan})` : ''} · Right-click to ${pinned ? 'unpin' : 'pin'}`}
                       onClick={() => {
                         setEraFilter(active ? 'ALL' : code);
                         setActiveView('library');
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        const added = togglePin({ kind: 'era', targetId: code, label: era.shortName, accent: era.accent });
+                        pushToast(added ? `Pinned ${era.shortName}` : `Unpinned ${era.shortName}`, undefined, 'info');
                       }}
                       className={`px-1.5 py-1.5 rounded-lg text-[9.5px] font-bold font-mono text-center truncate border transition ${
                         active
@@ -288,6 +378,13 @@ export const Sidebar: React.FC = () => {
             )}
             {playlists.map((pl) => {
               const active = activeView === 'playlist' && activePlaylistId === pl.id;
+              const pinned = pins.some((p) => p.kind === 'playlist' && p.targetId === pl.id);
+              const previewTracks = pl.isSmart
+                ? []
+                : pl.trackIds
+                    .slice(0, 12)
+                    .map((id) => tracks.find((t) => t.id === id))
+                    .filter((t): t is NonNullable<typeof t> => Boolean(t));
               return (
                 <div
                   key={pl.id}
@@ -300,27 +397,43 @@ export const Sidebar: React.FC = () => {
                   title={pl.name}
                 >
                   <div className="flex items-center gap-2 min-w-0">
-                    {pl.coverUrl ? (
-                      <img src={pl.coverUrl} alt="" className="w-6 h-6 rounded object-cover shrink-0" />
-                    ) : pl.isSmart ? (
-                      <Sparkles size={13.5} className="shrink-0" style={{ color: 'var(--accent)' }} />
-                    ) : (
-                      <ListMusic size={14} className="shrink-0 text-[var(--text-muted)]" />
-                    )}
+                    <div className="w-6 h-6 rounded overflow-hidden shrink-0 border border-white/[0.08]">
+                      <PlaylistCollageCover playlist={pl} tracks={previewTracks} iconSize={13} />
+                    </div>
                     {!compact && <span className="text-xs truncate">{pl.name}</span>}
                   </div>
                   {!compact && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        deletePlaylist(pl.id);
-                        if (active) setActiveView('library');
-                      }}
-                      className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-rose-500/20 text-[var(--text-muted)] hover:text-rose-400"
-                    >
-                      <Trash2 size={12} />
-                    </button>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const added = togglePin({ kind: 'playlist', targetId: pl.id, label: pl.name });
+                          pushToast(added ? 'Pinned Playlist' : 'Unpinned Playlist', pl.name, 'info');
+                        }}
+                        className={`p-1 rounded hover:bg-white/[0.1] transition ${
+                          pinned
+                            ? 'opacity-100 text-[var(--accent)]'
+                            : 'opacity-0 group-hover:opacity-100 text-[var(--text-muted)] hover:text-white'
+                        }`}
+                        title={pinned ? 'Unpin playlist' : 'Pin playlist to top'}
+                      >
+                        <Pin size={11.5} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          deletePlaylist(pl.id);
+                          removePlaylistPin(pl.id);
+                          if (active) setActiveView('library');
+                        }}
+                        className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-rose-500/20 text-[var(--text-muted)] hover:text-rose-400"
+                        title="Delete playlist"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
                   )}
                 </div>
               );

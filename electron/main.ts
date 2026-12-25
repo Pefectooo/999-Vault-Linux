@@ -38,6 +38,8 @@ import type {
   AudioExportFormat,
   AudioTrack,
   ApiProxyRequest,
+  BatchRenameRequestItem,
+  BatchRenameResultItem,
   DiscordStatePayload,
   M3u8ExportInput,
   MprisStatePayload,
@@ -160,12 +162,12 @@ function openMiniPlayerWindow(): void {
   }
 
   miniWindow = new BrowserWindow({
-    width: 392,
-    height: 152,
-    minWidth: 320,
-    minHeight: 132,
+    width: 416,
+    height: 218,
+    minWidth: 360,
+    minHeight: 176,
     frame: false,
-    resizable: false,
+    resizable: true,
     alwaysOnTop: true,
     skipTaskbar: false,
     backgroundColor: '#0c0d12',
@@ -650,6 +652,118 @@ function registerIpcHandlers(): void {
       await shell.openExternal(url);
     }
   });
+
+  ipcMain.handle(
+    'files:batchRename',
+    async (_e, items: BatchRenameRequestItem[]): Promise<BatchRenameResultItem[]> => {
+      const results: BatchRenameResultItem[] = [];
+      if (!Array.isArray(items) || items.length === 0) return results;
+
+      const libDoc = await readJsonStore<{ folders?: string[] }>('library', { folders: [] });
+      const roots = (Array.isArray(libDoc?.folders) ? libDoc.folders : []).map((f) => path.resolve(f));
+
+      const isWithinAllowedRoots = (candidatePath: string): boolean => {
+        if (roots.length === 0) return true;
+        const resolved = path.resolve(candidatePath);
+        return roots.some((root) => resolved === root || resolved.startsWith(root + path.sep));
+      };
+
+      for (const item of items) {
+        const oldPath = path.resolve(String(item.sourcePath || ''));
+        const safeBase = path.basename(String(item.targetFileName || '').trim());
+        if (!oldPath || !safeBase || safeBase === '.' || safeBase === '..' || /[/\\]/.test(safeBase)) {
+          results.push({ trackId: item.trackId, ok: false, oldPath, error: 'Invalid target filename' });
+          continue;
+        }
+        if (!isWithinAllowedRoots(oldPath)) {
+          results.push({ trackId: item.trackId, ok: false, oldPath, error: 'Source outside scanned library folders' });
+          continue;
+        }
+
+        const dir = path.dirname(oldPath);
+        const newPath = path.join(dir, safeBase);
+
+        if (newPath === oldPath) {
+          results.push({
+            trackId: item.trackId,
+            ok: true,
+            oldPath,
+            newPath,
+            newFileName: safeBase,
+            newLrcPath: item.sidecarLrcPath ?? null,
+          });
+          continue;
+        }
+
+        try {
+          // Ensure destination does not already exist (unless case-only rename on case-insensitive FS)
+          const caseOnlyChange = oldPath.toLowerCase() === newPath.toLowerCase();
+          if (!caseOnlyChange) {
+            try {
+              await fs.access(newPath);
+              results.push({
+                trackId: item.trackId,
+                ok: false,
+                oldPath,
+                error: 'Target file already exists',
+              });
+              continue;
+            } catch {
+              // Good — destination does not exist
+            }
+          }
+
+          await fs.rename(oldPath, newPath);
+          allowExtraAudioFile(newPath);
+
+          let newLrcPath: string | null = item.sidecarLrcPath ?? null;
+          if (item.sidecarLrcPath) {
+            const oldLrc = path.resolve(item.sidecarLrcPath);
+            if (isWithinAllowedRoots(oldLrc)) {
+              const targetStem = path.parse(safeBase).name;
+              const candidateLrc = path.join(path.dirname(oldLrc), `${targetStem}.lrc`);
+              if (candidateLrc !== oldLrc) {
+                try {
+                  await fs.access(oldLrc);
+                  let lrcTargetExists = false;
+                  try {
+                    await fs.access(candidateLrc);
+                    lrcTargetExists = candidateLrc.toLowerCase() !== oldLrc.toLowerCase();
+                  } catch {
+                    lrcTargetExists = false;
+                  }
+                  if (!lrcTargetExists) {
+                    await fs.rename(oldLrc, candidateLrc);
+                    newLrcPath = candidateLrc;
+                  }
+                } catch {
+                  // Ignore missing sidecar on disk
+                }
+              }
+            }
+          }
+
+          results.push({
+            trackId: item.trackId,
+            ok: true,
+            oldPath,
+            newPath,
+            newFileName: safeBase,
+            newLrcPath,
+          });
+        } catch (err) {
+          results.push({
+            trackId: item.trackId,
+            ok: false,
+            oldPath,
+            error: err instanceof Error ? err.message : 'Rename failed',
+          });
+        }
+      }
+
+      return results;
+    }
+  );
 
   // Network proxy & covers
   ipcMain.handle('api:proxy', async (_e, req: ApiProxyRequest) => {

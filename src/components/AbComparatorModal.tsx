@@ -10,17 +10,25 @@ import {
   Check,
   Volume2,
   GitCompareArrows,
+  EyeOff,
+  Eye,
+  Gauge,
+  Trophy,
+  Shuffle,
 } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { findTrackVersions, getVersionDisplayLabel } from '../utils/versionGrouping';
 import { formatBytes, formatDuration, formatSampleRate } from '../utils/format';
+import { loadWaveformPeaks } from '../utils/waveformPeaks';
 import { vaultApi } from '../utils/vaultBridge';
 import { TrackCover } from './TrackCover';
+import { StarRating } from './StarRating';
 import type { AudioTrack } from '../types';
 
 type ActiveDeck = 'A' | 'B';
+type BlindSlot = 'X' | 'Y';
 
 interface DualAudioRig {
   ctx: AudioContext;
@@ -31,10 +39,42 @@ interface DualAudioRig {
   master: GainNode;
 }
 
+function computeLufsTrim(trackA: AudioTrack | null, trackB: AudioTrack | null): { gainA: number; gainB: number; dbA: number; dbB: number; available: boolean } {
+  const lufsA = typeof trackA?.loudnessLufs === 'number' ? trackA.loudnessLufs : null;
+  const lufsB = typeof trackB?.loudnessLufs === 'number' ? trackB.loudnessLufs : null;
+  if (lufsA !== null && lufsB !== null) {
+    // Match the louder track down to the quieter track to prevent digital clipping
+    const target = Math.min(lufsA, lufsB);
+    const dbA = Math.max(-12, Math.min(6, target - lufsA));
+    const dbB = Math.max(-12, Math.min(6, target - lufsB));
+    return {
+      gainA: Math.pow(10, dbA / 20),
+      gainB: Math.pow(10, dbB / 20),
+      dbA,
+      dbB,
+      available: true,
+    };
+  }
+  const gA = typeof trackA?.loudnessGainDb === 'number' ? Math.max(-12, Math.min(6, trackA.loudnessGainDb)) : 0;
+  const gB = typeof trackB?.loudnessGainDb === 'number' ? Math.max(-12, Math.min(6, trackB.loudnessGainDb)) : 0;
+  if (gA !== 0 || gB !== 0) {
+    return {
+      gainA: Math.pow(10, gA / 20),
+      gainB: Math.pow(10, gB / 20),
+      dbA: gA,
+      dbB: gB,
+      available: true,
+    };
+  }
+  return { gainA: 1, gainB: 1, dbA: 0, dbB: 0, available: false };
+}
+
 export const AbComparatorModal: React.FC = () => {
   const abCompareTrackIds = useUIStore((s) => s.abCompareTrackIds);
   const closeAbCompare = useUIStore((s) => s.closeAbCompare);
+  const pushToast = useUIStore((s) => s.pushToast);
   const tracks = useLibraryStore((s) => s.tracks);
+  const setTrackRating = useLibraryStore((s) => s.setTrackRating);
 
   const [deckAId, setDeckAId] = useState<string>('');
   const [deckBId, setDeckBId] = useState<string>('');
@@ -50,6 +90,19 @@ export const AbComparatorModal: React.FC = () => {
   const [pickerSide, setPickerSide] = useState<ActiveDeck | null>(null);
   const [pickerQuery, setPickerQuery] = useState('');
   const [error, setError] = useState<string | null>(null);
+
+  // Synced Waveform Peaks
+  const [peaksA, setPeaksA] = useState<number[]>([]);
+  const [peaksB, setPeaksB] = useState<number[]>([]);
+  const waveWrapRef = useRef<HTMLDivElement | null>(null);
+  const waveCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  // Loudness Match & Blind Test Mode
+  const [lufsMatch, setLufsMatch] = useState(false);
+  const [blindMode, setBlindMode] = useState(false);
+  const [blindSwapped, setBlindSwapped] = useState(false);
+  const [blindVote, setBlindVote] = useState<BlindSlot | null>(null);
+  const [blindRevealed, setBlindRevealed] = useState(false);
 
   const rigRef = useRef<DualAudioRig | null>(null);
   const activeDeckRef = useRef<ActiveDeck>('A');
@@ -87,11 +140,15 @@ export const AbComparatorModal: React.FC = () => {
     setLoopB(null);
     setPickerSide(null);
     setPickerQuery('');
+    setBlindMode(false);
+    setBlindVote(null);
+    setBlindRevealed(false);
     setError(null);
   }, [abCompareTrackIds, tracks]);
 
   const trackA = useMemo(() => tracks.find((t) => t.id === deckAId) ?? null, [tracks, deckAId]);
   const trackB = useMemo(() => tracks.find((t) => t.id === deckBId) ?? null, [tracks, deckBId]);
+  const lufsTrim = useMemo(() => computeLufsTrim(trackA, trackB), [trackA, trackB]);
 
   const siblingVersions = useMemo(() => {
     if (!trackA) return [];
@@ -113,6 +170,35 @@ export const AbComparatorModal: React.FC = () => {
     return list.slice(0, 40);
   }, [pickerSide, pickerQuery, tracks, siblingVersions]);
 
+  // Load waveform peaks for both decks
+  useEffect(() => {
+    let cancelled = false;
+    if (!isOpen || !trackA) {
+      setPeaksA([]);
+      return;
+    }
+    void loadWaveformPeaks(trackA.id, { track: trackA, bars: 220 }).then((p) => {
+      if (!cancelled) setPeaksA(p);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, trackA?.id, trackA?.filePath]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!isOpen || !trackB) {
+      setPeaksB([]);
+      return;
+    }
+    void loadWaveformPeaks(trackB.id, { track: trackB, bars: 220 }).then((p) => {
+      if (!cancelled) setPeaksB(p);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, trackB?.id, trackB?.filePath]);
+
   const teardownRig = () => {
     const rig = rigRef.current;
     if (!rig) return;
@@ -130,7 +216,6 @@ export const AbComparatorModal: React.FC = () => {
     rigRef.current = null;
   };
 
-  // Tear down audio when modal closes or unmounts
   useEffect(() => {
     if (!isOpen) {
       teardownRig();
@@ -174,7 +259,6 @@ export const AbComparatorModal: React.FC = () => {
     return rig;
   };
 
-  // Load tracks into Deck A and Deck B whenever selection changes
   useEffect(() => {
     if (!isOpen || !trackA || !trackB) return;
     const rig = ensureRig();
@@ -184,10 +268,8 @@ export const AbComparatorModal: React.FC = () => {
     setCurrentTime(0);
     setError(null);
 
-    const urlA = vaultApi.toAudioUrl(trackA.filePath);
-    const urlB = vaultApi.toAudioUrl(trackB.filePath);
-    rig.audioA.src = urlA;
-    rig.audioB.src = urlB;
+    rig.audioA.src = vaultApi.toAudioUrl(trackA.filePath);
+    rig.audioB.src = vaultApi.toAudioUrl(trackB.filePath);
     rig.audioA.load();
     rig.audioB.load();
 
@@ -220,28 +302,28 @@ export const AbComparatorModal: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, trackA?.id, trackB?.id]);
 
-  // Smooth equal-power 25ms crossfade when switching A <-> B
+  // Smooth equal-power 25ms crossfade when switching A <-> B or toggling LUFS Match
   useEffect(() => {
     const rig = rigRef.current;
     if (!rig) return;
     const now = rig.ctx.currentTime;
     const fadeSec = 0.025;
+    const targetA = activeDeck === 'A' ? (lufsMatch ? lufsTrim.gainA : 1) : 0;
+    const targetB = activeDeck === 'B' ? (lufsMatch ? lufsTrim.gainB : 1) : 0;
     rig.gainA.gain.cancelScheduledValues(now);
     rig.gainB.gain.cancelScheduledValues(now);
     rig.gainA.gain.setValueAtTime(rig.gainA.gain.value, now);
     rig.gainB.gain.setValueAtTime(rig.gainB.gain.value, now);
-    rig.gainA.gain.linearRampToValueAtTime(activeDeck === 'A' ? 1 : 0, now + fadeSec);
-    rig.gainB.gain.linearRampToValueAtTime(activeDeck === 'B' ? 1 : 0, now + fadeSec);
-  }, [activeDeck]);
+    rig.gainA.gain.linearRampToValueAtTime(targetA, now + fadeSec);
+    rig.gainB.gain.linearRampToValueAtTime(targetB, now + fadeSec);
+  }, [activeDeck, lufsMatch, lufsTrim.gainA, lufsTrim.gainB]);
 
-  // Volume update
   useEffect(() => {
     const rig = rigRef.current;
     if (!rig) return;
     rig.master.gain.setTargetAtTime(volume, rig.ctx.currentTime, 0.02);
   }, [volume]);
 
-  // Apply offset change immediately to Deck B
   const syncDeckBToA = (targetSecA: number, msOffset: number) => {
     const rig = rigRef.current;
     if (!rig) return;
@@ -263,7 +345,6 @@ export const AbComparatorModal: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [offsetMs]);
 
-  // Drift guard & playhead ticker + A-B loop enforcement
   useEffect(() => {
     if (!isOpen || !isPlaying) return;
     const id = window.setInterval(() => {
@@ -280,7 +361,6 @@ export const AbComparatorModal: React.FC = () => {
         return;
       }
 
-      // Gentle drift re-sync if Deck B drifts > 45ms from Deck A + offset
       const expectedB = Math.max(0, tA + offsetMsRef.current / 1000);
       const maxB = Number.isFinite(rig.audioB.duration) && rig.audioB.duration > 0 ? rig.audioB.duration : 9999;
       if (expectedB < maxB - 0.1 && Math.abs((rig.audioB.currentTime || 0) - expectedB) > 0.045) {
@@ -297,7 +377,6 @@ export const AbComparatorModal: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, isPlaying]);
 
-  // Hotkeys inside modal: Tab toggles A/B, Space toggles play/pause, Esc closes
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -322,6 +401,91 @@ export const AbComparatorModal: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, isPlaying, trackA?.id, trackB?.id]);
 
+  const masterDur = Math.max(durationA, durationB, 1);
+
+  // Render synchronized dual waveform canvas (respects blindSwapped ordering when in Blind Test mode!)
+  useEffect(() => {
+    if (!isOpen) return;
+    const canvas = waveCanvasRef.current;
+    const wrap = waveWrapRef.current;
+    if (!canvas || !wrap) return;
+
+    const draw = () => {
+      const rect = wrap.getBoundingClientRect();
+      const width = Math.max(240, Math.floor(rect.width));
+      const height = 92;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      if (canvas.width !== Math.floor(width * dpr) || canvas.height !== Math.floor(height * dpr)) {
+        canvas.width = Math.floor(width * dpr);
+        canvas.height = Math.floor(height * dpr);
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, width, height);
+
+      const midY = height / 2;
+
+      // Loop overlay
+      if (loopA !== null && loopB !== null && loopB > loopA) {
+        const x1 = (loopA / masterDur) * width;
+        const x2 = (loopB / masterDur) * width;
+        ctx.fillStyle = 'rgba(245,158,11,0.16)';
+        ctx.fillRect(x1, 0, Math.max(2, x2 - x1), height);
+        ctx.fillStyle = 'rgba(245,158,11,0.85)';
+        ctx.fillRect(x1, 0, 1.5, height);
+        ctx.fillRect(x2, 0, 1.5, height);
+      }
+
+      // Lane divider
+      ctx.fillStyle = 'rgba(255,255,255,0.08)';
+      ctx.fillRect(0, midY - 0.5, width, 1);
+
+      const topIsA = !(blindMode && blindSwapped);
+      const topPeaks = topIsA ? peaksA : peaksB;
+      const botPeaks = topIsA ? peaksB : peaksA;
+      const topActive = (topIsA && activeDeck === 'A') || (!topIsA && activeDeck === 'B');
+      const botActive = !topActive;
+      const headX = Math.max(0, Math.min(width, (currentTime / masterDur) * width));
+      const bShiftPx = -(offsetMs / 1000 / masterDur) * width;
+
+      const drawLane = (peaks: number[], laneCenter: number, isActive: boolean, shiftPx: number) => {
+        if (peaks.length === 0) return;
+        const barW = Math.max(1.5, width / peaks.length - 1);
+        const maxH = midY * 0.4;
+        for (let i = 0; i < peaks.length; i++) {
+          const x = shiftPx + (i / peaks.length) * width;
+          if (x < -barW || x > width) continue;
+          const amp = Math.max(0.08, peaks[i] ?? 0.1);
+          const h = amp * maxH;
+          const played = x <= headX;
+          if (isActive) {
+            ctx.fillStyle = played ? 'rgba(245,158,11,0.95)' : 'rgba(245,158,11,0.42)';
+          } else {
+            ctx.fillStyle = played ? 'rgba(255,255,255,0.34)' : 'rgba(255,255,255,0.15)';
+          }
+          ctx.fillRect(x, laneCenter - h, barW, h * 2);
+        }
+      };
+
+      drawLane(topPeaks, midY / 2, topActive, topIsA ? 0 : bShiftPx);
+      drawLane(botPeaks, midY + midY / 2, botActive, topIsA ? bShiftPx : 0);
+
+      // Playhead bar
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(headX - 0.75, 0, 1.5, height);
+
+      ctx.restore();
+    };
+
+    draw();
+    const ro = new ResizeObserver(draw);
+    ro.observe(wrap);
+    return () => ro.disconnect();
+  }, [isOpen, peaksA, peaksB, currentTime, masterDur, offsetMs, activeDeck, loopA, loopB, blindMode, blindSwapped]);
+
   const handleTogglePlay = async () => {
     const rig = rigRef.current;
     if (!rig || !trackA || !trackB) return;
@@ -333,7 +497,6 @@ export const AbComparatorModal: React.FC = () => {
       return;
     }
 
-    // CRITICAL AUDIO RULE: pause main music player whenever A/B Comparator plays
     usePlayerStore.getState().pause();
 
     try {
@@ -384,12 +547,23 @@ export const AbComparatorModal: React.FC = () => {
     setPickerQuery('');
   };
 
-  if (!isOpen) return null;
+  const startBlindTest = () => {
+    const swapped = Math.random() < 0.5;
+    setBlindSwapped(swapped);
+    setBlindMode(true);
+    setBlindVote(null);
+    setBlindRevealed(false);
+    setPickerSide(null);
+    setActiveDeck(swapped ? 'B' : 'A');
+  };
 
-  const masterDur = Math.max(durationA, durationB, 1);
-  const progressPct = Math.min(100, Math.max(0, (currentTime / masterDur) * 100));
-  const loopAPct = loopA !== null ? Math.min(100, (loopA / masterDur) * 100) : null;
-  const loopBPct = loopB !== null ? Math.min(100, (loopB / masterDur) * 100) : null;
+  const exitBlindTest = () => {
+    setBlindMode(false);
+    setBlindVote(null);
+    setBlindRevealed(false);
+  };
+
+  if (!isOpen) return null;
 
   const qualityScore = (t: AudioTrack | null): number => {
     if (!t) return 0;
@@ -398,6 +572,28 @@ export const AbComparatorModal: React.FC = () => {
   const qA = qualityScore(trackA);
   const qB = qualityScore(trackB);
 
+  const deckForSlot = (slot: BlindSlot): ActiveDeck => {
+    if (slot === 'X') return blindSwapped ? 'B' : 'A';
+    return blindSwapped ? 'A' : 'B';
+  };
+  const activeBlindSlot: BlindSlot = activeDeck === deckForSlot('X') ? 'X' : 'Y';
+  const votedTrack =
+    blindVote === null
+      ? null
+      : deckForSlot(blindVote) === 'A'
+        ? trackA
+        : trackB;
+
+  const cards = blindMode && !blindRevealed
+    ? ([
+        { key: 'X', label: 'X', deck: deckForSlot('X'), track: deckForSlot('X') === 'A' ? trackA : trackB, dur: deckForSlot('X') === 'A' ? durationA : durationB, higherQuality: false, masked: true },
+        { key: 'Y', label: 'Y', deck: deckForSlot('Y'), track: deckForSlot('Y') === 'A' ? trackA : trackB, dur: deckForSlot('Y') === 'A' ? durationA : durationB, higherQuality: false, masked: true },
+      ] as const)
+    : ([
+        { key: 'A', label: blindMode ? (blindSwapped ? 'Y · A' : 'X · A') : 'A', deck: 'A' as const, track: trackA, dur: durationA, higherQuality: qA > qB, masked: false },
+        { key: 'B', label: blindMode ? (blindSwapped ? 'X · B' : 'Y · B') : 'B', deck: 'B' as const, track: trackB, dur: durationB, higherQuality: qB > qA, masked: false },
+      ] as const);
+
   return (
     <div
       className="fixed inset-0 z-[72] flex items-center justify-center bg-black/75 p-4 backdrop-blur-md"
@@ -405,9 +601,9 @@ export const AbComparatorModal: React.FC = () => {
         if (e.target === e.currentTarget) closeAbCompare();
       }}
     >
-      <div className="relative flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-white/[0.1] bg-[#0e0f14] shadow-2xl">
+      <div className="relative flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-white/[0.1] bg-[#0e0f14] shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-white/[0.08] px-6 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] px-6 py-4">
           <div className="flex items-center gap-3">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--accent)]/15 text-[var(--accent)]">
               <GitCompareArrows className="h-4.5 w-4.5" />
@@ -415,156 +611,292 @@ export const AbComparatorModal: React.FC = () => {
             <div>
               <h2 className="text-base font-semibold text-white">A/B Version Comparator</h2>
               <p className="text-xs text-white/50">
-                Click-free 25ms crossfade at the exact millisecond · Press <span className="font-mono text-white/75">Tab</span> to flip A ↔ B
+                Click-free 25ms crossfade · Synced waveforms · Press <span className="font-mono text-white/75">Tab</span> to flip
               </p>
             </div>
           </div>
-          <button
-            onClick={closeAbCompare}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-white/60 transition-colors hover:bg-white/[0.08] hover:text-white"
-            title="Close Comparator"
-          >
-            <X className="h-4 w-4" />
-          </button>
+
+          <div className="flex items-center gap-2">
+            {/* LUFS Loudness Match Toggle */}
+            <button
+              type="button"
+              onClick={() => setLufsMatch((v) => !v)}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition ${
+                lufsMatch
+                  ? 'border-[var(--accent)]/60 bg-[var(--accent)]/18 text-white'
+                  : 'border-white/[0.1] bg-white/[0.04] text-white/70 hover:text-white'
+              }`}
+              title={
+                lufsTrim.available
+                  ? `Match loudness (A ${lufsTrim.dbA >= 0 ? '+' : ''}${lufsTrim.dbA.toFixed(1)} dB · B ${lufsTrim.dbB >= 0 ? '+' : ''}${lufsTrim.dbB.toFixed(1)} dB)`
+                  : 'Loudness matching uses measured LUFS/ReplayGain metadata when available'
+              }
+            >
+              <Gauge className="h-3.5 w-3.5" style={lufsMatch ? { color: 'var(--accent)' } : undefined} />
+              <span>LUFS Match</span>
+            </button>
+
+            {/* Blind Test Mode Toggle */}
+            <button
+              type="button"
+              onClick={() => (blindMode ? exitBlindTest() : startBlindTest())}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition ${
+                blindMode
+                  ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
+                  : 'border-white/[0.1] bg-white/[0.04] text-white/70 hover:text-white'
+              }`}
+              title="Randomize Mix X & Mix Y and hide titles/codecs for an unbiased ear test"
+            >
+              {blindMode ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+              <span>{blindMode ? 'Exit Blind Test' : 'Blind Test'}</span>
+            </button>
+
+            <button
+              onClick={closeAbCompare}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-white/60 transition-colors hover:bg-white/[0.08] hover:text-white"
+              title="Close Comparator"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
-          {/* Dual Deck Selector Cards */}
+          {/* Dual Deck Selector Cards (or Masked Blind Test X/Y Cards) */}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            {(
-              [
-                { side: 'A' as const, track: trackA, duration: durationA, higherQuality: qA > qB },
-                { side: 'B' as const, track: trackB, duration: durationB, higherQuality: qB > qA },
-              ] as const
-            ).map(({ side, track: deckTrack, duration: deckDur, higherQuality }) => {
-              const isSelected = activeDeck === side;
+            {cards.map((card) => {
+              const isSelected = activeDeck === card.deck;
+              const isVotedWinner = blindMode && blindVote === (card.deck === deckForSlot('X') ? 'X' : 'Y');
               return (
                 <div
-                  key={side}
-                  onClick={() => setActiveDeck(side)}
+                  key={card.key}
+                  onClick={() => setActiveDeck(card.deck)}
                   className={`cursor-pointer rounded-xl border p-4 transition-colors ${
                     isSelected
                       ? 'border-[var(--accent)]/70 bg-[var(--accent)]/[0.09]'
                       : 'border-white/[0.08] bg-white/[0.02] hover:border-white/20'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex min-w-0 items-center gap-3">
-                      <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-white/10">
-                        <TrackCover track={deckTrack} iconSize={18} className="h-full w-full" />
+                  {card.masked ? (
+                    <div className="flex items-center justify-between gap-3 py-2">
+                      <div className="flex items-center gap-3.5">
                         <div
-                          className={`absolute left-1 top-1 flex h-5 w-5 items-center justify-center rounded text-[11px] font-bold ${
-                            isSelected ? 'bg-[var(--accent)] text-black' : 'bg-black/75 text-white/80'
+                          className={`flex h-12 w-12 items-center justify-center rounded-xl text-lg font-bold font-mono ${
+                            isSelected ? 'bg-[var(--accent)] text-black' : 'bg-white/[0.08] text-white'
                           }`}
                         >
-                          {side}
+                          {card.label}
+                        </div>
+                        <div>
+                          <div className="text-sm font-semibold text-white">Mix {card.label} (Hidden)</div>
+                          <div className="text-xs text-white/50 mt-0.5">
+                            {isSelected ? 'Audible now · Listen closely' : 'Muted · Click or press Tab'}
+                          </div>
                         </div>
                       </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="truncate text-sm font-semibold text-white">
-                            {deckTrack?.title ?? 'Select Track'}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setBlindVote(card.label as BlindSlot);
+                        }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
+                          blindVote === card.label
+                            ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                            : 'border-white/[0.12] bg-white/[0.06] text-white/80 hover:bg-white/[0.12]'
+                        }`}
+                      >
+                        {blindVote === card.label ? 'Picked ✓' : `Pick ${card.label}`}
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex min-w-0 items-center gap-3">
+                          <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-white/10">
+                            <TrackCover track={card.track} iconSize={18} className="h-full w-full" />
+                            <div
+                              className={`absolute left-1 top-1 flex px-1.5 h-5 items-center justify-center rounded text-[10px] font-bold font-mono ${
+                                isSelected ? 'bg-[var(--accent)] text-black' : 'bg-black/75 text-white/80'
+                              }`}
+                            >
+                              {card.label}
+                            </div>
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="truncate text-sm font-semibold text-white">
+                                {card.track?.title ?? 'Select Track'}
+                              </span>
+                              {blindRevealed && isVotedWinner && (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-300 shrink-0">
+                                  <Trophy className="h-3 w-3" /> Your Pick
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-0.5 truncate text-xs text-white/55">
+                              {card.track
+                                ? `${getVersionDisplayLabel(card.track)} · ${card.track.artist}`
+                                : 'No track selected'}
+                            </p>
+                            <p className="mt-1 font-mono text-[11px] text-white/45 tabular-nums">
+                              {card.track
+                                ? [
+                                    card.track.lossless
+                                      ? `${card.track.codec} Lossless`
+                                      : card.track.bitrate
+                                        ? `${card.track.codec} ${card.track.bitrate}k`
+                                        : card.track.codec,
+                                    formatSampleRate(card.track.sampleRate),
+                                    formatDuration(card.dur),
+                                  ].join(' · ')
+                                : '—'}
+                            </p>
+                          </div>
+                        </div>
+
+                        {!blindMode && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setPickerSide(card.deck);
+                              setPickerQuery('');
+                            }}
+                            className="shrink-0 rounded-lg border border-white/[0.1] bg-white/[0.04] px-2.5 py-1.5 text-xs font-medium text-white/75 transition-colors hover:bg-white/[0.1] hover:text-white"
+                          >
+                            Change
+                          </button>
+                        )}
+                      </div>
+
+                      {card.track && (
+                        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-2.5 text-[11px] text-white/50 tabular-nums">
+                          <span>
+                            {[
+                              card.track.bpm ? `${card.track.bpm} BPM` : null,
+                              card.track.musicalKey ?? null,
+                              formatBytes(card.track.fileSize),
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </span>
+                          <span className={card.higherQuality ? 'font-medium text-emerald-400' : 'text-white/40'}>
+                            {isSelected ? 'AUDIBLE NOW' : card.higherQuality ? 'Higher Spec' : 'Muted Deck'}
                           </span>
                         </div>
-                        <p className="mt-0.5 truncate text-xs text-white/55">
-                          {deckTrack
-                            ? `${getVersionDisplayLabel(deckTrack)} · ${deckTrack.artist}`
-                            : 'No track selected'}
-                        </p>
-                        <p className="mt-1 font-mono text-[11px] text-white/45 tabular-nums">
-                          {deckTrack
-                            ? [
-                                deckTrack.lossless
-                                  ? `${deckTrack.codec} Lossless`
-                                  : deckTrack.bitrate
-                                  ? `${deckTrack.codec} ${deckTrack.bitrate}k`
-                                  : deckTrack.codec,
-                                formatSampleRate(deckTrack.sampleRate),
-                                formatDuration(deckDur),
-                              ].join(' · ')
-                            : '—'}
-                        </p>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setPickerSide(side);
-                        setPickerQuery('');
-                      }}
-                      className="shrink-0 rounded-lg border border-white/[0.1] bg-white/[0.04] px-2.5 py-1.5 text-xs font-medium text-white/75 transition-colors hover:bg-white/[0.1] hover:text-white"
-                    >
-                      Change
-                    </button>
-                  </div>
-
-                  {/* Compact Audio Spec Row */}
-                  {deckTrack && (
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-2.5 text-[11px] text-white/50 tabular-nums">
-                      <span>
-                        {[
-                          deckTrack.bpm ? `${deckTrack.bpm} BPM` : null,
-                          deckTrack.musicalKey ?? null,
-                          formatBytes(deckTrack.fileSize),
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </span>
-                      <span className={higherQuality ? 'font-medium text-emerald-400' : 'text-white/40'}>
-                        {isSelected ? 'AUDIBLE NOW' : higherQuality ? 'Higher Spec' : 'Muted Deck'}
-                      </span>
-                    </div>
+                      )}
+                    </>
                   )}
                 </div>
               );
             })}
           </div>
 
-          {/* Primary A/B Switcher + Transport Bar */}
+          {/* Blind Test Action Banner */}
+          {blindMode && (
+            <div className="rounded-xl border border-amber-400/25 bg-amber-500/[0.07] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              {!blindRevealed ? (
+                <>
+                  <div className="text-xs text-amber-100/90">
+                    {blindVote
+                      ? `You picked Mix ${blindVote}. Ready to reveal the actual track & audio spec?`
+                      : 'Flip between Mix X and Mix Y using Tab, then pick the version that sounds best.'}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={startBlindTest}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-xs font-medium text-white transition"
+                    >
+                      <Shuffle className="h-3.5 w-3.5" />
+                      Re-Shuffle
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBlindRevealed(true)}
+                      className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold text-black transition"
+                      style={{ background: 'var(--accent)' }}
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      Reveal Identities
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-white">
+                    <Trophy className="h-4 w-4 text-amber-300 shrink-0" />
+                    <span>
+                      {votedTrack
+                        ? `Your blind pick (Mix ${blindVote}) was "${votedTrack.title}" (${getVersionDisplayLabel(votedTrack)} · ${votedTrack.codec})`
+                        : 'Blind test revealed! Compare the actual track specs above.'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    {votedTrack && (
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[11px] text-white/60">Rate winner:</span>
+                        <StarRating
+                          value={votedTrack.rating ?? null}
+                          size={14}
+                          onChange={(r) => {
+                            setTrackRating(votedTrack.id, r);
+                            pushToast('Rated Winner', `${votedTrack.title} · ${r ?? 0}★`, 'success');
+                          }}
+                        />
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={startBlindTest}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.1] hover:bg-white/[0.16] text-xs font-semibold text-white transition"
+                    >
+                      <Shuffle className="h-3.5 w-3.5" />
+                      New Blind Round
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Primary A/B Switcher + Synced Dual Waveform Timeline */}
           <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-4 space-y-4">
-            {/* Synchronized Timeline Scrubber */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between font-mono text-xs text-white/55 tabular-nums">
-                <span>A: {formatDuration(currentTime)}</span>
+                <span>
+                  {blindMode && !blindRevealed ? 'X' : 'A'}: {formatDuration(currentTime)}
+                </span>
                 <span className="text-white/40">
-                  B: {formatDuration(Math.max(0, currentTime + offsetMs / 1000))}
+                  {blindMode && !blindRevealed ? 'Y' : 'B'}: {formatDuration(Math.max(0, currentTime + offsetMs / 1000))}
                   {offsetMs !== 0 ? ` (${offsetMs > 0 ? '+' : ''}${offsetMs} ms)` : ''}
                 </span>
                 <span>{formatDuration(masterDur)}</span>
               </div>
 
               <div
-                className="relative flex h-7 cursor-pointer items-center rounded-lg bg-white/[0.04] px-1"
+                ref={waveWrapRef}
                 onClick={(e) => {
                   const rect = e.currentTarget.getBoundingClientRect();
                   const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
                   handleSeek(ratio * masterDur);
                 }}
+                className="relative h-[92px] cursor-pointer overflow-hidden rounded-xl border border-white/[0.08] bg-black/40"
+                title="Click anywhere on synced waveforms to seek both decks simultaneously"
               >
-                {/* Loop range highlight */}
-                {loopAPct !== null && loopBPct !== null && (
-                  <div
-                    className="pointer-events-none absolute inset-y-1 rounded bg-[var(--accent)]/25 border-x border-[var(--accent)]"
-                    style={{ left: `${loopAPct}%`, width: `${Math.max(1, loopBPct - loopAPct)}%` }}
-                  />
-                )}
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
-                  <div
-                    className="h-full rounded-full"
-                    style={{ width: `${progressPct}%`, backgroundColor: 'var(--accent)' }}
-                  />
-                </div>
-                <div
-                  className="pointer-events-none absolute h-4 w-1 -translate-x-1/2 rounded-full bg-white shadow"
-                  style={{ left: `${progressPct}%` }}
-                />
+                <canvas ref={waveCanvasRef} className="block h-full w-full" />
+                <span className="pointer-events-none absolute left-2 top-1 text-[9.5px] font-mono uppercase text-white/50">
+                  {blindMode && !blindRevealed ? 'Mix X' : 'Deck A'}
+                </span>
+                <span className="pointer-events-none absolute bottom-1 left-2 text-[9.5px] font-mono uppercase text-white/50">
+                  {blindMode && !blindRevealed ? 'Mix Y' : 'Deck B'}
+                </span>
               </div>
             </div>
 
-            {/* Transport + Giant Instant A/B Flip */}
+            {/* Transport + Giant Instant A/B or X/Y Flip */}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <button
@@ -597,36 +929,59 @@ export const AbComparatorModal: React.FC = () => {
                     {loopA === null
                       ? 'Loop A-B'
                       : loopB === null
-                      ? `A ${formatDuration(loopA)} · Set B`
-                      : `${formatDuration(loopA)}–${formatDuration(loopB)}`}
+                        ? `A ${formatDuration(loopA)} · Set B`
+                        : `${formatDuration(loopA)}–${formatDuration(loopB)}`}
                   </span>
                 </button>
               </div>
 
-              {/* Instant A <-> B Switcher */}
+              {/* Instant A <-> B (or X <-> Y) Switcher */}
               <div className="flex items-center gap-2">
                 <div className="flex rounded-xl border border-white/[0.1] bg-black/40 p-1">
-                  <button
-                    onClick={() => setActiveDeck('A')}
-                    className={`rounded-lg px-4 py-1.5 text-xs font-semibold transition-colors ${
-                      activeDeck === 'A' ? 'bg-[var(--accent)] text-black' : 'text-white/65 hover:text-white'
-                    }`}
-                  >
-                    Listen A
-                  </button>
-                  <button
-                    onClick={() => setActiveDeck('B')}
-                    className={`rounded-lg px-4 py-1.5 text-xs font-semibold transition-colors ${
-                      activeDeck === 'B' ? 'bg-[var(--accent)] text-black' : 'text-white/65 hover:text-white'
-                    }`}
-                  >
-                    Listen B
-                  </button>
+                  {blindMode && !blindRevealed ? (
+                    <>
+                      <button
+                        onClick={() => setActiveDeck(deckForSlot('X'))}
+                        className={`rounded-lg px-4 py-1.5 text-xs font-semibold transition-colors ${
+                          activeBlindSlot === 'X' ? 'bg-[var(--accent)] text-black' : 'text-white/65 hover:text-white'
+                        }`}
+                      >
+                        Listen X
+                      </button>
+                      <button
+                        onClick={() => setActiveDeck(deckForSlot('Y'))}
+                        className={`rounded-lg px-4 py-1.5 text-xs font-semibold transition-colors ${
+                          activeBlindSlot === 'Y' ? 'bg-[var(--accent)] text-black' : 'text-white/65 hover:text-white'
+                        }`}
+                      >
+                        Listen Y
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        onClick={() => setActiveDeck('A')}
+                        className={`rounded-lg px-4 py-1.5 text-xs font-semibold transition-colors ${
+                          activeDeck === 'A' ? 'bg-[var(--accent)] text-black' : 'text-white/65 hover:text-white'
+                        }`}
+                      >
+                        Listen A
+                      </button>
+                      <button
+                        onClick={() => setActiveDeck('B')}
+                        className={`rounded-lg px-4 py-1.5 text-xs font-semibold transition-colors ${
+                          activeDeck === 'B' ? 'bg-[var(--accent)] text-black' : 'text-white/65 hover:text-white'
+                        }`}
+                      >
+                        Listen B
+                      </button>
+                    </>
+                  )}
                 </div>
                 <button
                   onClick={() => setActiveDeck((d) => (d === 'A' ? 'B' : 'A'))}
                   className="flex items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.06] px-3 py-2 text-xs font-medium text-white transition-colors hover:bg-white/[0.12]"
-                  title="Flip A/B (Tab)"
+                  title="Flip Deck (Tab)"
                 >
                   <ArrowLeftRight className="h-3.5 w-3.5" />
                   <span>Flip</span>
@@ -637,7 +992,7 @@ export const AbComparatorModal: React.FC = () => {
             {/* Deck B Intro Sync Offset Slider */}
             <div className="border-t border-white/[0.06] pt-3.5 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-center gap-2">
-                <span className="text-xs font-medium text-white/70">Deck B Sync Offset</span>
+                <span className="text-xs font-medium text-white/70">Sync Offset</span>
                 <span className="font-mono text-xs text-[var(--accent)] tabular-nums">
                   {offsetMs > 0 ? `+${offsetMs} ms` : `${offsetMs} ms`}
                 </span>
@@ -670,12 +1025,16 @@ export const AbComparatorModal: React.FC = () => {
               </div>
             </div>
 
-            {/* Volume Row */}
+            {/* Volume & LUFS Status Row */}
             <div className="flex items-center justify-between border-t border-white/[0.06] pt-3">
-              <span className="text-xs text-white/45">
-                {siblingVersions.length > 1
-                  ? `${siblingVersions.length} detected local versions for this track`
-                  : 'Compare any two tracks in your vault side-by-side'}
+              <span className="text-xs text-white/45 font-mono tabular-nums">
+                {lufsMatch
+                  ? lufsTrim.available
+                    ? `LUFS Match ON · A ${lufsTrim.dbA >= 0 ? '+' : ''}${lufsTrim.dbA.toFixed(1)} dB · B ${lufsTrim.dbB >= 0 ? '+' : ''}${lufsTrim.dbB.toFixed(1)} dB`
+                    : 'LUFS Match ON · Unity (no LUFS metadata on one or both tracks)'
+                  : siblingVersions.length > 1
+                    ? `${siblingVersions.length} detected local versions for this track`
+                    : 'Compare any two tracks in your vault side-by-side'}
               </span>
               <div className="flex items-center gap-2">
                 <Volume2 className="h-3.5 w-3.5 text-white/55" />
@@ -696,7 +1055,7 @@ export const AbComparatorModal: React.FC = () => {
           </div>
 
           {/* Inline Track Picker Drawer */}
-          {pickerSide && (
+          {pickerSide && !blindMode && (
             <div className="rounded-xl border border-white/[0.12] bg-black/50 p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold uppercase tracking-wider text-white/70">

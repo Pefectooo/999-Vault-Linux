@@ -25,6 +25,7 @@ interface LibraryState {
   searchQuery: string;
   eraFilter: string;
   statusFilter: string;
+  userTagFilter: string;
   qualityFilter: QualityFilter;
   sortKey: LibrarySortKey;
   sortDir: 'asc' | 'desc';
@@ -38,6 +39,7 @@ interface LibraryState {
   setSearchQuery: (q: string) => void;
   setEraFilter: (era: string) => void;
   setStatusFilter: (status: string) => void;
+  setUserTagFilter: (tag: string) => void;
   setQualityFilter: (q: QualityFilter) => void;
   setSort: (key: LibrarySortKey) => void;
   updateTrack: (trackId: string, patch: Partial<AudioTrack>) => void;
@@ -83,6 +85,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   searchQuery: '',
   eraFilter: 'ALL',
   statusFilter: 'ALL',
+  userTagFilter: 'ALL',
   qualityFilter: 'ALL',
   sortKey: 'title',
   sortDir: 'asc',
@@ -170,6 +173,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   setSearchQuery: (searchQuery) => set({ searchQuery }),
   setEraFilter: (eraFilter) => set({ eraFilter }),
   setStatusFilter: (statusFilter) => set({ statusFilter }),
+  setUserTagFilter: (userTagFilter) => set({ userTagFilter }),
   setQualityFilter: (qualityFilter) => set({ qualityFilter }),
 
   setSort: (key) => {
@@ -368,6 +372,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
             timestampNotes: existing.timestampNotes,
             customSnippets: existing.customSnippets,
             syncOffsetMs: existing.syncOffsetMs,
+            dspProfile: existing.dspProfile,
             notes: existing.notes,
             playCount: existing.playCount,
             lastPlayedAt: existing.lastPlayedAt,

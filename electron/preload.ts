@@ -153,6 +153,24 @@ const vaultApi = {
     showInFolder: (filePath: string): Promise<void> => ipcRenderer.invoke('shell:showInFolder', filePath),
     trashItem: (filePath: string): Promise<boolean> => ipcRenderer.invoke('shell:trashItem', filePath),
     openExternal: (url: string): Promise<void> => ipcRenderer.invoke('shell:openExternal', url),
+    batchRenameFiles: (
+      items: Array<{
+        trackId: string;
+        sourcePath: string;
+        targetFileName: string;
+        sidecarLrcPath?: string | null;
+      }>
+    ): Promise<
+      Array<{
+        trackId: string;
+        ok: boolean;
+        oldPath: string;
+        newPath?: string;
+        newFileName?: string;
+        newLrcPath?: string | null;
+        error?: string;
+      }>
+    > => ipcRenderer.invoke('files:batchRename', items),
   },
 
   api: {
