@@ -141,6 +141,27 @@ function isGenericAlbumLabel(label?: string | null): boolean {
   );
 }
 
+function formatDiscordMixMode(state: DiscordStatePayload): string {
+  switch (state.mixMode) {
+    case 'acapella':
+      return 'Acapella';
+    case 'instrumental':
+      return 'Instrumental';
+    case 'custom': {
+      if (typeof state.vocalLevel === 'number' && Number.isFinite(state.vocalLevel)) {
+        const clamped = Math.max(0, Math.min(1, state.vocalLevel));
+        if (clamped <= 0.05) return 'Instrumental';
+        if (clamped >= 0.95) return 'Full Mix';
+        return `Vocals ${Math.round(clamped * 100)}%`;
+      }
+      return 'Custom Mix';
+    }
+    case 'full':
+    default:
+      return 'Full Mix';
+  }
+}
+
 export function buildDiscordActivity(
   state: DiscordStatePayload,
   nowMs = Date.now()
@@ -170,28 +191,14 @@ export function buildDiscordActivity(
     }
   }
 
-  // Hover tooltip on album art: Album/Era · Audio Quality · Status
-  const tooltipParts: string[] = [];
-  if (!isGenericAlbumLabel(state.album)) {
-    tooltipParts.push(state.album!.trim());
-  } else if (eraOrAlbum) {
-    tooltipParts.push(eraOrAlbum);
-  }
+  // Third line & cover art hover tooltip: Mix Mode (Full Mix / Acapella / Instrumental) · Year · Status
+  // Intentionally omits Era/Album (already displayed once on the state line) and raw codec strings.
+  const tooltipParts: string[] = [formatDiscordMixMode(state)];
   if (state.recordedYear && state.recordedYear >= 2014 && state.recordedYear <= 2030) {
     tooltipParts.push(String(state.recordedYear));
   }
-  if (state.lossless && state.codec) {
-    tooltipParts.push(`${state.codec.toUpperCase()} Lossless`);
-  } else if (state.codec && state.bitrate && state.bitrate > 0) {
-    tooltipParts.push(`${state.codec.toUpperCase()} ${Math.round(state.bitrate)}k`);
-  } else if (state.codec) {
-    tooltipParts.push(state.codec.toUpperCase());
-  }
   if (state.statusLabel && state.statusLabel.trim()) {
     tooltipParts.push(state.statusLabel.trim());
-  }
-  if (tooltipParts.length === 0) {
-    tooltipParts.push('999 Vault');
   }
 
   // Activity Type 2 = Listening (enables Discord's modern Spotify-style card & native progress bar)

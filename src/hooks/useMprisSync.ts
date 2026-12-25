@@ -3,6 +3,7 @@ import { vaultApi } from '../utils/vaultBridge';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
+import { useStemsStore } from '../stores/useStemsStore';
 import { useThemeStore } from '../stores/useThemeStore';
 import { useUIStore } from '../stores/useUIStore';
 import {
@@ -202,6 +203,10 @@ export function useMprisSync(): void {
   const discordClientId = useSettingsStore((s) => s.discordClientId);
   const discordConnected = useSettingsStore((s) => s.discordStatus.connected);
   const desktopNotifications = useSettingsStore((s) => s.desktopNotifications);
+  const stemsActive = useStemsStore((s) => s.stemsActive);
+  const stemsTrackId = useStemsStore((s) => s.activeTrackId);
+  const stemMode = useStemsStore((s) => s.mode);
+  const stemVocalLevel = useStemsStore((s) => s.vocalLevel);
   const accent = useThemeStore((s) => s.getEffectiveTokens().accent);
   const prevNotifiedTrackIdRef = useRef<string | null>(null);
   const [resolvedDiscordMeta, setResolvedDiscordMeta] = useState<DiscordResolvedMeta | null>(null);
@@ -308,6 +313,12 @@ export function useMprisSync(): void {
       (track?.album && track.album.toLowerCase() !== 'local vault' ? track.album : null);
 
     const effectiveSpeed = slowedReverb.enabled ? Math.max(0.25, slowedReverb.speed) : 1;
+    const isTrackUsingStems = Boolean(stemsActive && track && stemsTrackId === track.id);
+    const discordMixMode = isTrackUsingStems ? stemMode : 'full';
+    const discordVocalLevel =
+      isTrackUsingStems && stemMode === 'custom'
+        ? Math.round(Math.max(0, Math.min(1, stemVocalLevel)) * 20) / 20
+        : null;
     const discordImmediateKey = [
       discordEnabled ? 1 : 0,
       discordConnected ? 1 : 0,
@@ -316,6 +327,8 @@ export function useMprisSync(): void {
       isPlaying ? 1 : 0,
       slowedReverb.enabled ? 1 : 0,
       effectiveSpeed.toFixed(2),
+      discordMixMode,
+      discordVocalLevel ?? '',
       remoteCover ?? '',
       resolvedEraCode ?? '',
       resolvedEraName ?? '',
@@ -363,6 +376,8 @@ export function useMprisSync(): void {
           lossless: Boolean(track?.lossless),
           bitrate: track?.bitrate ?? null,
           recordedYear,
+          mixMode: discordMixMode,
+          vocalLevel: discordVocalLevel,
         })
         .then((status) => {
           const prev = useSettingsStore.getState().discordStatus;
@@ -414,6 +429,10 @@ export function useMprisSync(): void {
     discordClientId,
     discordConnected,
     resolvedDiscordMeta,
+    stemsActive,
+    stemsTrackId,
+    stemMode,
+    stemVocalLevel,
     accent,
   ]);
 }

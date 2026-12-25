@@ -213,6 +213,8 @@ export interface DiscordStatePayload {
   lossless?: boolean;
   bitrate?: number | null;
   recordedYear?: number | null;
+  mixMode?: 'full' | 'acapella' | 'instrumental' | 'custom' | null;
+  vocalLevel?: number | null;
 }
 
 export interface DiscordStatus {

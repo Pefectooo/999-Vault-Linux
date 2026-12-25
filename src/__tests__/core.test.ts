@@ -1905,8 +1905,60 @@ describe('Spotify-style Previous/Next playback history & High-Speed Auto-Tag/Syn
 
     const assets = playing?.assets as { large_image: string; large_text: string };
     expect(assets.large_image).toBe('https://juicewrld.io/covers/soda-pop.jpg');
-    expect(assets.large_text).toContain('Outsiders');
-    expect(assets.large_text).toContain('FLAC Lossless');
+    expect(assets.large_text).toBe('Full Mix · 2018 · Leaked');
+    expect(assets.large_text).not.toContain('Outsiders');
+    expect(assets.large_text).not.toContain('FLAC');
+    expect(assets.large_text).not.toContain('MPEG');
+
+    // Acapella & Instrumental modes update the third line cleanly without repeating era or codec
+    const acapella = buildDiscordActivity(
+      {
+        enabled: true,
+        clientId: '1585741509360099452',
+        trackTitle: 'Your Mom (v1.1)',
+        artist: 'Juice WRLD',
+        album: 'Posthumous',
+        eraCode: 'POST',
+        eraName: 'Posthumous',
+        isPlaying: true,
+        positionSeconds: 78,
+        durationSeconds: 144,
+        slowedReverb: false,
+        speed: 1,
+        coverUrl: 'https://juicewrld.io/covers/your-mom.jpg',
+        codec: 'MPEG 1 Layer 3',
+        bitrate: 320,
+        statusLabel: 'Leaked',
+        recordedYear: 2019,
+        mixMode: 'acapella',
+      },
+      nowMs
+    );
+    expect(acapella?.state).toBe('Juice WRLD · Posthumous');
+    expect((acapella?.assets as { large_text: string }).large_text).toBe('Acapella · 2019 · Leaked');
+
+    const instrumental = buildDiscordActivity(
+      {
+        enabled: true,
+        clientId: '1585741509360099452',
+        trackTitle: 'Your Mom (v1.1)',
+        artist: 'Juice WRLD',
+        album: 'Posthumous',
+        eraCode: 'POST',
+        eraName: 'Posthumous',
+        isPlaying: true,
+        positionSeconds: 78,
+        durationSeconds: 144,
+        slowedReverb: false,
+        speed: 1,
+        coverUrl: 'https://juicewrld.io/covers/your-mom.jpg',
+        statusLabel: 'Leaked',
+        recordedYear: 2019,
+        mixMode: 'instrumental',
+      },
+      nowMs
+    );
+    expect((instrumental?.assets as { large_text: string }).large_text).toBe('Instrumental · 2019 · Leaked');
 
     const buttons = playing?.buttons as Array<{ label: string; url: string }>;
     expect(buttons?.[0]?.url).toBe('https://juicewrld.io/song/soda-pop');
