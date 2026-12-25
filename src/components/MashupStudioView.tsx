@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   Play,
   Pause,
@@ -15,6 +16,10 @@ import {
   Loader2,
   CheckCircle2,
   AlertTriangle,
+  ChevronDown,
+  Search,
+  X,
+  Check,
 } from 'lucide-react';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
@@ -45,12 +50,338 @@ const CLEANER_LEVELS: Array<{ id: VocalCleanerLevel; label: string }> = [
   { id: 'ultra', label: 'Ultra Dry' },
 ];
 
+function trackMatchesTokens(track: AudioTrack, tokens: string[]): boolean {
+  if (tokens.length === 0) return true;
+  const haystack = [
+    track.title,
+    track.artist,
+    track.album,
+    track.eraName ?? '',
+    track.eraCode ?? '',
+    track.fileName,
+    ...(track.producers ?? []),
+  ]
+    .join(' ')
+    .toLowerCase();
+  for (const token of tokens) {
+    if (!haystack.includes(token)) return false;
+  }
+  return true;
+}
+
+interface MashupTrackPickerProps {
+  tracks: AudioTrack[];
+  selectedTrack: AudioTrack | null;
+  selectedId: string;
+  cachedStemIds: Set<string>;
+  cachedStemPaths: Set<string>;
+  placeholder: string;
+  accentClass: string;
+  onSelect: (trackId: string) => void;
+}
+
+const MashupTrackPicker: React.FC<MashupTrackPickerProps> = ({
+  tracks,
+  selectedTrack,
+  selectedId,
+  cachedStemIds,
+  cachedStemPaths,
+  placeholder,
+  accentClass,
+  onSelect,
+}) => {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [stemsOnly, setStemsOnly] = useState(false);
+  const [highlightedIdx, setHighlightedIdx] = useState(0);
+
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  const hasStem = (t: AudioTrack) => cachedStemIds.has(t.id) || cachedStemPaths.has(t.filePath);
+
+  const filtered = useMemo(() => {
+    const tokens = query
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+    return tracks.filter((t) => {
+      if (stemsOnly && !hasStem(t)) return false;
+      return trackMatchesTokens(t, tokens);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tracks, query, stemsOnly, cachedStemIds, cachedStemPaths]);
+
+  const virtualizer = useVirtualizer({
+    count: filtered.length,
+    getScrollElement: () => listRef.current,
+    estimateSize: () => 52,
+    overscan: 8,
+  });
+
+  // Close on outside click
+  useEffect(() => {
+    if (!open) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [open]);
+
+  // Focus search input and scroll selected track into view when opening
+  useEffect(() => {
+    if (!open) return;
+    const t = window.setTimeout(() => {
+      inputRef.current?.focus();
+      const idx = filtered.findIndex((tr) => tr.id === selectedId);
+      if (idx >= 0) {
+        setHighlightedIdx(idx);
+        virtualizer.scrollToIndex(idx, { align: 'center' });
+      } else {
+        setHighlightedIdx(0);
+      }
+    }, 15);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  useEffect(() => {
+    setHighlightedIdx(0);
+    if (open && listRef.current) {
+      listRef.current.scrollTop = 0;
+    }
+  }, [query, stemsOnly, open]);
+
+  const commitSelection = (trackId: string) => {
+    onSelect(trackId);
+    setOpen(false);
+  };
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (filtered.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      const next = Math.min(filtered.length - 1, highlightedIdx + 1);
+      setHighlightedIdx(next);
+      virtualizer.scrollToIndex(next, { align: 'auto' });
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      const prev = Math.max(0, highlightedIdx - 1);
+      setHighlightedIdx(prev);
+      virtualizer.scrollToIndex(prev, { align: 'auto' });
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const target = filtered[highlightedIdx];
+      if (target) commitSelection(target.id);
+    }
+  };
+
+  const stemCount = useMemo(
+    () => tracks.reduce((acc, t) => acc + (hasStem(t) ? 1 : 0), 0),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [tracks, cachedStemIds, cachedStemPaths]
+  );
+
+  return (
+    <div ref={rootRef} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className={`w-full h-[60px] px-3 rounded-xl vault-input flex items-center gap-3 text-left transition hover:border-[var(--border-strong)] ${
+          open ? 'border-[var(--accent)]' : ''
+        }`}
+      >
+        <div className="w-10 h-10 rounded-lg overflow-hidden bg-white/[0.06] border border-[var(--border-subtle)] shrink-0">
+          <TrackCover track={selectedTrack} iconSize={16} className="w-full h-full object-cover" />
+        </div>
+        <div className="flex-1 min-w-0">
+          <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
+            {selectedTrack ? selectedTrack.title : placeholder}
+          </div>
+          <div className="text-[11px] text-[var(--text-muted)] truncate flex items-center gap-1.5 mt-0.5">
+            <span className="truncate">{selectedTrack ? selectedTrack.artist : `${tracks.length} tracks available`}</span>
+            {selectedTrack?.bpm ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums shrink-0">{selectedTrack.bpm} BPM</span>
+              </>
+            ) : null}
+            {selectedTrack?.musicalKey ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono shrink-0">{selectedTrack.musicalKey}</span>
+              </>
+            ) : null}
+          </div>
+        </div>
+        <ChevronDown
+          size={15}
+          className={`text-[var(--text-muted)] shrink-0 transition-transform duration-150 ${open ? 'rotate-180' : ''}`}
+        />
+      </button>
+
+      {open && (
+        <div className="absolute left-0 right-0 top-[calc(100%+6px)] z-40 rounded-xl vault-popover overflow-hidden flex flex-col">
+          {/* Search & filter header */}
+          <div className="p-2.5 border-b border-[var(--border-subtle)] space-y-2">
+            <div className="relative">
+              <Search
+                size={13}
+                className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none"
+              />
+              <input
+                ref={inputRef}
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={handleSearchKeyDown}
+                placeholder={`Search all ${tracks.length.toLocaleString()} tracks by title, artist, era...`}
+                className="w-full pl-8 pr-7 py-1.5 rounded-lg vault-input text-xs outline-none"
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  aria-label="Clear search"
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="text-[var(--text-muted)] font-mono tabular-nums">
+                {filtered.length.toLocaleString()} of {tracks.length.toLocaleString()} tracks
+              </span>
+              {stemCount > 0 && (
+                <div className="flex items-center gap-1 p-0.5 rounded-lg bg-white/[0.04] border border-[var(--border-subtle)]">
+                  <button
+                    type="button"
+                    onClick={() => setStemsOnly(false)}
+                    className={`px-2 py-0.5 rounded-md font-medium transition ${
+                      !stemsOnly
+                        ? 'bg-white text-black font-semibold'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStemsOnly(true)}
+                    className={`px-2 py-0.5 rounded-md font-medium transition whitespace-nowrap ${
+                      stemsOnly
+                        ? 'bg-white text-black font-semibold'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    AI Stems ({stemCount})
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Virtualized full-library list */}
+          {filtered.length === 0 ? (
+            <div className="py-8 px-4 text-center text-xs text-[var(--text-muted)]">
+              No tracks match &ldquo;{query.trim()}&rdquo;.
+            </div>
+          ) : (
+            <div ref={listRef} className="max-h-72 overflow-y-auto overscroll-contain">
+              <div style={{ height: `${virtualizer.getTotalSize()}px`, position: 'relative', width: '100%' }}>
+                {virtualizer.getVirtualItems().map((vItem) => {
+                  const t = filtered[vItem.index];
+                  if (!t) return null;
+                  const isSelected = t.id === selectedId;
+                  const isHighlighted = vItem.index === highlightedIdx;
+                  const trackHasStem = hasStem(t);
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onMouseEnter={() => setHighlightedIdx(vItem.index)}
+                      onClick={() => commitSelection(t.id)}
+                      style={{
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        width: '100%',
+                        height: `${vItem.size}px`,
+                        transform: `translateY(${vItem.start}px)`,
+                      }}
+                      className={`px-3 flex items-center gap-2.5 text-left transition-colors ${
+                        isSelected
+                          ? 'bg-white/[0.11]'
+                          : isHighlighted
+                            ? 'bg-white/[0.06]'
+                            : 'hover:bg-white/[0.05]'
+                      }`}
+                    >
+                      <div className="w-8 h-8 rounded-md overflow-hidden bg-white/[0.06] border border-[var(--border-subtle)] shrink-0">
+                        <TrackCover track={t} iconSize={13} className="w-full h-full object-cover" />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-xs font-medium text-[var(--text-primary)] truncate">{t.title}</div>
+                        <div className="text-[11px] text-[var(--text-muted)] truncate flex items-center gap-1.5">
+                          <span className="truncate">{t.artist}</span>
+                          {t.bpm ? (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono tabular-nums shrink-0">{t.bpm} BPM</span>
+                            </>
+                          ) : null}
+                          {t.musicalKey ? (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono shrink-0">{t.musicalKey}</span>
+                            </>
+                          ) : null}
+                          {trackHasStem ? (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className={`font-semibold shrink-0 ${accentClass}`}>AI Stem</span>
+                            </>
+                          ) : null}
+                        </div>
+                      </div>
+                      {isSelected && <Check size={14} className={`${accentClass} shrink-0`} />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const MashupStudioView: React.FC = () => {
   const tracks = useLibraryStore((s) => s.tracks);
   const currentTrackId = usePlayerStore((s) => s.currentTrackId);
   const mainIsPlaying = usePlayerStore((s) => s.isPlaying);
   const pauseMainPlayer = usePlayerStore((s) => s.togglePlayPause);
   const stemsStatus = useStemsStore((s) => s.status);
+  const cacheEntries = useStemsStore((s) => s.cacheEntries);
+  const readyByTrackId = useStemsStore((s) => s.readyByTrackId);
   const refreshCacheEntries = useStemsStore((s) => s.refreshCacheEntries);
   const mashupSeed = useUIStore((s) => s.mashupSeed);
   const pushToast = useUIStore((s) => s.pushToast);
@@ -60,15 +391,36 @@ export const MashupStudioView: React.FC = () => {
     engineRef.current = new MashupEngine();
   }
 
-  const [vocalTrackId, setVocalTrackId] = useState<string>(
-    () => mashupSeed.vocalTrackId ?? currentTrackId ?? tracks[0]?.id ?? ''
-  );
-  const [instTrackId, setInstTrackId] = useState<string>(
-    () => mashupSeed.instTrackId ?? tracks[1]?.id ?? tracks[0]?.id ?? ''
+  const sortedTracks = useMemo(
+    () =>
+      [...tracks].sort((a, b) =>
+        a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' })
+      ),
+    [tracks]
   );
 
-  const [vocalSearch, setVocalSearch] = useState('');
-  const [instSearch, setInstSearch] = useState('');
+  const cachedStemIds = useMemo(() => new Set(Object.keys(readyByTrackId)), [readyByTrackId]);
+  const cachedStemPaths = useMemo(() => {
+    const set = new Set<string>();
+    for (const entry of cacheEntries) {
+      if (entry.sourceFilePath) set.add(entry.sourceFilePath);
+    }
+    return set;
+  }, [cacheEntries]);
+
+  useEffect(() => {
+    if (cacheEntries.length === 0) {
+      void refreshCacheEntries();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const [vocalTrackId, setVocalTrackId] = useState<string>(
+    () => mashupSeed.vocalTrackId ?? currentTrackId ?? sortedTracks[0]?.id ?? ''
+  );
+  const [instTrackId, setInstTrackId] = useState<string>(
+    () => mashupSeed.instTrackId ?? sortedTracks[1]?.id ?? sortedTracks[0]?.id ?? ''
+  );
 
   const [vocalInfo, setVocalInfo] = useState<LoadedDeckInfo>({
     trackId: '',
@@ -106,6 +458,17 @@ export const MashupStudioView: React.FC = () => {
     if (mashupSeed.vocalTrackId) setVocalTrackId(mashupSeed.vocalTrackId);
     if (mashupSeed.instTrackId) setInstTrackId(mashupSeed.instTrackId);
   }, [mashupSeed.vocalTrackId, mashupSeed.instTrackId]);
+
+  // Populate defaults if library hydrates after mount
+  useEffect(() => {
+    if (sortedTracks.length === 0) return;
+    if (!vocalTrackId) {
+      setVocalTrackId(currentTrackId ?? sortedTracks[0]!.id);
+    }
+    if (!instTrackId) {
+      setInstTrackId(sortedTracks[1]?.id ?? sortedTracks[0]!.id);
+    }
+  }, [sortedTracks, vocalTrackId, instTrackId, currentTrackId]);
 
   // Cleanup engine on unmount
   useEffect(() => {
@@ -332,59 +695,45 @@ export const MashupStudioView: React.FC = () => {
     }
   };
 
-  const filteredVocalTracks = useMemo(() => {
-    const q = vocalSearch.trim().toLowerCase();
-    if (!q) return tracks.slice(0, 120);
-    return tracks
-      .filter((t) => t.title.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q))
-      .slice(0, 120);
-  }, [tracks, vocalSearch]);
-
-  const filteredInstTracks = useMemo(() => {
-    const q = instSearch.trim().toLowerCase();
-    if (!q) return tracks.slice(0, 120);
-    return tracks
-      .filter((t) => t.title.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q))
-      .slice(0, 120);
-  }, [tracks, instSearch]);
+  const controlRowClass = 'grid grid-cols-[minmax(136px,168px)_1fr_56px] items-center gap-3 min-h-[32px]';
 
   return (
-    <div className="p-6 max-w-6xl mx-auto space-y-6 pb-20">
-      {/* Header */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-white">Mashup Studio</h1>
+    <div className="p-6 max-w-6xl mx-auto space-y-5 pb-24">
+      {/* Header Row — Title left, Harmonic Compatibility flush right */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="min-w-0">
+          <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">Mashup Studio</h1>
           <p className="text-sm text-[var(--text-secondary)] mt-1">
-            Mix vocals from one track with the beat from another — with BPM sync, millisecond offset nudge, and FLAC / MP3 / WAV export.
+            Mix vocals from one track with the beat from another — with BPM sync, millisecond offset nudge, and lossless export.
           </p>
         </div>
 
-        {/* Harmonic Compatibility Readout */}
-        <div className="flex items-center gap-2.5 px-3.5 py-2 rounded-xl border border-white/[0.09] bg-white/[0.03] text-xs">
+        <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl vault-panel text-xs shrink-0 self-start lg:self-auto">
           {keyCompat.status === 'perfect' || keyCompat.status === 'compatible' ? (
             <CheckCircle2 size={15} className="text-emerald-400 shrink-0" />
           ) : keyCompat.status === 'clash' ? (
             <AlertTriangle size={15} className="text-amber-400 shrink-0" />
           ) : (
-            <Sparkles size={15} className="text-white/45 shrink-0" />
+            <Sparkles size={15} className="text-[var(--text-muted)] shrink-0" />
           )}
           <div className="leading-tight">
-            <div className="font-semibold text-white">{keyCompat.label}</div>
-            <div className="text-[11px] text-[var(--text-muted)] font-mono tabular-nums">
-              Vocals: {vocalTrack?.musicalKey ?? '—'} {keyCompat.camelotA ? `(${keyCompat.camelotA})` : ''} · Beat:{' '}
-              {instTrack?.musicalKey ?? '—'} {keyCompat.camelotB ? `(${keyCompat.camelotB})` : ''}
+            <div className="font-semibold text-[var(--text-primary)]">{keyCompat.label}</div>
+            <div className="text-[11px] text-[var(--text-muted)] font-mono tabular-nums whitespace-nowrap mt-0.5">
+              Vocals: {vocalTrack?.musicalKey ?? '—'}
+              {keyCompat.camelotA ? ` (${keyCompat.camelotA})` : ''} · Beat: {instTrack?.musicalKey ?? '—'}
+              {keyCompat.camelotB ? ` (${keyCompat.camelotB})` : ''}
             </div>
           </div>
         </div>
       </div>
 
-      {/* Dual Deck Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      {/* Dual Deck Grid — Identical vertical geometry and aligned control columns */}
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-stretch">
         {/* DECK A: VOCALS */}
-        <section className="rounded-2xl border border-white/[0.08] bg-white/[0.025] p-5 space-y-4">
-          <div className="flex items-center justify-between gap-3">
+        <section className="rounded-2xl vault-panel p-5 flex flex-col gap-4">
+          <div className="flex items-center justify-between gap-3 min-h-[40px]">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-fuchsia-500/20 border border-fuchsia-400/30 flex items-center justify-center text-fuchsia-300 shrink-0">
+              <div className="w-9 h-9 rounded-lg bg-fuchsia-500/18 border border-fuchsia-400/30 flex items-center justify-center text-fuchsia-300 shrink-0">
                 <Mic2 size={16} />
               </div>
               <div className="min-w-0">
@@ -395,48 +744,37 @@ export const MashupStudioView: React.FC = () => {
               </div>
             </div>
 
-            {vocalTrack && !vocalInfo.usedStem && (
+            {vocalTrack && !vocalInfo.usedStem ? (
               <button
                 type="button"
                 disabled={separatingDeck !== null}
                 onClick={() => void handleQuickSeparate('vocal')}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-fuchsia-500/20 hover:bg-fuchsia-500/30 border border-fuchsia-400/35 text-fuchsia-200 transition whitespace-nowrap shrink-0 disabled:opacity-45"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-fuchsia-500/18 hover:bg-fuchsia-500/28 border border-fuchsia-400/35 text-fuchsia-200 transition whitespace-nowrap shrink-0 disabled:opacity-45"
               >
                 {separatingDeck === 'vocal' ? <Loader2 size={12} className="animate-spin" /> : <Wand2 size={12} />}
                 Isolate Vocals AI
               </button>
-            )}
+            ) : vocalInfo.usedStem ? (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-fuchsia-300/90 whitespace-nowrap shrink-0">
+                <CheckCircle2 size={13} />
+                AI Stem Ready
+              </span>
+            ) : null}
           </div>
 
-          {/* Track Picker A */}
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-xl overflow-hidden bg-white/[0.06] border border-white/[0.08] shrink-0">
-              <TrackCover track={vocalTrack} iconSize={18} className="w-full h-full object-cover" />
-            </div>
-            <div className="flex-1 min-w-0 space-y-1.5">
-              <input
-                type="text"
-                value={vocalSearch}
-                onChange={(e) => setVocalSearch(e.target.value)}
-                placeholder="Filter track list..."
-                className="w-full px-2.5 py-1 vault-input text-xs"
-              />
-              <select
-                value={vocalTrackId}
-                onChange={(e) => {
-                  setBpmAutoMatched(false);
-                  setVocalTrackId(e.target.value);
-                }}
-                className="w-full px-2.5 py-1.5 vault-input text-xs"
-              >
-                {filteredVocalTracks.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.title} — {t.artist} {t.bpm ? `(${t.bpm} BPM)` : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
+          <MashupTrackPicker
+            tracks={sortedTracks}
+            selectedTrack={vocalTrack}
+            selectedId={vocalTrackId}
+            cachedStemIds={cachedStemIds}
+            cachedStemPaths={cachedStemPaths}
+            placeholder="Select vocal track..."
+            accentClass="text-fuchsia-300"
+            onSelect={(id) => {
+              setBpmAutoMatched(false);
+              setVocalTrackId(id);
+            }}
+          />
 
           {vocalInfo.error && (
             <div className="text-xs text-rose-400 bg-rose-500/10 border border-rose-400/25 rounded-lg px-3 py-2">
@@ -444,141 +782,156 @@ export const MashupStudioView: React.FC = () => {
             </div>
           )}
 
-          {/* Deck A Controls */}
-          <div className="space-y-3 pt-1 border-t border-white/[0.07]">
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-xs text-[var(--text-secondary)]">Vocal Volume</span>
-              <div className="flex items-center gap-2 flex-1 max-w-[240px]">
+          {/* Deck A Aligned Controls */}
+          <div className="space-y-3 pt-4 border-t border-[var(--border-subtle)]">
+            <div className={controlRowClass}>
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <span className="text-xs text-[var(--text-secondary)] truncate">Vocal Volume</span>
                 <button
                   type="button"
                   onClick={() =>
                     setParams((p) => ({ ...p, vocalDeck: { ...p.vocalDeck, muted: !p.vocalDeck.muted } }))
                   }
-                  className="p-1 rounded hover:bg-white/[0.08] text-white/70 hover:text-white"
+                  className="p-1 rounded hover:bg-white/[0.08] text-[var(--text-secondary)] hover:text-[var(--text-primary)] shrink-0"
+                  aria-label={params.vocalDeck.muted ? 'Unmute vocals' : 'Mute vocals'}
                 >
                   {params.vocalDeck.muted ? <VolumeX size={14} className="text-rose-400" /> : <Volume2 size={14} />}
                 </button>
-                <input
-                  type="range"
-                  min={0}
-                  max={1.4}
-                  step={0.02}
-                  value={params.vocalDeck.gain}
-                  onChange={(e) =>
-                    setParams((p) => ({
-                      ...p,
-                      vocalDeck: { ...p.vocalDeck, gain: parseFloat(e.target.value) },
-                    }))
-                  }
-                  className="vault-slider flex-1"
-                />
-                <span className="text-[11px] font-mono tabular-nums w-10 text-right text-white/75">
-                  {Math.round(params.vocalDeck.gain * 100)}%
-                </span>
               </div>
-            </div>
-
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-xs text-[var(--text-secondary)]">
-                Tempo / Rate {vocalTrack?.bpm ? `(${Math.round(vocalTrack.bpm * params.vocalDeck.rate)} BPM)` : ''}
+              <input
+                type="range"
+                min={0}
+                max={1.4}
+                step={0.02}
+                value={params.vocalDeck.gain}
+                onChange={(e) =>
+                  setParams((p) => ({
+                    ...p,
+                    vocalDeck: { ...p.vocalDeck, gain: parseFloat(e.target.value) },
+                  }))
+                }
+                className="vault-slider w-full"
+              />
+              <span className="text-[11px] font-mono tabular-nums text-right text-[var(--text-secondary)]">
+                {Math.round(params.vocalDeck.gain * 100)}%
               </span>
-              <div className="flex items-center gap-2 flex-1 max-w-[240px]">
-                <input
-                  type="range"
-                  min={0.7}
-                  max={1.35}
-                  step={0.005}
-                  value={params.vocalDeck.rate}
-                  onChange={(e) => {
-                    setBpmAutoMatched(false);
-                    setParams((p) => ({
-                      ...p,
-                      vocalDeck: { ...p.vocalDeck, rate: parseFloat(e.target.value) },
-                    }));
-                  }}
-                  className="vault-slider flex-1"
-                />
-                <span className="text-[11px] font-mono tabular-nums w-12 text-right text-white/75">
-                  {(params.vocalDeck.rate * 100).toFixed(1)}%
-                </span>
-              </div>
             </div>
 
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-xs text-[var(--text-secondary)]">Pitch Shift</span>
-              <div className="flex items-center gap-1.5">
+            <div className={controlRowClass}>
+              <span className="text-xs text-[var(--text-secondary)] truncate">
+                Tempo / Rate
+                {vocalTrack?.bpm ? (
+                  <span className="text-[var(--text-muted)] font-mono tabular-nums ml-1.5">
+                    {Math.round(vocalTrack.bpm * params.vocalDeck.rate)} BPM
+                  </span>
+                ) : null}
+              </span>
+              <input
+                type="range"
+                min={0.7}
+                max={1.35}
+                step={0.005}
+                value={params.vocalDeck.rate}
+                onChange={(e) => {
+                  setBpmAutoMatched(false);
+                  setParams((p) => ({
+                    ...p,
+                    vocalDeck: { ...p.vocalDeck, rate: parseFloat(e.target.value) },
+                  }));
+                }}
+                className="vault-slider w-full"
+              />
+              <span className="text-[11px] font-mono tabular-nums text-right text-[var(--text-secondary)]">
+                {(params.vocalDeck.rate * 100).toFixed(1)}%
+              </span>
+            </div>
+
+            <div className={controlRowClass}>
+              <span className="text-xs text-[var(--text-secondary)] truncate">Pitch Shift</span>
+              <div className="grid grid-cols-3 gap-1.5">
                 <button
                   type="button"
                   onClick={() => applyPitchShift('vocal', vocalSemitones - 1)}
-                  className="px-2 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-xs font-mono text-white"
+                  className="py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.12] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-primary)] transition"
                 >
                   -1 st
                 </button>
-                <span className="w-14 text-center text-xs font-mono tabular-nums text-white">
+                <button
+                  type="button"
+                  onClick={() => applyPitchShift('vocal', 0)}
+                  title="Reset pitch to 0 semitones"
+                  className="py-1 rounded-md bg-white/[0.03] hover:bg-white/[0.08] border border-[var(--border-subtle)] text-xs font-mono tabular-nums text-[var(--text-primary)] transition"
+                >
                   {vocalSemitones > 0 ? `+${vocalSemitones}` : vocalSemitones} st
-                </span>
+                </button>
                 <button
                   type="button"
                   onClick={() => applyPitchShift('vocal', vocalSemitones + 1)}
-                  className="px-2 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-xs font-mono text-white"
+                  className="py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.12] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-primary)] transition"
                 >
                   +1 st
                 </button>
               </div>
+              <span className="text-[11px] font-mono tabular-nums text-right text-[var(--text-muted)]">
+                {vocalSemitones === 0 ? 'Orig' : `${vocalSemitones > 0 ? '+' : ''}${vocalSemitones} st`}
+              </span>
             </div>
+          </div>
 
-            {/* Vocal Cleaner Toggle & Levels */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
-              <button
-                type="button"
-                onClick={() =>
-                  setParams((p) => ({
-                    ...p,
-                    vocalCleaner: { ...p.vocalCleaner, enabled: !p.vocalCleaner.enabled },
-                  }))
-                }
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border transition ${
-                  params.vocalCleaner.enabled
-                    ? 'border-fuchsia-400/50 bg-fuchsia-500/20 text-fuchsia-200'
-                    : 'border-white/[0.09] bg-white/[0.03] text-white/55 hover:text-white'
-                }`}
-              >
-                <Sparkles size={12} />
-                Vocal Cleaner: {params.vocalCleaner.enabled ? 'ON' : 'OFF'}
-              </button>
+          {/* Deck A Bottom Row — Aligned with Deck B Low-Pass */}
+          <div className="mt-auto pt-3.5 border-t border-[var(--border-subtle)] min-h-[44px] flex items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() =>
+                setParams((p) => ({
+                  ...p,
+                  vocalCleaner: { ...p.vocalCleaner, enabled: !p.vocalCleaner.enabled },
+                }))
+              }
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition whitespace-nowrap shrink-0 ${
+                params.vocalCleaner.enabled
+                  ? 'border-fuchsia-400/50 bg-fuchsia-500/18 text-fuchsia-200'
+                  : 'border-[var(--border-subtle)] bg-white/[0.03] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Sparkles size={12} />
+              Vocal Cleaner: {params.vocalCleaner.enabled ? 'ON' : 'OFF'}
+            </button>
 
-              {params.vocalCleaner.enabled && (
-                <div className="flex items-center gap-1">
-                  {CLEANER_LEVELS.map((lvl) => (
-                    <button
-                      key={lvl.id}
-                      type="button"
-                      onClick={() =>
-                        setParams((p) => ({
-                          ...p,
-                          vocalCleaner: { ...p.vocalCleaner, level: lvl.id },
-                        }))
-                      }
-                      className={`px-2 py-1 rounded-md text-[11px] font-medium transition ${
-                        params.vocalCleaner.level === lvl.id
-                          ? 'bg-white text-black font-semibold'
-                          : 'bg-white/[0.06] text-white/65 hover:text-white'
-                      }`}
-                    >
-                      {lvl.label}
-                    </button>
-                  ))}
-                </div>
-              )}
+            <div
+              className={`flex items-center gap-1 p-0.5 rounded-lg bg-white/[0.04] border border-[var(--border-subtle)] transition-opacity ${
+                params.vocalCleaner.enabled ? 'opacity-100' : 'opacity-40 pointer-events-none'
+              }`}
+            >
+              {CLEANER_LEVELS.map((lvl) => (
+                <button
+                  key={lvl.id}
+                  type="button"
+                  disabled={!params.vocalCleaner.enabled}
+                  onClick={() =>
+                    setParams((p) => ({
+                      ...p,
+                      vocalCleaner: { ...p.vocalCleaner, level: lvl.id },
+                    }))
+                  }
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition whitespace-nowrap ${
+                    params.vocalCleaner.level === lvl.id
+                      ? 'bg-white text-black font-semibold'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {lvl.label}
+                </button>
+              ))}
             </div>
           </div>
         </section>
 
         {/* DECK B: INSTRUMENTAL */}
-        <section className="rounded-2xl border border-white/[0.08] bg-white/[0.025] p-5 space-y-4">
-          <div className="flex items-center justify-between gap-3">
+        <section className="rounded-2xl vault-panel p-5 flex flex-col gap-4">
+          <div className="flex items-center justify-between gap-3 min-h-[40px]">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-sky-500/20 border border-sky-400/30 flex items-center justify-center text-sky-300 shrink-0">
+              <div className="w-9 h-9 rounded-lg bg-sky-500/18 border border-sky-400/30 flex items-center justify-center text-sky-300 shrink-0">
                 <Music size={16} />
               </div>
               <div className="min-w-0">
@@ -589,48 +942,37 @@ export const MashupStudioView: React.FC = () => {
               </div>
             </div>
 
-            {instTrack && !instInfo.usedStem && (
+            {instTrack && !instInfo.usedStem ? (
               <button
                 type="button"
                 disabled={separatingDeck !== null}
                 onClick={() => void handleQuickSeparate('inst')}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/35 text-sky-200 transition whitespace-nowrap shrink-0 disabled:opacity-45"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-sky-500/18 hover:bg-sky-500/28 border border-sky-400/35 text-sky-200 transition whitespace-nowrap shrink-0 disabled:opacity-45"
               >
                 {separatingDeck === 'inst' ? <Loader2 size={12} className="animate-spin" /> : <Wand2 size={12} />}
                 Isolate Beat AI
               </button>
-            )}
+            ) : instInfo.usedStem ? (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-300/90 whitespace-nowrap shrink-0">
+                <CheckCircle2 size={13} />
+                AI Stem Ready
+              </span>
+            ) : null}
           </div>
 
-          {/* Track Picker B */}
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-xl overflow-hidden bg-white/[0.06] border border-white/[0.08] shrink-0">
-              <TrackCover track={instTrack} iconSize={18} className="w-full h-full object-cover" />
-            </div>
-            <div className="flex-1 min-w-0 space-y-1.5">
-              <input
-                type="text"
-                value={instSearch}
-                onChange={(e) => setInstSearch(e.target.value)}
-                placeholder="Filter beat list..."
-                className="w-full px-2.5 py-1 vault-input text-xs"
-              />
-              <select
-                value={instTrackId}
-                onChange={(e) => {
-                  setBpmAutoMatched(false);
-                  setInstTrackId(e.target.value);
-                }}
-                className="w-full px-2.5 py-1.5 vault-input text-xs"
-              >
-                {filteredInstTracks.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.title} — {t.artist} {t.bpm ? `(${t.bpm} BPM)` : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
+          <MashupTrackPicker
+            tracks={sortedTracks}
+            selectedTrack={instTrack}
+            selectedId={instTrackId}
+            cachedStemIds={cachedStemIds}
+            cachedStemPaths={cachedStemPaths}
+            placeholder="Select instrumental / beat track..."
+            accentClass="text-sky-300"
+            onSelect={(id) => {
+              setBpmAutoMatched(false);
+              setInstTrackId(id);
+            }}
+          />
 
           {instInfo.error && (
             <div className="text-xs text-rose-400 bg-rose-500/10 border border-rose-400/25 rounded-lg px-3 py-2">
@@ -638,127 +980,142 @@ export const MashupStudioView: React.FC = () => {
             </div>
           )}
 
-          {/* Deck B Controls */}
-          <div className="space-y-3 pt-1 border-t border-white/[0.07]">
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-xs text-[var(--text-secondary)]">Beat Volume</span>
-              <div className="flex items-center gap-2 flex-1 max-w-[240px]">
+          {/* Deck B Aligned Controls */}
+          <div className="space-y-3 pt-4 border-t border-[var(--border-subtle)]">
+            <div className={controlRowClass}>
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <span className="text-xs text-[var(--text-secondary)] truncate">Beat Volume</span>
                 <button
                   type="button"
                   onClick={() =>
                     setParams((p) => ({ ...p, instDeck: { ...p.instDeck, muted: !p.instDeck.muted } }))
                   }
-                  className="p-1 rounded hover:bg-white/[0.08] text-white/70 hover:text-white"
+                  className="p-1 rounded hover:bg-white/[0.08] text-[var(--text-secondary)] hover:text-[var(--text-primary)] shrink-0"
+                  aria-label={params.instDeck.muted ? 'Unmute beat' : 'Mute beat'}
                 >
                   {params.instDeck.muted ? <VolumeX size={14} className="text-rose-400" /> : <Volume2 size={14} />}
                 </button>
-                <input
-                  type="range"
-                  min={0}
-                  max={1.4}
-                  step={0.02}
-                  value={params.instDeck.gain}
-                  onChange={(e) =>
-                    setParams((p) => ({
-                      ...p,
-                      instDeck: { ...p.instDeck, gain: parseFloat(e.target.value) },
-                    }))
-                  }
-                  className="vault-slider flex-1"
-                />
-                <span className="text-[11px] font-mono tabular-nums w-10 text-right text-white/75">
-                  {Math.round(params.instDeck.gain * 100)}%
-                </span>
               </div>
-            </div>
-
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-xs text-[var(--text-secondary)]">
-                Tempo / Rate {instTrack?.bpm ? `(${Math.round(instTrack.bpm * params.instDeck.rate)} BPM)` : ''}
+              <input
+                type="range"
+                min={0}
+                max={1.4}
+                step={0.02}
+                value={params.instDeck.gain}
+                onChange={(e) =>
+                  setParams((p) => ({
+                    ...p,
+                    instDeck: { ...p.instDeck, gain: parseFloat(e.target.value) },
+                  }))
+                }
+                className="vault-slider w-full"
+              />
+              <span className="text-[11px] font-mono tabular-nums text-right text-[var(--text-secondary)]">
+                {Math.round(params.instDeck.gain * 100)}%
               </span>
-              <div className="flex items-center gap-2 flex-1 max-w-[240px]">
-                <input
-                  type="range"
-                  min={0.7}
-                  max={1.35}
-                  step={0.005}
-                  value={params.instDeck.rate}
-                  onChange={(e) =>
-                    setParams((p) => ({
-                      ...p,
-                      instDeck: { ...p.instDeck, rate: parseFloat(e.target.value) },
-                    }))
-                  }
-                  className="vault-slider flex-1"
-                />
-                <span className="text-[11px] font-mono tabular-nums w-12 text-right text-white/75">
-                  {(params.instDeck.rate * 100).toFixed(1)}%
-                </span>
-              </div>
             </div>
 
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-xs text-[var(--text-secondary)]">Pitch Shift</span>
-              <div className="flex items-center gap-1.5">
+            <div className={controlRowClass}>
+              <span className="text-xs text-[var(--text-secondary)] truncate">
+                Tempo / Rate
+                {instTrack?.bpm ? (
+                  <span className="text-[var(--text-muted)] font-mono tabular-nums ml-1.5">
+                    {Math.round(instTrack.bpm * params.instDeck.rate)} BPM
+                  </span>
+                ) : null}
+              </span>
+              <input
+                type="range"
+                min={0.7}
+                max={1.35}
+                step={0.005}
+                value={params.instDeck.rate}
+                onChange={(e) =>
+                  setParams((p) => ({
+                    ...p,
+                    instDeck: { ...p.instDeck, rate: parseFloat(e.target.value) },
+                  }))
+                }
+                className="vault-slider w-full"
+              />
+              <span className="text-[11px] font-mono tabular-nums text-right text-[var(--text-secondary)]">
+                {(params.instDeck.rate * 100).toFixed(1)}%
+              </span>
+            </div>
+
+            <div className={controlRowClass}>
+              <span className="text-xs text-[var(--text-secondary)] truncate">Pitch Shift</span>
+              <div className="grid grid-cols-3 gap-1.5">
                 <button
                   type="button"
                   onClick={() => applyPitchShift('inst', instSemitones - 1)}
-                  className="px-2 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-xs font-mono text-white"
+                  className="py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.12] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-primary)] transition"
                 >
                   -1 st
                 </button>
-                <span className="w-14 text-center text-xs font-mono tabular-nums text-white">
+                <button
+                  type="button"
+                  onClick={() => applyPitchShift('inst', 0)}
+                  title="Reset pitch to 0 semitones"
+                  className="py-1 rounded-md bg-white/[0.03] hover:bg-white/[0.08] border border-[var(--border-subtle)] text-xs font-mono tabular-nums text-[var(--text-primary)] transition"
+                >
                   {instSemitones > 0 ? `+${instSemitones}` : instSemitones} st
-                </span>
+                </button>
                 <button
                   type="button"
                   onClick={() => applyPitchShift('inst', instSemitones + 1)}
-                  className="px-2 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-xs font-mono text-white"
+                  className="py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.12] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-primary)] transition"
                 >
                   +1 st
                 </button>
               </div>
+              <span className="text-[11px] font-mono tabular-nums text-right text-[var(--text-muted)]">
+                {instSemitones === 0 ? 'Orig' : `${instSemitones > 0 ? '+' : ''}${instSemitones} st`}
+              </span>
             </div>
+          </div>
 
-            {/* Instrumental Filter (High-Cut to make room for vocals) */}
-            <div className="flex items-center justify-between gap-3 pt-2 border-t border-white/[0.06]">
-              <span className="text-xs text-[var(--text-secondary)]">Beat Low-Pass (vocal space)</span>
-              <div className="flex items-center gap-2 flex-1 max-w-[240px]">
-                <input
-                  type="range"
-                  min={2500}
-                  max={20000}
-                  step={250}
-                  value={params.instDeck.lowpassHz}
-                  onChange={(e) =>
-                    setParams((p) => ({
-                      ...p,
-                      instDeck: { ...p.instDeck, lowpassHz: parseFloat(e.target.value) },
-                    }))
-                  }
-                  className="vault-slider flex-1"
-                />
-                <span className="text-[11px] font-mono tabular-nums w-14 text-right text-white/75">
-                  {(params.instDeck.lowpassHz / 1000).toFixed(1)} kHz
-                </span>
-              </div>
+          {/* Deck B Bottom Row — Beat Low-Pass aligned cleanly on the same grid */}
+          <div className="mt-auto pt-3.5 border-t border-[var(--border-subtle)] min-h-[44px] flex items-center">
+            <div className={`w-full ${controlRowClass}`}>
+              <span className="text-xs text-[var(--text-secondary)] truncate" title="High-cut filter to carve vocal space">
+                Beat Low-Pass
+              </span>
+              <input
+                type="range"
+                min={2500}
+                max={20000}
+                step={250}
+                value={params.instDeck.lowpassHz}
+                onChange={(e) =>
+                  setParams((p) => ({
+                    ...p,
+                    instDeck: { ...p.instDeck, lowpassHz: parseFloat(e.target.value) },
+                  }))
+                }
+                className="vault-slider w-full"
+              />
+              <span className="text-[11px] font-mono tabular-nums text-right text-[var(--text-secondary)]">
+                {(params.instDeck.lowpassHz / 1000).toFixed(1)} kHz
+              </span>
             </div>
           </div>
         </section>
       </div>
 
-      {/* Center Sync & Master Transport Panel */}
-      <section className="rounded-2xl border border-white/[0.09] bg-white/[0.03] p-5 space-y-5">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5 items-center">
-          {/* Beat-Grid Millisecond Offset Nudger */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-xs">
+      {/* Master Sync, Transport & Export Console — 3 strictly aligned columns */}
+      <section className="rounded-2xl vault-panel p-5">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 lg:gap-0 lg:divide-x lg:divide-[var(--border-subtle)] items-stretch">
+          {/* Column 1: Vocal Offset */}
+          <div className="flex flex-col justify-between gap-3 lg:pr-6">
+            <div className="h-5 flex items-center justify-between text-xs">
               <span className="text-[var(--text-secondary)] font-medium">Vocal Offset</span>
-              <span className="font-mono tabular-nums text-white font-semibold">
+              <span className="font-mono tabular-nums text-[var(--text-primary)] font-semibold">
                 {params.vocalOffsetMs > 0 ? `+${params.vocalOffsetMs}` : params.vocalOffsetMs} ms
               </span>
             </div>
-            <div className="flex items-center gap-1">
+
+            <div className="h-10 flex items-center gap-1.5">
               {[-50, -10, 0, 10, 50].map((delta) => (
                 <button
                   key={delta}
@@ -770,30 +1127,40 @@ export const MashupStudioView: React.FC = () => {
                         delta === 0 ? 0 : Math.max(-5000, Math.min(5000, p.vocalOffsetMs + delta)),
                     }))
                   }
-                  className="flex-1 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[11px] font-mono text-white transition"
+                  className="flex-1 h-8 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-primary)] transition whitespace-nowrap"
                 >
                   {delta === 0 ? '0 ms' : delta > 0 ? `+${delta}` : `${delta}`}
                 </button>
               ))}
             </div>
-            <input
-              type="range"
-              min={-3000}
-              max={3000}
-              step={10}
-              value={params.vocalOffsetMs}
-              onChange={(e) => setParams((p) => ({ ...p, vocalOffsetMs: parseInt(e.target.value, 10) }))}
-              className="vault-slider w-full"
-            />
+
+            <div className="h-9 flex items-center">
+              <input
+                type="range"
+                min={-3000}
+                max={3000}
+                step={10}
+                value={params.vocalOffsetMs}
+                onChange={(e) => setParams((p) => ({ ...p, vocalOffsetMs: parseInt(e.target.value, 10) }))}
+                className="vault-slider w-full"
+              />
+            </div>
           </div>
 
-          {/* Center Transport + Auto-BPM */}
-          <div className="flex flex-col items-center gap-3">
-            <div className="flex items-center gap-2.5">
+          {/* Column 2: Master Transport & Scrubber */}
+          <div className="flex flex-col justify-between gap-3 lg:px-6">
+            <div className="h-5 flex items-center justify-between text-xs">
+              <span className="text-[var(--text-secondary)] font-medium">Master Transport</span>
+              <span className="font-mono tabular-nums text-[var(--text-muted)] text-[11px]">
+                {formatDuration(playhead)} / {formatDuration(duration)}
+              </span>
+            </div>
+
+            <div className="h-10 flex items-center justify-center gap-2.5">
               <button
                 type="button"
                 onClick={handleAutoMatchBpm}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] border border-white/[0.1] text-xs font-semibold text-white transition whitespace-nowrap"
+                className="h-9 flex items-center gap-1.5 px-3 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-primary)] transition whitespace-nowrap"
               >
                 <RefreshCw size={13} />
                 Auto-Sync BPM
@@ -803,24 +1170,24 @@ export const MashupStudioView: React.FC = () => {
                 type="button"
                 disabled={vocalInfo.loading || instInfo.loading || (!vocalTrack && !instTrack)}
                 onClick={() => void handleTogglePlay()}
-                className="w-11 h-11 rounded-full bg-white text-black flex items-center justify-center hover:scale-105 active:scale-95 transition disabled:opacity-40"
+                className="w-10 h-10 rounded-full bg-white text-black flex items-center justify-center hover:scale-105 active:scale-95 transition disabled:opacity-40 shrink-0"
                 aria-label={isPlaying ? 'Pause' : 'Play Mashup'}
               >
-                {isPlaying ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" className="ml-0.5" />}
+                {isPlaying ? <Pause size={17} fill="currentColor" /> : <Play size={17} fill="currentColor" className="ml-0.5" />}
               </button>
 
               <button
                 type="button"
                 onClick={handleStop}
-                className="w-9 h-9 rounded-full bg-white/[0.08] hover:bg-white/[0.15] text-white flex items-center justify-center transition"
+                className="w-9 h-9 rounded-full bg-white/[0.08] hover:bg-white/[0.15] border border-[var(--border-subtle)] text-[var(--text-primary)] flex items-center justify-center transition shrink-0"
                 aria-label="Stop"
               >
-                <Square size={14} fill="currentColor" />
+                <Square size={13} fill="currentColor" />
               </button>
             </div>
 
-            <div className="w-full flex items-center gap-2">
-              <span className="text-[11px] font-mono tabular-nums text-white/60 w-10 text-right">
+            <div className="h-9 flex items-center gap-2.5">
+              <span className="text-[11px] font-mono tabular-nums text-[var(--text-muted)] w-9 text-right shrink-0">
                 {formatDuration(playhead)}
               </span>
               <input
@@ -836,35 +1203,39 @@ export const MashupStudioView: React.FC = () => {
                 }}
                 className="vault-slider flex-1"
               />
-              <span className="text-[11px] font-mono tabular-nums text-white/60 w-10">
+              <span className="text-[11px] font-mono tabular-nums text-[var(--text-muted)] w-9 shrink-0">
                 {formatDuration(duration)}
               </span>
             </div>
           </div>
 
-          {/* Master Crossfader & Export */}
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between text-xs">
+          {/* Column 3: Crossfader & Export */}
+          <div className="flex flex-col justify-between gap-3 lg:pl-6">
+            <div className="h-5 flex items-center justify-between text-xs">
               <span className="text-fuchsia-300 font-semibold">Vocals</span>
-              <span className="text-[11px] text-white/50 flex items-center gap-1">
+              <span className="text-[11px] text-[var(--text-muted)] flex items-center gap-1">
                 <ArrowLeftRight size={11} /> Crossfader
               </span>
               <span className="text-sky-300 font-semibold">Beat</span>
             </div>
-            <input
-              type="range"
-              min={-1}
-              max={1}
-              step={0.02}
-              value={params.crossfader}
-              onChange={(e) => setParams((p) => ({ ...p, crossfader: parseFloat(e.target.value) }))}
-              className="vault-slider w-full"
-            />
-            <div className="flex items-center gap-2 pt-1">
+
+            <div className="h-10 flex items-center">
+              <input
+                type="range"
+                min={-1}
+                max={1}
+                step={0.02}
+                value={params.crossfader}
+                onChange={(e) => setParams((p) => ({ ...p, crossfader: parseFloat(e.target.value) }))}
+                className="vault-slider w-full"
+              />
+            </div>
+
+            <div className="h-9 flex items-center gap-2">
               <select
                 value={exportFormat}
                 onChange={(e) => setExportFormat(e.target.value as AudioExportFormat)}
-                className="px-2.5 py-2 vault-input text-xs font-semibold"
+                className="h-9 px-2.5 vault-input text-xs font-semibold shrink-0"
               >
                 <option value="flac">FLAC (Lossless)</option>
                 <option value="mp3">MP3 (320 kbps)</option>
@@ -874,7 +1245,7 @@ export const MashupStudioView: React.FC = () => {
                 type="button"
                 disabled={exportState.busy || (!vocalTrack && !instTrack)}
                 onClick={() => void handleExportMashup()}
-                className="flex-1 flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition whitespace-nowrap disabled:opacity-45"
+                className="h-9 flex-1 flex items-center justify-center gap-1.5 px-4 rounded-xl text-xs font-bold transition whitespace-nowrap disabled:opacity-45"
                 style={{ background: 'var(--accent)', color: '#0a0b0f' }}
               >
                 {exportState.busy ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
