@@ -170,7 +170,7 @@ export const SongAutocomplete: React.FC<SongAutocompleteProps> = ({
       </form>
 
       {open && query.trim().length > 0 && (
-        <div className="absolute left-0 right-0 mt-1.5 z-40 rounded-xl bg-[#0e1017]/96 backdrop-blur-2xl border border-white/[0.12] shadow-[0_20px_50px_rgba(0,0,0,0.72)] overflow-hidden">
+        <div className="absolute left-0 right-0 mt-1.5 z-40 rounded-xl vault-popover overflow-hidden">
           {suggestions.length === 0 ? (
             <div className="px-4 py-3 text-xs text-[var(--text-muted)]">
               No matching catalog or vault titles found for &ldquo;{query.trim()}&rdquo;.

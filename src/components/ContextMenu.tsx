@@ -198,7 +198,7 @@ export const ContextMenu: React.FC = () => {
     return (
       <div
         ref={menuRef}
-        className="animate-pop-in fixed z-[85] w-[276px] rounded-2xl border border-white/14 bg-[#12141c]/96 backdrop-blur-2xl shadow-2xl p-1.5 text-xs select-none"
+        className="vault-popover animate-pop-in fixed z-[85] w-[276px] p-1.5 text-xs select-none"
         style={{ left, top }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -330,7 +330,7 @@ export const ContextMenu: React.FC = () => {
             onMouseEnter={() => enterSubmenu('playlist')}
             onMouseLeave={scheduleClose}
           >
-            <div className="animate-pop-in w-56 rounded-2xl border border-white/14 bg-[#12141c]/98 backdrop-blur-2xl shadow-2xl p-1.5 max-h-64 overflow-y-auto">
+            <div className="vault-popover animate-pop-in w-56 p-1.5 max-h-64 overflow-y-auto">
               <button
                 type="button"
                 onClick={() => {
@@ -371,7 +371,7 @@ export const ContextMenu: React.FC = () => {
     return (
       <div
         ref={menuRef}
-        className="animate-pop-in fixed z-[85] w-[276px] rounded-2xl border border-white/14 bg-[#12141c]/96 backdrop-blur-2xl shadow-2xl p-1.5 text-xs select-none"
+        className="vault-popover animate-pop-in fixed z-[85] w-[276px] p-1.5 text-xs select-none"
         style={{ left, top }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -527,7 +527,7 @@ export const ContextMenu: React.FC = () => {
     return (
       <div
         ref={menuRef}
-        className="animate-pop-in fixed z-[85] w-[276px] rounded-2xl border border-white/14 bg-[#12141c]/96 backdrop-blur-2xl shadow-2xl p-1.5 text-xs select-none"
+        className="vault-popover animate-pop-in fixed z-[85] w-[276px] p-1.5 text-xs select-none"
         style={{ left, top }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -645,7 +645,7 @@ export const ContextMenu: React.FC = () => {
   return (
     <div
       ref={menuRef}
-      className="animate-pop-in fixed z-[85] w-[276px] rounded-2xl border border-white/14 bg-[#12141c]/96 backdrop-blur-2xl shadow-2xl p-1.5 text-xs select-none"
+      className="vault-popover animate-pop-in fixed z-[85] w-[276px] p-1.5 text-xs select-none"
       style={{ left, top }}
       onClick={(e) => e.stopPropagation()}
     >
@@ -696,7 +696,7 @@ export const ContextMenu: React.FC = () => {
             onMouseEnter={() => enterSubmenu('playlist')}
             onMouseLeave={scheduleClose}
           >
-            <div className="animate-pop-in w-56 rounded-2xl border border-white/14 bg-[#12141c]/98 backdrop-blur-2xl shadow-2xl p-1.5 max-h-64 overflow-y-auto">
+            <div className="vault-popover animate-pop-in w-56 p-1.5 max-h-64 overflow-y-auto">
               <button
                 type="button"
                 onClick={() => {
@@ -768,7 +768,7 @@ export const ContextMenu: React.FC = () => {
         }}
         className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[var(--text-primary)] hover:bg-white/[0.09] transition"
       >
-        <Scissors size={14} /> <span>Wytnij fragment (Clip Maker)</span>
+        <Scissors size={14} /> <span>Cut Audio Clip (Clip Maker)</span>
       </button>
 
       <button
@@ -779,7 +779,7 @@ export const ContextMenu: React.FC = () => {
         }}
         className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[var(--text-primary)] hover:bg-white/[0.09] transition"
       >
-        <Layers size={14} className="text-fuchsia-300" /> <span>Mashup: Załaduj jako Wokal (Deck A)</span>
+        <Layers size={14} className="text-fuchsia-300" /> <span>Mashup: Load as Vocals (Deck A)</span>
       </button>
 
       <button
@@ -790,7 +790,7 @@ export const ContextMenu: React.FC = () => {
         }}
         className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[var(--text-primary)] hover:bg-white/[0.09] transition"
       >
-        <Layers size={14} className="text-sky-300" /> <span>Mashup: Załaduj jako Bit (Deck B)</span>
+        <Layers size={14} className="text-sky-300" /> <span>Mashup: Load as Beat (Deck B)</span>
       </button>
 
       {/* LRC Submenu */}
@@ -816,7 +816,7 @@ export const ContextMenu: React.FC = () => {
             onMouseEnter={() => enterSubmenu('lrc')}
             onMouseLeave={scheduleClose}
           >
-            <div className="animate-pop-in w-52 rounded-2xl border border-white/14 bg-[#12141c]/98 backdrop-blur-2xl shadow-2xl p-1.5">
+            <div className="vault-popover animate-pop-in w-52 p-1.5">
               <button type="button" onClick={() => void handleSyncLrc()} className="w-full text-left px-3 py-2 rounded-xl text-white hover:bg-white/[0.09]">
                 Sync from juicewrld.io
               </button>
@@ -844,7 +844,7 @@ export const ContextMenu: React.FC = () => {
             submenu === 'stems' ? 'bg-white/[0.12] text-white' : 'text-[var(--text-primary)] hover:bg-white/[0.09]'
           }`}
         >
-          <span className="flex items-center gap-2.5"><Mic2 size={14} /> AI Stems (Wokal / Bit)</span>
+          <span className="flex items-center gap-2.5"><Mic2 size={14} /> AI Stems (Vocals / Beat)</span>
           <ChevronRight size={13} className="text-[var(--text-muted)]" />
         </button>
 
@@ -854,7 +854,7 @@ export const ContextMenu: React.FC = () => {
             onMouseEnter={() => enterSubmenu('stems')}
             onMouseLeave={scheduleClose}
           >
-            <div className="animate-pop-in w-64 rounded-2xl border border-white/14 bg-[#12141c]/98 backdrop-blur-2xl shadow-2xl p-1.5">
+            <div className="vault-popover animate-pop-in w-64 p-1.5">
               {isCurrent && (
                 <>
                   <button
@@ -866,7 +866,7 @@ export const ContextMenu: React.FC = () => {
                     className="w-full flex items-center gap-2 text-left px-3 py-2 rounded-xl text-[var(--accent)] hover:bg-white/[0.09] font-medium"
                   >
                     <Mic2 size={13} />
-                    <span>Izoluj na żywo (RoFormer)</span>
+                    <span>Isolate Live (RoFormer)</span>
                   </button>
                   <div className="my-1 border-t border-white/[0.08]" />
                 </>
@@ -880,7 +880,7 @@ export const ContextMenu: React.FC = () => {
                 className="w-full flex items-center gap-2 text-left px-3 py-2 rounded-xl text-white hover:bg-white/[0.09]"
               >
                 <ListPlus size={13} className="text-sky-300" />
-                <span>Dodaj do kolejki AI Stems</span>
+                <span>Add to AI Stems Queue</span>
               </button>
               <div className="my-1 border-t border-white/[0.08]" />
               <button
@@ -895,7 +895,7 @@ export const ContextMenu: React.FC = () => {
                 className="w-full flex items-center gap-2 text-left px-3 py-2 rounded-xl text-emerald-300 hover:bg-white/[0.09] font-medium"
               >
                 <Sparkles size={13} />
-                <span>Eksportuj Oczyszczony Wokal</span>
+                <span>Export Cleaned Vocals</span>
               </button>
               <button
                 type="button"
@@ -906,7 +906,7 @@ export const ContextMenu: React.FC = () => {
                 className="w-full flex items-center gap-2 text-left px-3 py-2 rounded-xl text-white hover:bg-white/[0.09]"
               >
                 <Download size={13} className="text-white/70" />
-                <span>Eksportuj Wokal (Acapella)</span>
+                <span>Export Vocals (Acapella)</span>
               </button>
               <button
                 type="button"
@@ -917,7 +917,7 @@ export const ContextMenu: React.FC = () => {
                 className="w-full flex items-center gap-2 text-left px-3 py-2 rounded-xl text-white hover:bg-white/[0.09]"
               >
                 <Music2 size={13} className="text-white/70" />
-                <span>Eksportuj Instrumental (Bit)</span>
+                <span>Export Instrumental (Beat)</span>
               </button>
             </div>
           </div>

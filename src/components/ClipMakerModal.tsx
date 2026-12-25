@@ -215,13 +215,13 @@ export const ClipMakerModal: React.FC = () => {
       await audio.play();
       setPreviewPlaying(true);
     } catch {
-      pushToast('Błąd podglądu', 'Nie można odtworzyć podglądu wybranego fragmentu.', 'error');
+      pushToast('Preview failed', 'Unable to play a preview of the selected clip.', 'error');
     }
   };
 
   const handleExport = async () => {
     stopPreview();
-    setExportState({ busy: true, pct: 5, stage: 'Start...' });
+    setExportState({ busy: true, pct: 5, stage: 'Starting...' });
     try {
       const wav = await renderClipToWav({
         audioUrl: activeAudioUrl,
@@ -235,10 +235,10 @@ export const ClipMakerModal: React.FC = () => {
       const safeName = clipTitle.trim() || `${track.title} (${formatPreciseTime(startSec)}-${formatPreciseTime(endSec)})`;
       const saved = await vaultApi.dialogs.saveAudioFile(safeName, wav, exportFormat);
       if (saved) {
-        pushToast('Wyeksportowano fragment audio', saved, 'success');
+        pushToast('Audio clip exported', saved, 'success');
       }
     } catch (err) {
-      pushToast('Błąd eksportu fragmentu', err instanceof Error ? err.message : String(err), 'error');
+      pushToast('Clip export failed', err instanceof Error ? err.message : String(err), 'error');
     } finally {
       setExportState({ busy: false, pct: 0, stage: '' });
     }
@@ -246,7 +246,7 @@ export const ClipMakerModal: React.FC = () => {
 
   const handleSaveAsSnippet = async () => {
     stopPreview();
-    setExportState({ busy: true, pct: 5, stage: 'Renderowanie snippetu...' });
+    setExportState({ busy: true, pct: 5, stage: 'Rendering snippet...' });
     try {
       const wav = await renderClipToWav({
         audioUrl: activeAudioUrl,
@@ -273,10 +273,10 @@ export const ClipMakerModal: React.FC = () => {
           uploaded: true,
           dateText: new Date().toISOString().slice(0, 10),
         });
-        pushToast('Zapisano jako Snippet', `${safeName} dodano do Snippets Vault`, 'success');
+        pushToast('Saved as Snippet', `${safeName} added to Snippets Vault`, 'success');
       }
     } catch (err) {
-      pushToast('Błąd zapisu snippetu', err instanceof Error ? err.message : String(err), 'error');
+      pushToast('Failed to save snippet', err instanceof Error ? err.message : String(err), 'error');
     } finally {
       setExportState({ busy: false, pct: 0, stage: '' });
     }
@@ -291,7 +291,7 @@ export const ClipMakerModal: React.FC = () => {
       onClick={() => closeClipMaker()}
     >
       <div
-        className="w-full max-w-2xl rounded-2xl border border-white/[0.12] bg-[#0b0e16]/96 p-6 shadow-2xl space-y-5"
+        className="w-full max-w-2xl vault-modal p-6 space-y-5"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -301,7 +301,7 @@ export const ClipMakerModal: React.FC = () => {
               <Scissors size={18} />
             </div>
             <div className="min-w-0">
-              <h2 className="text-base font-bold text-white truncate">Clip Maker · Wytnij fragment audio</h2>
+              <h2 className="text-base font-bold text-white truncate">Clip Maker · Cut Audio Clip</h2>
               <p className="text-xs text-[var(--text-secondary)] truncate">
                 {track.title} · {track.artist} · {formatPreciseTime(totalDur)}
               </p>
@@ -311,7 +311,7 @@ export const ClipMakerModal: React.FC = () => {
             type="button"
             onClick={() => closeClipMaker()}
             className="p-1.5 rounded-lg text-white/60 hover:text-white hover:bg-white/[0.08] transition"
-            aria-label="Zamknij Clip Maker"
+            aria-label="Close Clip Maker"
           >
             <X size={18} />
           </button>
@@ -327,7 +327,7 @@ export const ClipMakerModal: React.FC = () => {
                 sourceKind === 'full' ? 'bg-white text-black' : 'text-white/65 hover:text-white'
               }`}
             >
-              Pełny Miks
+              Full Mix
             </button>
             <button
               type="button"
@@ -336,9 +336,9 @@ export const ClipMakerModal: React.FC = () => {
               className={`px-3 py-1 rounded-lg text-xs font-semibold transition disabled:opacity-35 ${
                 sourceKind === 'vocals' ? 'bg-fuchsia-400 text-black' : 'text-white/65 hover:text-white'
               }`}
-              title={hasVocalStem ? 'Użyj wyizolowanego wokalu AI z cache' : 'Najpierw wyizoluj wokal w AI Stems'}
+              title={hasVocalStem ? 'Use cached AI vocal stem' : 'Isolate vocals in AI Stems first'}
             >
-              Czysty Wokal
+              Clean Vocals
             </button>
             <button
               type="button"
@@ -347,7 +347,7 @@ export const ClipMakerModal: React.FC = () => {
               className={`px-3 py-1 rounded-lg text-xs font-semibold transition disabled:opacity-35 ${
                 sourceKind === 'instrumental' ? 'bg-sky-400 text-black' : 'text-white/65 hover:text-white'
               }`}
-              title={hasInstStem ? 'Użyj wyizolowanego instrumentalu AI z cache' : 'Najpierw wyizoluj bit w AI Stems'}
+              title={hasInstStem ? 'Use cached AI instrumental stem' : 'Isolate instrumental in AI Stems first'}
             >
               Instrumental
             </button>
@@ -376,7 +376,7 @@ export const ClipMakerModal: React.FC = () => {
                 }}
                 className="px-2.5 py-1 rounded-lg bg-[var(--accent)]/20 border border-[var(--accent)]/45 text-xs font-semibold text-[var(--accent)] transition"
               >
-                Z pętli A–B
+                From A–B Loop
               </button>
             )}
           </div>
@@ -390,7 +390,7 @@ export const ClipMakerModal: React.FC = () => {
           >
             {decoding ? (
               <div className="w-full flex items-center justify-center gap-2 text-xs text-white/60">
-                <Loader2 size={15} className="animate-spin" /> Analiza fali dźwiękowej...
+                <Loader2 size={15} className="animate-spin" /> Analyzing waveform...
               </div>
             ) : (
               peaks.map((p, idx) => {
@@ -457,7 +457,7 @@ export const ClipMakerModal: React.FC = () => {
           {/* Exact Start / End Inputs & Duration */}
           <div className="grid grid-cols-3 gap-3 items-center">
             <div>
-              <label className="block text-[10.5px] uppercase tracking-wider text-white/50 mb-1">Początek</label>
+              <label className="block text-[10.5px] uppercase tracking-wider text-white/50 mb-1">Start</label>
               <input
                 type="text"
                 value={startInput}
@@ -468,19 +468,19 @@ export const ClipMakerModal: React.FC = () => {
                   setStartSec(next.startSec);
                   setStartInput(formatPreciseTime(next.startSec));
                 }}
-                className="w-full px-3 py-1.5 rounded-lg bg-black/40 border border-white/[0.1] font-mono text-xs text-white tabular-nums outline-none focus:border-[var(--accent)]"
+                className="w-full px-3 py-1.5 vault-input font-mono text-xs tabular-nums"
               />
             </div>
 
             <div className="text-center">
-              <div className="text-[10.5px] uppercase tracking-wider text-white/50 mb-1">Długość klipu</div>
+              <div className="text-[10.5px] uppercase tracking-wider text-white/50 mb-1">Clip Length</div>
               <div className="text-sm font-mono font-bold text-white tabular-nums">
                 {formatPreciseTime(clipLength)}
               </div>
             </div>
 
             <div>
-              <label className="block text-[10.5px] uppercase tracking-wider text-white/50 mb-1">Koniec</label>
+              <label className="block text-[10.5px] uppercase tracking-wider text-white/50 mb-1">End</label>
               <input
                 type="text"
                 value={endInput}
@@ -491,7 +491,7 @@ export const ClipMakerModal: React.FC = () => {
                   setEndSec(next.endSec);
                   setEndInput(formatPreciseTime(next.endSec));
                 }}
-                className="w-full px-3 py-1.5 rounded-lg bg-black/40 border border-white/[0.1] font-mono text-xs text-white tabular-nums outline-none focus:border-[var(--accent)]"
+                className="w-full px-3 py-1.5 vault-input font-mono text-xs tabular-nums"
               />
             </div>
           </div>
@@ -501,7 +501,7 @@ export const ClipMakerModal: React.FC = () => {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-white/[0.08]">
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="text-[var(--text-secondary)]">Fade-In (płynne wejście)</span>
+              <span className="text-[var(--text-secondary)]">Fade-In (smooth entry)</span>
               <span className="font-mono tabular-nums text-white">{fadeInSec.toFixed(1)}s</span>
             </div>
             <input
@@ -517,7 +517,7 @@ export const ClipMakerModal: React.FC = () => {
 
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="text-[var(--text-secondary)]">Fade-Out (płynne wyciszenie)</span>
+              <span className="text-[var(--text-secondary)]">Fade-Out (smooth exit)</span>
               <span className="font-mono tabular-nums text-white">{fadeOutSec.toFixed(1)}s</span>
             </div>
             <input
@@ -541,7 +541,7 @@ export const ClipMakerModal: React.FC = () => {
               className="accent-fuchsia-400"
             />
             <Sparkles size={13} />
-            Zastosuj oczyszczanie wokalu DSP (HPF + De-Esser + Limiter)
+            Apply Vocal Cleaner DSP (HPF + De-Esser + Limiter)
           </label>
         )}
 
@@ -551,14 +551,14 @@ export const ClipMakerModal: React.FC = () => {
             type="text"
             value={clipTitle}
             onChange={(e) => setClipTitle(e.target.value)}
-            placeholder="Nazwa pliku wyjściowego..."
-            className="flex-1 min-w-[180px] px-3 py-2 rounded-xl bg-black/40 border border-white/[0.1] text-xs text-white outline-none focus:border-[var(--accent)]"
+            placeholder="Output filename..."
+            className="flex-1 min-w-[180px] px-3 py-2 vault-input text-xs"
           />
 
           <select
             value={exportFormat}
             onChange={(e) => setExportFormat(e.target.value as AudioExportFormat)}
-            className="px-3 py-2 rounded-xl bg-[#0d1018] border border-white/[0.12] text-xs font-semibold text-white outline-none"
+            className="px-3 py-2 vault-input text-xs font-semibold"
           >
             <option value="flac">FLAC (Lossless)</option>
             <option value="mp3">MP3 (320 kbps)</option>
@@ -573,7 +573,7 @@ export const ClipMakerModal: React.FC = () => {
             className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] text-xs font-semibold text-white transition whitespace-nowrap"
           >
             {previewPlaying ? <Pause size={14} fill="currentColor" /> : <Play size={14} fill="currentColor" />}
-            {previewPlaying ? 'Zatrzymaj podgląd' : 'Odsłuchaj w pętli'}
+            {previewPlaying ? 'Stop Preview' : 'Loop Preview'}
           </button>
 
           <div className="flex items-center gap-2">
@@ -584,7 +584,7 @@ export const ClipMakerModal: React.FC = () => {
               className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/[0.07] hover:bg-white/[0.13] border border-white/[0.1] text-xs font-semibold text-white transition whitespace-nowrap disabled:opacity-45"
             >
               <BookmarkPlus size={14} />
-              Zapisz jako Snippet
+              Save as Snippet
             </button>
 
             <button
@@ -597,7 +597,7 @@ export const ClipMakerModal: React.FC = () => {
               {exportState.busy ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
               {exportState.busy
                 ? `${exportState.pct}% · ${exportState.stage}`
-                : `Eksportuj ${exportFormat.toUpperCase()}`}
+                : `Export ${exportFormat.toUpperCase()}`}
             </button>
           </div>
         </div>

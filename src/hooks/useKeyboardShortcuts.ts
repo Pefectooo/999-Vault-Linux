@@ -87,7 +87,7 @@ export function useKeyboardShortcuts(): void {
             const existing = (track.cuePoints ?? []).find((c) => c.slot === slot);
             if (e.shiftKey || !existing) {
               lib.setCuePoint(track.id, slot, player.currentTime);
-              ui.pushHudToast(`Zapisano Cue ${slot}`, formatDuration(player.currentTime), 'success');
+              ui.pushHudToast(`Saved Cue ${slot}`, formatDuration(player.currentTime), 'success');
             } else {
               player.seek(existing.timeSec);
               ui.pushHudToast(`Cue ${slot}`, `${existing.label} · ${formatDuration(existing.timeSec)}`, 'info');
@@ -104,34 +104,34 @@ export function useKeyboardShortcuts(): void {
         e.preventDefault();
         if (e.shiftKey) {
           void player.previous();
-          ui.pushHudToast('Poprzedni utwór', undefined, 'info');
+          ui.pushHudToast('Previous Track', undefined, 'info');
         } else {
           player.seek(Math.max(0, player.currentTime - 5));
-          ui.pushHudToast('Przewiń -5s', undefined, 'info');
+          ui.pushHudToast('Seek -5s', undefined, 'info');
         }
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         if (e.shiftKey) {
           void player.next();
-          ui.pushHudToast('Następny utwór', undefined, 'info');
+          ui.pushHudToast('Next Track', undefined, 'info');
         } else {
           player.seek(Math.min(player.duration || player.currentTime + 5, player.currentTime + 5));
-          ui.pushHudToast('Przewiń +5s', undefined, 'info');
+          ui.pushHudToast('Seek +5s', undefined, 'info');
         }
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         const nextVol = Math.min(1, player.volume + 0.05);
         player.setVolume(nextVol);
-        ui.pushHudToast('Głośność', `${Math.round(nextVol * 100)}%`, 'info');
+        ui.pushHudToast('Volume', `${Math.round(nextVol * 100)}%`, 'info');
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
         const nextVol = Math.max(0, player.volume - 0.05);
         player.setVolume(nextVol);
-        ui.pushHudToast('Głośność', `${Math.round(nextVol * 100)}%`, 'info');
+        ui.pushHudToast('Volume', `${Math.round(nextVol * 100)}%`, 'info');
       } else if (lower === 'm' && !e.ctrlKey && !e.metaKey) {
         player.toggleMute();
         const muted = usePlayerStore.getState().muted;
-        ui.pushHudToast(muted ? 'Wyciszono' : 'Dźwięk włączony', muted ? undefined : `${Math.round(player.volume * 100)}%`, 'info');
+        ui.pushHudToast(muted ? 'Muted' : 'Unmuted', muted ? undefined : `${Math.round(player.volume * 100)}%`, 'info');
       } else if ((lower === 'l' || lower === 'f') && !e.ctrlKey && !e.metaKey) {
         if (!ui.cinemaOpen) {
           ui.setKaraokeOpen(!ui.karaokeOpen);
@@ -149,7 +149,7 @@ export function useKeyboardShortcuts(): void {
       } else if (lower === 'r' && !e.ctrlKey && !e.metaKey) {
         player.cycleRepeat();
         const nextRepeat = usePlayerStore.getState().repeat;
-        const label = nextRepeat === 'one' ? 'Powtarzanie: Jeden' : nextRepeat === 'all' ? 'Powtarzanie: Wszystkie' : 'Powtarzanie: Wył.';
+        const label = nextRepeat === 'one' ? 'Repeat: One' : nextRepeat === 'all' ? 'Repeat: All' : 'Repeat: Off';
         ui.pushHudToast(label, undefined, nextRepeat === 'off' ? 'info' : 'success');
       } else if (e.key === '[' && ui.karaokeOpen && player.currentTrackId) {
         e.preventDefault();
@@ -171,18 +171,18 @@ export function useKeyboardShortcuts(): void {
         player.toggleShuffle();
         const nextShuffle = usePlayerStore.getState().shuffle;
         ui.pushHudToast(
-          nextShuffle ? 'Smart Shuffle WŁ.' : 'Smart Shuffle WYŁ.',
+          nextShuffle ? 'Smart Shuffle ON' : 'Smart Shuffle OFF',
           nextShuffle ? '50-track anti-repeat' : undefined,
           nextShuffle ? 'success' : 'info'
         );
       } else if (lower === 'b' && !e.ctrlKey && !e.metaKey) {
         const res = player.cycleAbLoop();
         if (res.phase === 'A' && res.a !== null) {
-          ui.pushHudToast('Pętla A–B: Ustawiono A', `${res.a.toFixed(1)}s`, 'info');
+          ui.pushHudToast('A–B Loop: Point A Set', `${res.a.toFixed(1)}s`, 'info');
         } else if (res.phase === 'B' && res.a !== null && res.b !== null) {
-          ui.pushHudToast('Pętla A–B WŁ.', `${res.a.toFixed(1)}s → ${res.b.toFixed(1)}s`, 'success');
+          ui.pushHudToast('A–B Loop ON', `${res.a.toFixed(1)}s → ${res.b.toFixed(1)}s`, 'success');
         } else {
-          ui.pushHudToast('Pętla A–B WYŁ.', undefined, 'info');
+          ui.pushHudToast('A–B Loop OFF', undefined, 'info');
         }
       } else if (lower === 'i' && !e.ctrlKey && !e.metaKey) {
         if (player.currentTrackId) {

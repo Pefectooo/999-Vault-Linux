@@ -31,7 +31,7 @@ export function inspectBackupBundle(raw: unknown): VaultBackupPreview {
   if (!raw || typeof raw !== 'object') {
     return {
       valid: false,
-      error: 'Wybrany plik nie jest poprawnym obiektem JSON.',
+      error: 'Selected file is not a valid JSON object.',
       exportedAt: null,
       trackCount: 0,
       favoriteCount: 0,
@@ -50,7 +50,7 @@ export function inspectBackupBundle(raw: unknown): VaultBackupPreview {
   if (obj.app !== '999-vault-linux' || !obj.stores || typeof obj.stores !== 'object') {
     return {
       valid: false,
-      error: 'Plik nie pochodzi z 999 Vault Linux lub brakuje sekcji "stores".',
+      error: 'File is not from 999 Vault Linux or is missing the "stores" section.',
       exportedAt: null,
       trackCount: 0,
       favoriteCount: 0,

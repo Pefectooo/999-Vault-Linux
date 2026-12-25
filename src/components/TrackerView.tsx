@@ -451,7 +451,7 @@ export const TrackerView: React.FC = () => {
         <select
           value={eraFilter}
           onChange={(e) => setEraFilter(e.target.value)}
-          className="px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white outline-none"
+          className="px-3 py-2 rounded-xl vault-input text-xs outline-none"
         >
           <option value="ALL">All Eras</option>
           {ERA_STATIONS.map((era) => (
@@ -464,7 +464,7 @@ export const TrackerView: React.FC = () => {
         <select
           value={sortMode}
           onChange={(e) => setSortMode(e.target.value as SortMode)}
-          className="px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white outline-none"
+          className="px-3 py-2 rounded-xl vault-input text-xs outline-none"
         >
           <option value="oldest-recorded">Oldest Recorded First</option>
           <option value="newest-recorded">Newest Recorded First</option>

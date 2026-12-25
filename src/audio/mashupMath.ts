@@ -51,7 +51,7 @@ export function evaluateMashupKeyCompatibility(
   if (!camA || !camB) {
     return {
       status: 'unknown',
-      label: 'Brak danych tonacji',
+      label: 'No key data',
       camelotA: camA?.code ?? null,
       camelotB: camB?.code ?? null,
       distance: null,
@@ -61,7 +61,7 @@ export function evaluateMashupKeyCompatibility(
   if (dist === 0) {
     return {
       status: 'perfect',
-      label: 'Idealne dopasowanie tonacji',
+      label: 'Perfect key match',
       camelotA: camA.code,
       camelotB: camB.code,
       distance: dist,
@@ -70,7 +70,7 @@ export function evaluateMashupKeyCompatibility(
   if (dist === 1) {
     return {
       status: 'compatible',
-      label: 'Harmonicznie kompatybilne (±1 Camelot)',
+      label: 'Harmonically compatible (±1 Camelot)',
       camelotA: camA.code,
       camelotB: camB.code,
       distance: dist,
@@ -78,7 +78,7 @@ export function evaluateMashupKeyCompatibility(
   }
   return {
     status: 'clash',
-    label: `Rozbieżność tonacji (dystans ${dist}) — rozważ zmianę pitch`,
+    label: `Key clash (distance ${dist}) — consider pitch shifting`,
     camelotA: camA.code,
     camelotB: camB.code,
     distance: dist,

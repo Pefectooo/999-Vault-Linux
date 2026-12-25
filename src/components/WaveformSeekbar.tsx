@@ -195,7 +195,7 @@ export const WaveformSeekbar: React.FC<WaveformSeekbarProps> = ({ variant = 'def
     const clean = label.trim();
     if (!track || !clean) return;
     addChapter(track.id, currentTime, clean);
-    pushHudToast('Rozdział zapisany', `${clean} · ${formatDuration(currentTime)}`, 'success');
+    pushHudToast('Chapter Saved', `${clean} · ${formatDuration(currentTime)}`, 'success');
     setChapterLabel('');
     setMarkerPopoverTab(null);
   };
@@ -207,7 +207,7 @@ export const WaveformSeekbar: React.FC<WaveformSeekbarProps> = ({ variant = 'def
       {/* Left tool slot: A–B Loop + 1-click Cut A–B when active */}
       <div className="hidden sm:flex items-center gap-1 shrink-0">
         <VaultTooltip
-          label="Pętla A–B (klik: A → B → Wył., PPM: wyczyść, przeciągnij uchwyty A/B)"
+          label="A–B Loop (click: A → B → Off, right-click: clear, drag A/B handles)"
           shortcut="B"
         >
           <button
@@ -216,18 +216,18 @@ export const WaveformSeekbar: React.FC<WaveformSeekbarProps> = ({ variant = 'def
               e.stopPropagation();
               const res = cycleAbLoop();
               if (res.phase === 'A' && res.a !== null) {
-                pushHudToast('Pętla A–B: Ustawiono A', `${res.a.toFixed(1)}s`, 'info');
+                pushHudToast('A–B Loop: A Set', `${res.a.toFixed(1)}s`, 'info');
               } else if (res.phase === 'B' && res.a !== null && res.b !== null) {
-                pushHudToast('Pętla A–B WŁ.', `${res.a.toFixed(1)}s → ${res.b.toFixed(1)}s`, 'success');
+                pushHudToast('A–B Loop ON', `${res.a.toFixed(1)}s → ${res.b.toFixed(1)}s`, 'success');
               } else {
-                pushHudToast('Pętla A–B WYŁ.', undefined, 'info');
+                pushHudToast('A–B Loop OFF', undefined, 'info');
               }
             }}
             onContextMenu={(e) => {
               e.preventDefault();
               e.stopPropagation();
               clearAbLoop();
-              pushHudToast('Pętla A–B WYŁ.', undefined, 'info');
+              pushHudToast('A–B Loop OFF', undefined, 'info');
             }}
             className={`inline-flex items-center justify-center w-8 h-5 rounded-md text-[9px] font-mono font-bold border transition shrink-0 ${
               loopA !== null
@@ -235,14 +235,14 @@ export const WaveformSeekbar: React.FC<WaveformSeekbarProps> = ({ variant = 'def
                 : 'border-white/[0.08] bg-white/[0.03] text-[var(--text-muted)] hover:text-white hover:border-white/20'
             }`}
             style={loopA !== null ? { color: 'var(--accent)' } : undefined}
-            aria-label="Pętla A–B"
+            aria-label="A–B Loop"
           >
             {loopA !== null && loopB !== null ? 'A⇄B' : loopA !== null ? 'A…' : 'A-B'}
           </button>
         </VaultTooltip>
 
         {track && loopA !== null && loopB !== null && (
-          <VaultTooltip label="Wytnij pętlę A–B w Clip Maker" shortcut="C">
+          <VaultTooltip label="Cut A–B Loop in Clip Maker" shortcut="C">
             <button
               type="button"
               onClick={(e) => {
@@ -250,7 +250,7 @@ export const WaveformSeekbar: React.FC<WaveformSeekbarProps> = ({ variant = 'def
                 openClipMaker(track.id, loopA, loopB);
               }}
               className="inline-flex items-center justify-center w-5 h-5 rounded-md border border-[var(--accent)]/50 bg-[var(--accent)]/15 text-[var(--accent)] hover:bg-[var(--accent)] hover:text-black transition shrink-0"
-              aria-label="Wytnij pętlę A–B"
+              aria-label="Cut A–B Loop"
             >
               <Scissors size={10} />
             </button>
@@ -266,7 +266,7 @@ export const WaveformSeekbar: React.FC<WaveformSeekbarProps> = ({ variant = 'def
       <div
         ref={containerRef}
         role="slider"
-        aria-label="Oś czasu utworu"
+        aria-label="Track timeline"
         aria-valuemin={0}
         aria-valuemax={Math.round(duration)}
         aria-valuenow={Math.round(currentTime)}
@@ -301,7 +301,7 @@ export const WaveformSeekbar: React.FC<WaveformSeekbarProps> = ({ variant = 'def
         {loopAPct !== null && (
           <div
             role="slider"
-            aria-label="Punkt A pętli"
+            aria-label="Loop point A"
             aria-valuenow={Math.round(loopA ?? 0)}
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => {
@@ -311,7 +311,7 @@ export const WaveformSeekbar: React.FC<WaveformSeekbarProps> = ({ variant = 'def
             }}
             className={`absolute top-0 bottom-0 w-3 -translate-x-1/2 z-20 cursor-ew-resize flex items-start justify-center group/handleA`}
             style={{ left: `${loopAPct}%` }}
-            title={`Przeciągnij punkt A (${formatDuration(loopA)})`}
+            title={`Drag loop point A (${formatDuration(loopA)})`}
           >
             <span className="w-[2px] h-full bg-[var(--accent)] shadow-[0_0_6px_var(--accent)]" />
             <span
@@ -328,7 +328,7 @@ export const WaveformSeekbar: React.FC<WaveformSeekbarProps> = ({ variant = 'def
         {loopBPct !== null && (
           <div
             role="slider"
-            aria-label="Punkt B pętli"
+            aria-label="Loop point B"
             aria-valuenow={Math.round(loopB ?? 0)}
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => {
@@ -338,7 +338,7 @@ export const WaveformSeekbar: React.FC<WaveformSeekbarProps> = ({ variant = 'def
             }}
             className="absolute top-0 bottom-0 w-3 -translate-x-1/2 z-20 cursor-ew-resize flex items-start justify-center group/handleB"
             style={{ left: `${loopBPct}%` }}
-            title={`Przeciągnij punkt B (${formatDuration(loopB)})`}
+            title={`Drag loop point B (${formatDuration(loopB)})`}
           >
             <span className="w-[2px] h-full bg-[var(--accent)] shadow-[0_0_6px_var(--accent)]" />
             <span
@@ -500,13 +500,13 @@ export const WaveformSeekbar: React.FC<WaveformSeekbarProps> = ({ variant = 'def
                 onClick={(e) => {
                   e.stopPropagation();
                   seek(ch.timeSec);
-                  pushHudToast('Rozdział', `${ch.label} · ${formatDuration(ch.timeSec)}`, 'info');
+                  pushHudToast('Chapter', `${ch.label} · ${formatDuration(ch.timeSec)}`, 'info');
                 }}
                 onMouseEnter={() => setHoveredChapterId(ch.id)}
                 onMouseLeave={() => setHoveredChapterId(null)}
                 className="absolute top-0 bottom-0 w-2 -translate-x-1/2 z-10 flex items-center justify-center"
                 style={{ left: `${pct}%` }}
-                aria-label={`Skocz do rozdziału ${ch.label}`}
+                aria-label={`Jump to chapter ${ch.label}`}
               >
                 <span
                   className={`block w-[2px] rounded-full transition-all ${
@@ -540,14 +540,14 @@ export const WaveformSeekbar: React.FC<WaveformSeekbarProps> = ({ variant = 'def
                   e.stopPropagation();
                   if (track && cue.slot >= 1 && cue.slot <= 8) {
                     deleteCuePoint(track.id, cue.slot as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8);
-                    pushHudToast(`Usunięto Cue ${cue.slot}`, undefined, 'info');
+                    pushHudToast(`Removed Cue ${cue.slot}`, undefined, 'info');
                   }
                 }}
                 onMouseEnter={() => setHoveredCueSlot(cue.slot)}
                 onMouseLeave={() => setHoveredCueSlot(null)}
                 className="absolute -bottom-1.5 -translate-x-1/2 z-20 flex flex-col items-center group/cue"
                 style={{ left: `${pct}%` }}
-                aria-label={`Skocz do Cue ${cue.slot} (${formatDuration(cue.timeSec)})`}
+                aria-label={`Jump to Cue ${cue.slot} (${formatDuration(cue.timeSec)})`}
               >
                 <span
                   className={`w-2 h-2 rounded-full border border-black/80 transition-transform ${
@@ -620,7 +620,7 @@ export const WaveformSeekbar: React.FC<WaveformSeekbarProps> = ({ variant = 'def
 
       {/* Right tool slot: Hot Cues (1–8) & Chapters Popover */}
       <div ref={popoverRef} className="relative hidden sm:flex items-center gap-1 shrink-0">
-        <VaultTooltip label={`Punkty Cue (1–8: skok · Shift+1–8: ustaw)`}>
+        <VaultTooltip label="Hot Cues (1–8: jump · Shift+1–8: set)">
           <button
             type="button"
             disabled={!track}
@@ -633,13 +633,13 @@ export const WaveformSeekbar: React.FC<WaveformSeekbarProps> = ({ variant = 'def
                 ? 'border-[var(--accent)]/45 bg-[var(--accent)]/12 text-[var(--accent)]'
                 : 'border-white/[0.08] bg-white/[0.03] text-[var(--text-muted)] hover:text-white hover:border-white/20'
             }`}
-            aria-label="Punkty Cue"
+            aria-label="Hot Cues"
           >
             <Flag size={10.5} />
           </button>
         </VaultTooltip>
 
-        <VaultTooltip label="Dodaj zakładkę rozdziału w bieżącym miejscu">
+        <VaultTooltip label="Add chapter bookmark at current time">
           <button
             type="button"
             disabled={!track}
@@ -652,7 +652,7 @@ export const WaveformSeekbar: React.FC<WaveformSeekbarProps> = ({ variant = 'def
                 ? 'border-amber-300/35 bg-amber-300/10 text-amber-200'
                 : 'border-white/[0.08] bg-white/[0.03] text-[var(--text-muted)] hover:text-white hover:border-white/20'
             }`}
-            aria-label="Zakładki rozdziałów"
+            aria-label="Chapter Bookmarks"
           >
             <BookmarkPlus size={11} />
           </button>
@@ -660,7 +660,7 @@ export const WaveformSeekbar: React.FC<WaveformSeekbarProps> = ({ variant = 'def
 
         {markerPopoverTab === 'cues' && track && (
           <div
-            className="animate-pop-in absolute bottom-8 right-0 w-72 p-3 rounded-2xl border border-white/14 bg-[#0d1018]/96 backdrop-blur-2xl shadow-2xl z-50 space-y-2.5"
+            className="vault-popover animate-pop-in absolute bottom-8 right-0 w-72 p-3 z-50 space-y-2.5"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -676,11 +676,11 @@ export const WaveformSeekbar: React.FC<WaveformSeekbarProps> = ({ variant = 'def
                     type="button"
                     onClick={() => {
                       clearCuePoints(track.id);
-                      pushHudToast('Wyczyszczono punkty Cue', undefined, 'info');
+                      pushHudToast('Cue Points Cleared', undefined, 'info');
                     }}
                     className="text-[10px] text-rose-400 hover:text-rose-300 transition"
                   >
-                    Wyczyść
+                    Clear
                   </button>
                 )}
               </div>
@@ -700,14 +700,14 @@ export const WaveformSeekbar: React.FC<WaveformSeekbarProps> = ({ variant = 'def
                           pushHudToast(`Cue ${slot}`, formatDuration(existing.timeSec), 'info');
                         } else {
                           setCuePoint(track.id, slot, currentTime);
-                          pushHudToast(`Zapisano Cue ${slot}`, formatDuration(currentTime), 'success');
+                          pushHudToast(`Saved Cue ${slot}`, formatDuration(currentTime), 'success');
                         }
                       }}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         if (existing) {
                           deleteCuePoint(track.id, slot);
-                          pushHudToast(`Usunięto Cue ${slot}`, undefined, 'info');
+                          pushHudToast(`Removed Cue ${slot}`, undefined, 'info');
                         } else {
                           setCuePoint(track.id, slot, currentTime);
                         }
@@ -731,7 +731,7 @@ export const WaveformSeekbar: React.FC<WaveformSeekbarProps> = ({ variant = 'def
                         {slot}
                       </span>
                       <span className="text-[9.5px] font-mono tabular-nums text-white/75 mt-0.5">
-                        {existing ? formatDuration(existing.timeSec) : '+ Ustaw'}
+                        {existing ? formatDuration(existing.timeSec) : '+ Set'}
                       </span>
                     </button>
                     {existing && (
@@ -739,7 +739,7 @@ export const WaveformSeekbar: React.FC<WaveformSeekbarProps> = ({ variant = 'def
                         type="button"
                         onClick={() => deleteCuePoint(track.id, slot)}
                         className="opacity-0 group-hover/pad:opacity-100 absolute -top-1 -right-1 w-4 h-4 rounded-full bg-black/90 border border-white/20 flex items-center justify-center text-rose-400 hover:text-rose-300 transition"
-                        aria-label={`Usuń Cue ${slot}`}
+                        aria-label={`Remove Cue ${slot}`}
                       >
                         <Trash2 size={9} />
                       </button>
@@ -750,19 +750,19 @@ export const WaveformSeekbar: React.FC<WaveformSeekbarProps> = ({ variant = 'def
             </div>
 
             <div className="text-[10px] text-white/45 leading-snug">
-              Kliknij pusty pad aby zapisać bieżący czas · <kbd className="font-mono text-white/70">1–8</kbd> skok ·{' '}
-              <kbd className="font-mono text-white/70">Shift+1–8</kbd> nadpisz
+              Click an empty pad to save current time · <kbd className="font-mono text-white/70">1–8</kbd> jump ·{' '}
+              <kbd className="font-mono text-white/70">Shift+1–8</kbd> overwrite
             </div>
           </div>
         )}
 
         {markerPopoverTab === 'chapters' && track && (
           <div
-            className="animate-pop-in absolute bottom-8 right-0 w-64 p-3 rounded-2xl border border-white/14 bg-[#0d1018]/96 backdrop-blur-2xl shadow-2xl z-50 space-y-2.5"
+            className="vault-popover animate-pop-in absolute bottom-8 right-0 w-64 p-3 z-50 space-y-2.5"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between text-[10px] uppercase tracking-wider font-bold text-white/60">
-              <span>Zakładka rozdziału</span>
+              <span>Chapter Bookmark</span>
               <span className="font-mono text-amber-200 tabular-nums">{formatDuration(currentTime)}</span>
             </div>
 
@@ -790,15 +790,15 @@ export const WaveformSeekbar: React.FC<WaveformSeekbarProps> = ({ variant = 'def
                 type="text"
                 value={chapterLabel}
                 onChange={(e) => setChapterLabel(e.target.value)}
-                placeholder="Własna nazwa..."
-                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-black/40 border border-white/12 text-[11px] text-white placeholder:text-white/35 outline-none focus:border-amber-300/60"
+                placeholder="Custom label..."
+                className="vault-input flex-1 min-w-0 px-2.5 py-1.5 text-[11px] text-white placeholder:text-white/35"
               />
               <button
                 type="submit"
                 disabled={!chapterLabel.trim()}
                 className="px-2.5 py-1.5 rounded-lg bg-amber-300 text-black text-[10.5px] font-bold disabled:opacity-35"
               >
-                Zapisz
+                Save
               </button>
             </form>
           </div>

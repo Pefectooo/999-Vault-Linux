@@ -335,9 +335,9 @@ export const PlaylistView: React.FC = () => {
                     useStemsStore.getState().enqueueBatchSeparation(queueTracks);
                   }}
                   className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-[var(--border-subtle)] text-xs text-white"
-                  title="Separuj wszystkie utwory z playlisty w tle (Kolejka AI Stems)"
+                  title="Separate all playlist tracks in the background (AI Stems Queue)"
                 >
-                  <Mic2 size={13.5} style={{ color: 'var(--accent)' }} /> Kolejka AI Stems
+                  <Mic2 size={13.5} style={{ color: 'var(--accent)' }} /> AI Stems Queue
                 </button>
               </>
             )}

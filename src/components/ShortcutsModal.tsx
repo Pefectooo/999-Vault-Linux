@@ -6,7 +6,7 @@ import { usePlayerStore } from '../stores/usePlayerStore';
 interface ShortcutItem {
   keys: string[];
   label: string;
-  category: 'Odtwarzanie' | 'Nawigacja i Widoki' | 'Studio i Edycja' | 'Cue i Pętla A–B';
+  category: 'Playback' | 'Navigation & Views' | 'Studio & Editing' | 'Cues & A–B Loop';
   action?: () => void;
 }
 
@@ -17,52 +17,52 @@ export const ShortcutsModal: React.FC = () => {
 
   const items: ShortcutItem[] = useMemo(
     () => [
-      // Odtwarzanie
+      // Playback
       {
-        keys: ['Spacja'],
-        label: 'Odtwarzaj / Pauza',
-        category: 'Odtwarzanie',
+        keys: ['Space'],
+        label: 'Play / Pause',
+        category: 'Playback',
         action: () => void usePlayerStore.getState().togglePlayPause(),
       },
       {
         keys: ['←', '→'],
-        label: 'Przewiń -5s / +5s',
-        category: 'Odtwarzanie',
+        label: 'Seek -5s / +5s',
+        category: 'Playback',
       },
       {
         keys: ['Shift', '← / →'],
-        label: 'Poprzedni / Następny utwór',
-        category: 'Odtwarzanie',
+        label: 'Previous / Next Track',
+        category: 'Playback',
       },
       {
         keys: ['↑', '↓'],
-        label: 'Zwiększ / Zmniejsz głośność',
-        category: 'Odtwarzanie',
+        label: 'Volume Up / Down',
+        category: 'Playback',
       },
       {
         keys: ['M'],
-        label: 'Wycisz / Odcisz dźwięk',
-        category: 'Odtwarzanie',
+        label: 'Mute / Unmute',
+        category: 'Playback',
         action: () => usePlayerStore.getState().toggleMute(),
       },
       {
         keys: ['S'],
-        label: 'Przełącz Smart Shuffle',
-        category: 'Odtwarzanie',
+        label: 'Toggle Smart Shuffle',
+        category: 'Playback',
         action: () => usePlayerStore.getState().toggleShuffle(),
       },
       {
         keys: ['R'],
-        label: 'Zmień tryb powtarzania (Wył. / Wszystkie / Jeden)',
-        category: 'Odtwarzanie',
+        label: 'Cycle Repeat Mode (Off / All / One)',
+        category: 'Playback',
         action: () => usePlayerStore.getState().cycleRepeat(),
       },
 
-      // Nawigacja i Widoki
+      // Navigation & Views
       {
         keys: ['Ctrl', 'K'],
-        label: 'Otwórz Paletę Komend i wyszukiwanie',
-        category: 'Nawigacja i Widoki',
+        label: 'Open Command Palette & Quick Search',
+        category: 'Navigation & Views',
         action: () => {
           setOpen(false);
           useUIStore.getState().setCommandSearchOpen(true);
@@ -70,13 +70,13 @@ export const ShortcutsModal: React.FC = () => {
       },
       {
         keys: ['?'],
-        label: 'Pokaż / Ukryj ściągawkę skrótów',
-        category: 'Nawigacja i Widoki',
+        label: 'Toggle Keyboard Shortcuts Guide',
+        category: 'Navigation & Views',
       },
       {
         keys: ['F'],
-        label: 'Pełnoekranowy tryb Karaoke',
-        category: 'Nawigacja i Widoki',
+        label: 'Fullscreen Karaoke Mode',
+        category: 'Navigation & Views',
         action: () => {
           setOpen(false);
           useUIStore.getState().setKaraokeOpen(true);
@@ -84,8 +84,8 @@ export const ShortcutsModal: React.FC = () => {
       },
       {
         keys: ['V'],
-        label: 'Pełnoekranowy Cinema Visualizer',
-        category: 'Nawigacja i Widoki',
+        label: 'Fullscreen Cinema Visualizer',
+        category: 'Navigation & Views',
         action: () => {
           setOpen(false);
           useUIStore.getState().setCinemaOpen(true);
@@ -93,8 +93,8 @@ export const ShortcutsModal: React.FC = () => {
       },
       {
         keys: ['Q'],
-        label: 'Otwórz / Zamknij kolejkę odtwarzania',
-        category: 'Nawigacja i Widoki',
+        label: 'Toggle Playback Queue Drawer',
+        category: 'Navigation & Views',
         action: () => {
           setOpen(false);
           const ui = useUIStore.getState();
@@ -103,8 +103,8 @@ export const ShortcutsModal: React.FC = () => {
       },
       {
         keys: ['I'],
-        label: 'Informacje o bieżącym utworze',
-        category: 'Nawigacja i Widoki',
+        label: 'Current Track Info & Snippets',
+        category: 'Navigation & Views',
         action: () => {
           const id = usePlayerStore.getState().currentTrackId;
           if (id) {
@@ -115,15 +115,15 @@ export const ShortcutsModal: React.FC = () => {
       },
       {
         keys: ['Esc'],
-        label: 'Zamknij aktywne okno / tryb pełnoekranowy',
-        category: 'Nawigacja i Widoki',
+        label: 'Close Active Modal / Fullscreen Mode',
+        category: 'Navigation & Views',
       },
 
-      // Studio i Edycja
+      // Studio & Editing
       {
         keys: ['X'],
-        label: 'Otwórz Studio FX Lab (8D, Lo-Fi, Nightcore, AI Stems)',
-        category: 'Studio i Edycja',
+        label: 'Open Studio FX Lab (8D, Lo-Fi, Nightcore, AI Stems)',
+        category: 'Studio & Editing',
         action: () => {
           setOpen(false);
           useUIStore.getState().setStudioFxOpen(true);
@@ -131,8 +131,8 @@ export const ShortcutsModal: React.FC = () => {
       },
       {
         keys: ['C'],
-        label: 'Wytnij fragment bieżącego utworu (Clip Maker)',
-        category: 'Studio i Edycja',
+        label: 'Cut Audio Clip from Current Track (Clip Maker)',
+        category: 'Studio & Editing',
         action: () => {
           const st = usePlayerStore.getState();
           if (st.currentTrackId) {
@@ -143,25 +143,25 @@ export const ShortcutsModal: React.FC = () => {
       },
       {
         keys: ['L'],
-        label: 'Tryb Karaoke / Tekst utworu',
-        category: 'Studio i Edycja',
+        label: 'Karaoke Mode / Synced Lyrics',
+        category: 'Studio & Editing',
       },
 
-      // Cue i Pętla A-B
+      // Cues & A-B Loop
       {
         keys: ['B'],
-        label: 'Pętla A–B (ustaw A → ustaw B → wyłącz)',
-        category: 'Cue i Pętla A–B',
+        label: 'A–B Loop (Set A → Set B → Clear)',
+        category: 'Cues & A–B Loop',
       },
       {
         keys: ['1', '–', '8'],
-        label: 'Skocz do punktu Cue 1–8 (lub ustaw jeśli pusty)',
-        category: 'Cue i Pętla A–B',
+        label: 'Jump to Hot Cue 1–8 (or set if empty)',
+        category: 'Cues & A–B Loop',
       },
       {
         keys: ['Shift', '1–8'],
-        label: 'Zapisz / nadpisz punkt Cue 1–8 w bieżącym czasie',
-        category: 'Cue i Pętla A–B',
+        label: 'Save / Overwrite Hot Cue 1–8 at current time',
+        category: 'Cues & A–B Loop',
       },
     ],
     [setOpen]
@@ -178,7 +178,7 @@ export const ShortcutsModal: React.FC = () => {
     );
   }, [items, query]);
 
-  const categories = ['Odtwarzanie', 'Nawigacja i Widoki', 'Studio i Edycja', 'Cue i Pętla A–B'] as const;
+  const categories = ['Playback', 'Navigation & Views', 'Studio & Editing', 'Cues & A–B Loop'] as const;
 
   if (!open) return null;
 
@@ -188,18 +188,18 @@ export const ShortcutsModal: React.FC = () => {
       onClick={() => setOpen(false)}
     >
       <div
-        className="w-full max-w-3xl max-h-[85vh] flex flex-col rounded-2xl border border-white/[0.12] bg-[#0b0e16]/96 shadow-2xl overflow-hidden"
+        className="vault-modal w-full max-w-3xl max-h-[85vh] flex flex-col overflow-hidden animate-pop-in"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-white/[0.08]">
+        <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-[var(--border-subtle)]">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-xl bg-white/[0.08] border border-white/[0.12] flex items-center justify-center text-[var(--accent)]">
               <Keyboard size={18} />
             </div>
             <div>
-              <h2 className="text-base font-bold text-white">Skróty klawiszowe</h2>
+              <h2 className="text-base font-bold text-white">Keyboard Shortcuts</h2>
               <p className="text-xs text-[var(--text-secondary)]">
-                Kliknij dowolną akcję z symbolem uruchomienia lub naciśnij skrót z klawiatury
+                Click any interactive action below or press its shortcut on your keyboard
               </p>
             </div>
           </div>
@@ -207,13 +207,13 @@ export const ShortcutsModal: React.FC = () => {
             type="button"
             onClick={() => setOpen(false)}
             className="p-1.5 rounded-lg text-white/60 hover:text-white hover:bg-white/[0.08] transition"
-            aria-label="Zamknij"
+            aria-label="Close"
           >
             <X size={18} />
           </button>
         </div>
 
-        <div className="px-6 py-3 border-b border-white/[0.07]">
+        <div className="px-6 py-3 border-b border-[var(--border-subtle)]">
           <div className="relative">
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-white/45" />
             <input
@@ -221,8 +221,8 @@ export const ShortcutsModal: React.FC = () => {
               autoFocus
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Szukaj skrótu (np. Clip, Cue, Karaoke, Cinema)..."
-              className="w-full pl-9 pr-3 py-2 rounded-xl bg-black/40 border border-white/[0.1] text-xs text-white placeholder:text-white/40 outline-none focus:border-[var(--accent)]"
+              placeholder="Search shortcuts (e.g. Clip, Cue, Karaoke, Cinema)..."
+              className="vault-input w-full pl-9 pr-3 py-2 text-xs text-white placeholder:text-white/40"
             />
           </div>
         </div>
@@ -264,7 +264,7 @@ export const ShortcutsModal: React.FC = () => {
           })}
           {filtered.length === 0 && (
             <div className="col-span-full py-10 text-center text-xs text-white/45">
-              Brak pasujących skrótów dla „{query}”.
+              No shortcuts matched “{query}”.
             </div>
           )}
         </div>

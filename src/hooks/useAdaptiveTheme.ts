@@ -40,6 +40,7 @@ export function useAdaptiveTheme(): void {
     const root = document.documentElement;
     root.setAttribute('data-scrollbar', scrollbarMode);
     root.setAttribute('data-surface-material', layout.surfaceMaterial);
+    root.setAttribute('data-corner-style', layout.cornerStyle);
     root.setAttribute('data-accent-btn', layout.accentButtonStyle);
     root.setAttribute('data-anim-speed', layout.animationSpeed);
     root.setAttribute('data-mono-nums', layout.monospaceNumbers ? 'true' : 'false');
@@ -55,6 +56,19 @@ export function useAdaptiveTheme(): void {
             : layout.cornerStyle === 'pill'
               ? 20
               : 16;
+    const effectiveRadiusPx = customOverrides.radiusPx ?? cornerPx;
+    const modalRadiusPx = Math.min(24, Math.max(8, effectiveRadiusPx + 4));
+    const controlRadiusPx = Math.min(14, Math.max(6, effectiveRadiusPx - 4));
+    const dockOffsetBottomPx =
+      layout.playerDockStyle === 'ultra-slim'
+        ? 60
+        : layout.playerDockStyle === 'floating'
+          ? 86
+          : layout.playerDockStyle === 'pill-island'
+            ? 82
+            : layout.playerDockStyle === 'edge-progress' || layout.playerDockStyle === 'minimal-matte'
+              ? 74
+              : 78;
     const coverRadiusPx = Math.max(0, Math.min(28, layout.coverRadiusPx ?? 14));
     const coverGlowAlpha = Math.max(0, Math.min(1, layout.coverGlowIntensity ?? 0.45));
     const sidebarPx = Math.max(180, Math.min(320, layout.sidebarPx ?? 228));
@@ -154,7 +168,10 @@ export function useAdaptiveTheme(): void {
     root.style.setProperty('--artwork-shadow', shadowVal);
     root.style.setProperty('--card-shadow', cardShadowVal);
     root.style.setProperty('--anim-mult', animMult);
-    root.style.setProperty('--radius-ui', `${customOverrides.radiusPx ?? cornerPx}px`);
+    root.style.setProperty('--radius-ui', `${effectiveRadiusPx}px`);
+    root.style.setProperty('--radius-modal', `${modalRadiusPx}px`);
+    root.style.setProperty('--radius-control', `${controlRadiusPx}px`);
+    root.style.setProperty('--dock-offset-bottom', `${dockOffsetBottomPx}px`);
     root.style.setProperty('--glass-blur', `${tokens.glassBlurPx}px`);
     root.style.setProperty('--app-font', tokens.fontFamily);
     root.style.setProperty('--karaoke-accent', karaokeAdaptive ? adaptivePalette.vibrant : tokens.accent);

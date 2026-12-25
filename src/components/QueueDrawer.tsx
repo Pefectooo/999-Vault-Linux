@@ -1,6 +1,22 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { X, Trash2, ArrowUp, ArrowDown, Play, Pause, GripVertical, ListPlus, Disc3 } from 'lucide-react';
+import {
+  X,
+  Trash2,
+  ArrowUp,
+  ArrowDown,
+  Play,
+  Pause,
+  GripVertical,
+  ListPlus,
+  Disc3,
+  Shuffle,
+  Search,
+  ListStart,
+  History,
+  ListMusic,
+  Plus,
+} from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
@@ -9,7 +25,10 @@ import { getEraAccent } from '../constants/eras';
 import { formatDuration } from '../utils/format';
 import { parseMusicalKeyToCamelot, sortTracksHarmonically } from '../utils/harmonicMix';
 import { TrackCover } from './TrackCover';
+import { VaultTooltip } from './VaultTooltip';
 import type { AudioTrack } from '../types';
+
+type DrawerTab = 'up-next' | 'history';
 
 export const QueueDrawer: React.FC = () => {
   const open = useUIStore((s) => s.queueOpen);
@@ -23,35 +42,84 @@ export const QueueDrawer: React.FC = () => {
   const togglePlayPause = usePlayerStore((s) => s.togglePlayPause);
   const queueIds = usePlayerStore((s) => s.queueIds);
   const queueIndex = usePlayerStore((s) => s.queueIndex);
+  const historyIds = usePlayerStore((s) => s.historyIds);
+  const playTrack = usePlayerStore((s) => s.playTrack);
   const playQueueAtIndex = usePlayerStore((s) => s.playQueueAtIndex);
+  const playNextInQueue = usePlayerStore((s) => s.playNextInQueue);
   const removeFromQueue = usePlayerStore((s) => s.removeFromQueue);
   const moveQueueItem = usePlayerStore((s) => s.moveQueueItem);
+  const moveToPlayNext = usePlayerStore((s) => s.moveToPlayNext);
+  const shuffleRemainingQueue = usePlayerStore((s) => s.shuffleRemainingQueue);
   const clearQueue = usePlayerStore((s) => s.clearQueue);
   const setQueueOrder = usePlayerStore((s) => s.setQueueOrder);
   const tracks = useLibraryStore((s) => s.tracks);
   const createPlaylist = usePlaylistStore((s) => s.createPlaylist);
 
+  const [tab, setTab] = useState<DrawerTab>('up-next');
+  const [filterQuery, setFilterQuery] = useState('');
   const [dragIdx, setDragIdx] = useState<number | null>(null);
-  const [overIdx, setOverIdx] = useState<number | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ idx: number; pos: 'before' | 'after' } | null>(null);
 
   const byId = useMemo(() => new Map<string, AudioTrack>(tracks.map((t) => [t.id, t])), [tracks]);
   const nowPlayingTrack = currentTrackId ? byId.get(currentTrackId) : undefined;
 
-  const nextUp = useMemo(() => {
+  const allNextUp = useMemo(() => {
     return queueIds
       .map((id, idx) => ({ track: byId.get(id), idx }))
       .filter((x): x is { track: AudioTrack; idx: number } => Boolean(x.track) && x.idx !== queueIndex);
   }, [queueIds, queueIndex, byId]);
 
+  const filteredNextUp = useMemo(() => {
+    const q = filterQuery.trim().toLowerCase();
+    if (!q) return allNextUp;
+    return allNextUp.filter(
+      ({ track }) =>
+        track.title.toLowerCase().includes(q) ||
+        track.artist.toLowerCase().includes(q) ||
+        (track.eraCode && track.eraCode.toLowerCase().includes(q)) ||
+        (track.eraName && track.eraName.toLowerCase().includes(q))
+    );
+  }, [allNextUp, filterQuery]);
+
+  const historyItems = useMemo(() => {
+    const q = filterQuery.trim().toLowerCase();
+    const list: AudioTrack[] = [];
+    for (const id of historyIds) {
+      const t = byId.get(id);
+      if (!t) continue;
+      if (
+        q &&
+        !t.title.toLowerCase().includes(q) &&
+        !t.artist.toLowerCase().includes(q) &&
+        !(t.eraCode && t.eraCode.toLowerCase().includes(q))
+      ) {
+        continue;
+      }
+      list.push(t);
+      if (list.length >= 120) break;
+    }
+    return list;
+  }, [historyIds, byId, filterQuery]);
+
+  const remainingDurationSec = useMemo(
+    () =>
+      allNextUp
+        .filter((item) => item.idx > queueIndex)
+        .reduce((acc, item) => acc + (item.track.duration || 0), 0),
+    [allNextUp, queueIndex]
+  );
+
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const virtualizer = useVirtualizer({
-    count: nextUp.length,
+    count: tab === 'up-next' ? filteredNextUp.length : historyItems.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 56,
     overscan: 8,
   });
 
   if (!open) return null;
+
+  const isFiltered = filterQuery.trim().length > 0;
 
   const handleSaveAsPlaylist = () => {
     const validIds = queueIds.filter((id) => byId.has(id));
@@ -81,57 +149,111 @@ export const QueueDrawer: React.FC = () => {
     );
   };
 
+  const handleShuffleRemaining = () => {
+    const remainingCount = queueIds.length - Math.max(0, queueIndex + 1);
+    if (remainingCount < 2) {
+      pushToast('Need at least 2 upcoming tracks to shuffle', undefined, 'info');
+      return;
+    }
+    shuffleRemainingQueue();
+    pushToast('Up Next Shuffled', `Reordered ${remainingCount} upcoming tracks`, 'success');
+  };
+
+  const handleDropOnRow = (targetIdx: number) => {
+    if (dragIdx === null || dragIdx === targetIdx) {
+      setDragIdx(null);
+      setDropTarget(null);
+      return;
+    }
+    const pos = dropTarget?.pos ?? 'before';
+    let destination = pos === 'after' ? targetIdx + 1 : targetIdx;
+    if (dragIdx < destination) destination -= 1;
+    const clampedDest = Math.max(0, Math.min(queueIds.length - 1, destination));
+    if (clampedDest !== dragIdx) {
+      moveQueueItem(dragIdx, clampedDest);
+    }
+    setDragIdx(null);
+    setDropTarget(null);
+  };
+
   return (
-    <aside className="fixed top-0 right-0 bottom-[78px] z-30 w-96 max-w-full vault-glass bg-[#0e1017]/95 backdrop-blur-2xl border-l border-white/12 flex flex-col shadow-2xl animate-pop-in">
-      <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-subtle)] shrink-0">
-        <div>
-          <h2 className="text-sm font-bold text-white">Playback Queue</h2>
-          <p className="text-[11px] text-[var(--text-muted)] font-mono">
-            {queueIds.length} queued · drag rows to reorder
+    <aside
+      className="fixed top-0 right-0 z-30 w-[400px] max-w-full vault-glass border-l border-[var(--border-subtle)] flex flex-col shadow-2xl animate-pop-in"
+      style={{
+        bottom: 'var(--dock-offset-bottom, 78px)',
+        background: 'color-mix(in srgb, var(--bg-elevated) 92%, transparent)',
+      }}
+    >
+      {/* Header */}
+      <div className="flex items-center justify-between px-4 py-3.5 border-b border-[var(--border-subtle)] shrink-0 gap-2">
+        <div className="min-w-0">
+          <h2 className="text-sm font-bold text-white leading-tight">Playback Queue</h2>
+          <p className="text-[11px] text-[var(--text-muted)] font-mono tabular-nums truncate mt-0.5">
+            {allNextUp.length} up next
+            {remainingDurationSec > 0 ? ` · ${formatDuration(remainingDurationSec)} left` : ''}
           </p>
         </div>
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            disabled={queueIds.length < 2}
-            onClick={handleHarmonicQueue}
-            className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] text-[10.5px] font-semibold text-white disabled:opacity-35 transition"
-            title="Sort queue by Camelot Wheel musical key & BPM"
-          >
-            <Disc3 size={12.5} style={{ color: 'var(--accent)' }} />
-            <span>Mix</span>
-          </button>
-          <button
-            type="button"
-            disabled={queueIds.length === 0}
-            onClick={handleSaveAsPlaylist}
-            className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] text-[10.5px] font-semibold text-white disabled:opacity-35 transition"
-            title="Save entire queue as a playlist"
-          >
-            <ListPlus size={12.5} style={{ color: 'var(--accent)' }} />
-            <span>Save</span>
-          </button>
-          <button
-            type="button"
-            disabled={queueIds.length === 0}
-            onClick={clearQueue}
-            className="px-2 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[10.5px] text-[var(--text-secondary)] hover:text-white disabled:opacity-35 transition"
-          >
-            Clear
-          </button>
-          <button
-            type="button"
-            onClick={close}
-            className="p-1.5 rounded-lg hover:bg-white/10 text-[var(--text-muted)] hover:text-white"
-          >
-            <X size={16} />
-          </button>
+
+        <div className="flex items-center gap-1 shrink-0">
+          <VaultTooltip label="Shuffle Remaining Up Next">
+            <button
+              type="button"
+              disabled={queueIds.length - Math.max(0, queueIndex + 1) < 2}
+              onClick={handleShuffleRemaining}
+              className="p-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] text-white/80 hover:text-white disabled:opacity-35 transition"
+              aria-label="Shuffle Remaining"
+            >
+              <Shuffle size={13} />
+            </button>
+          </VaultTooltip>
+          <VaultTooltip label="Harmonic Mix (Sort by Camelot Key & BPM)">
+            <button
+              type="button"
+              disabled={queueIds.length < 2}
+              onClick={handleHarmonicQueue}
+              className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] text-[10.5px] font-semibold text-white disabled:opacity-35 transition whitespace-nowrap"
+            >
+              <Disc3 size={12.5} style={{ color: 'var(--accent)' }} />
+              <span>Mix</span>
+            </button>
+          </VaultTooltip>
+          <VaultTooltip label="Save Queue as Playlist">
+            <button
+              type="button"
+              disabled={queueIds.length === 0}
+              onClick={handleSaveAsPlaylist}
+              className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] text-[10.5px] font-semibold text-white disabled:opacity-35 transition whitespace-nowrap"
+            >
+              <ListPlus size={12.5} style={{ color: 'var(--accent)' }} />
+              <span>Save</span>
+            </button>
+          </VaultTooltip>
+          <VaultTooltip label="Clear Upcoming Queue">
+            <button
+              type="button"
+              disabled={queueIds.length === 0}
+              onClick={clearQueue}
+              className="px-2 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[10.5px] text-[var(--text-secondary)] hover:text-white disabled:opacity-35 transition"
+            >
+              Clear
+            </button>
+          </VaultTooltip>
+          <VaultTooltip label="Close Queue Drawer" shortcut="Q">
+            <button
+              type="button"
+              onClick={close}
+              className="p-1.5 rounded-lg hover:bg-white/10 text-[var(--text-muted)] hover:text-white transition"
+              aria-label="Close Queue Drawer"
+            >
+              <X size={15} />
+            </button>
+          </VaultTooltip>
         </div>
       </div>
 
-      {/* Pinned Now Playing Section */}
+      {/* Pinned Now Playing Card */}
       {nowPlayingTrack && (
-        <div className="px-4 py-3 border-b border-[var(--border-subtle)] bg-white/[0.025] shrink-0">
+        <div className="px-4 py-3 border-b border-[var(--border-subtle)] bg-white/[0.02] shrink-0">
           <div className="text-[9.5px] font-bold uppercase tracking-[0.16em] text-[var(--text-muted)] mb-2">
             Now Playing
           </div>
@@ -140,7 +262,7 @@ export const QueueDrawer: React.FC = () => {
               e.preventDefault();
               openContextMenu({ track: nowPlayingTrack, x: e.clientX, y: e.clientY });
             }}
-            className="flex items-center gap-3 p-2 rounded-xl bg-white/[0.06] border border-white/[0.08]"
+            className="vault-surface-subtle flex items-center gap-3 p-2"
           >
             <div className="w-11 h-11 rounded-lg overflow-hidden shrink-0 bg-white/[0.08]">
               <TrackCover track={nowPlayingTrack} iconSize={18} />
@@ -173,33 +295,247 @@ export const QueueDrawer: React.FC = () => {
             >
               {isPlaying ? <Pause size={13} fill="currentColor" /> : <Play size={13} fill="currentColor" className="ml-0.5" />}
             </button>
-            <span className="text-[10.5px] font-mono text-[var(--text-muted)] shrink-0">
+            <span className="text-[10.5px] font-mono text-[var(--text-muted)] tabular-nums shrink-0">
               {formatDuration(nowPlayingTrack.duration)}
             </span>
           </div>
         </div>
       )}
 
-      {/* Next Up (Drag-and-Drop Reorderable Virtualized List) */}
-      <div className="px-5 pt-3 pb-1 text-[9.5px] font-bold uppercase tracking-[0.16em] text-[var(--text-muted)] shrink-0">
-        Next Up ({nextUp.length})
+      {/* Segmented Tabs (Up Next | History) + Filter Search */}
+      <div className="px-4 pt-3 pb-2 space-y-2 border-b border-[var(--border-subtle)] shrink-0">
+        <div className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.06]">
+          <button
+            type="button"
+            onClick={() => setTab('up-next')}
+            className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[11px] font-semibold transition ${
+              tab === 'up-next'
+                ? 'bg-white text-[#0a0b0e] shadow-sm'
+                : 'text-[var(--text-secondary)] hover:text-white'
+            }`}
+          >
+            <ListMusic size={12.5} />
+            <span>Up Next ({allNextUp.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('history')}
+            className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[11px] font-semibold transition ${
+              tab === 'history'
+                ? 'bg-white text-[#0a0b0e] shadow-sm'
+                : 'text-[var(--text-secondary)] hover:text-white'
+            }`}
+          >
+            <History size={12.5} />
+            <span>History ({historyIds.length})</span>
+          </button>
+        </div>
+
+        <div className="relative">
+          <Search size={12.5} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+          <input
+            type="text"
+            value={filterQuery}
+            onChange={(e) => setFilterQuery(e.target.value)}
+            placeholder={tab === 'up-next' ? 'Filter queued tracks...' : 'Filter listening history...'}
+            className="vault-input w-full pl-8 pr-7 py-1.5 text-[11.5px] text-white placeholder:text-[var(--text-muted)]"
+          />
+          {filterQuery && (
+            <button
+              type="button"
+              onClick={() => setFilterQuery('')}
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-white"
+              aria-label="Clear filter"
+            >
+              <X size={12} />
+            </button>
+          )}
+        </div>
       </div>
 
-      {nextUp.length === 0 ? (
+      {/* List Body */}
+      {tab === 'up-next' ? (
+        filteredNextUp.length === 0 ? (
+          <div className="flex-1 flex flex-col items-center justify-center text-xs text-[var(--text-muted)] px-6 text-center gap-1">
+            <span>
+              {isFiltered
+                ? 'No queued tracks match your filter.'
+                : nowPlayingTrack
+                  ? 'No upcoming tracks queued yet.'
+                  : 'Queue is empty.'}
+            </span>
+          </div>
+        ) : (
+          <div ref={scrollRef} className="flex-1 overflow-y-auto px-2 py-1.5">
+            <div style={{ height: `${virtualizer.getTotalSize()}px`, position: 'relative' }}>
+              {virtualizer.getVirtualItems().map((row) => {
+                const entry = filteredNextUp[row.index];
+                if (!entry) return null;
+                const { track, idx } = entry;
+                const isBefore = dropTarget?.idx === idx && dropTarget.pos === 'before' && dragIdx !== idx;
+                const isAfter = dropTarget?.idx === idx && dropTarget.pos === 'after' && dragIdx !== idx;
+                const isFirstNext = idx === queueIndex + 1;
+                return (
+                  <div
+                    key={`${track.id}-${idx}`}
+                    style={{
+                      position: 'absolute',
+                      top: 0,
+                      left: 0,
+                      width: '100%',
+                      height: `${row.size}px`,
+                      transform: `translate3d(0, ${row.start}px, 0)`,
+                    }}
+                  >
+                    <div
+                      draggable={!isFiltered}
+                      onDragStart={(e) => {
+                        setDragIdx(idx);
+                        e.dataTransfer.effectAllowed = 'move';
+                      }}
+                      onDragOver={(e) => {
+                        if (isFiltered || dragIdx === null || dragIdx === idx) return;
+                        e.preventDefault();
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const pos: 'before' | 'after' =
+                          e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
+                        if (dropTarget?.idx !== idx || dropTarget.pos !== pos) {
+                          setDropTarget({ idx, pos });
+                        }
+                      }}
+                      onDragLeave={() => {
+                        if (dropTarget?.idx === idx) setDropTarget(null);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        handleDropOnRow(idx);
+                      }}
+                      onDragEnd={() => {
+                        setDragIdx(null);
+                        setDropTarget(null);
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        openContextMenu({ track, x: e.clientX, y: e.clientY });
+                      }}
+                      className={`group relative flex items-center gap-2 h-[52px] px-2 rounded-xl transition ${
+                        dragIdx === idx ? 'opacity-40 bg-white/[0.06]' : 'hover:bg-white/[0.05]'
+                      }`}
+                    >
+                      {isBefore && (
+                        <div
+                          className="pointer-events-none absolute -top-0.5 left-2 right-2 h-0.5 rounded-full z-10"
+                          style={{ background: 'var(--accent)', boxShadow: '0 0 8px var(--accent-glow)' }}
+                        />
+                      )}
+                      {isAfter && (
+                        <div
+                          className="pointer-events-none absolute -bottom-0.5 left-2 right-2 h-0.5 rounded-full z-10"
+                          style={{ background: 'var(--accent)', boxShadow: '0 0 8px var(--accent-glow)' }}
+                        />
+                      )}
+
+                      <span
+                        className={`shrink-0 ${
+                          isFiltered
+                            ? 'text-white/15 cursor-not-allowed'
+                            : 'cursor-grab active:cursor-grabbing text-white/25 group-hover:text-white/60'
+                        }`}
+                        title={isFiltered ? 'Clear filter to drag reorder' : 'Drag to reorder'}
+                      >
+                        <GripVertical size={13} />
+                      </span>
+
+                      <button
+                        type="button"
+                        onClick={() => void playQueueAtIndex(idx)}
+                        className="relative w-9 h-9 rounded-lg overflow-hidden bg-white/[0.07] shrink-0 flex items-center justify-center"
+                        aria-label={`Play ${track.title}`}
+                      >
+                        <TrackCover track={track} iconSize={14} />
+                        <span className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition">
+                          <Play size={12} fill="currentColor" />
+                        </span>
+                      </button>
+
+                      <div className="min-w-0 flex-1 cursor-pointer" onClick={() => void playQueueAtIndex(idx)}>
+                        <div className="text-xs font-medium truncate text-white">{track.title}</div>
+                        <div className="text-[10.5px] text-[var(--text-muted)] truncate tabular-nums">
+                          {[
+                            track.artist,
+                            parseMusicalKeyToCamelot(track.musicalKey)?.code ?? null,
+                            track.bpm ? `${track.bpm} BPM` : null,
+                            formatDuration(track.duration),
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition shrink-0">
+                        {!isFirstNext && (
+                          <button
+                            type="button"
+                            onClick={() => moveToPlayNext(idx)}
+                            className="p-1 rounded hover:bg-white/10 text-[var(--text-muted)] hover:text-white"
+                            title="Move to Play Next"
+                            aria-label="Move to Play Next"
+                          >
+                            <ListStart size={12.5} />
+                          </button>
+                        )}
+                        {idx > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => moveQueueItem(idx, idx - 1)}
+                            className="p-1 rounded hover:bg-white/10 text-[var(--text-muted)] hover:text-white"
+                            title="Move up"
+                            aria-label="Move up"
+                          >
+                            <ArrowUp size={12} />
+                          </button>
+                        )}
+                        {idx < queueIds.length - 1 && (
+                          <button
+                            type="button"
+                            onClick={() => moveQueueItem(idx, idx + 1)}
+                            className="p-1 rounded hover:bg-white/10 text-[var(--text-muted)] hover:text-white"
+                            title="Move down"
+                            aria-label="Move down"
+                          >
+                            <ArrowDown size={12} />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => removeFromQueue(idx)}
+                          className="p-1 rounded hover:bg-rose-500/20 text-[var(--text-muted)] hover:text-rose-400"
+                          title="Remove from queue"
+                          aria-label="Remove from queue"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )
+      ) : historyItems.length === 0 ? (
         <div className="flex-1 flex items-center justify-center text-xs text-[var(--text-muted)] px-6 text-center">
-          {nowPlayingTrack ? 'No upcoming tracks queued yet.' : 'Queue is empty.'}
+          {isFiltered ? 'No history tracks match your filter.' : 'No recently played tracks yet.'}
         </div>
       ) : (
         <div ref={scrollRef} className="flex-1 overflow-y-auto px-2 py-1.5">
           <div style={{ height: `${virtualizer.getTotalSize()}px`, position: 'relative' }}>
             {virtualizer.getVirtualItems().map((row) => {
-              const entry = nextUp[row.index];
-              if (!entry) return null;
-              const { track, idx } = entry;
-              const isDropTarget = overIdx === idx && dragIdx !== idx;
+              const track = historyItems[row.index];
+              if (!track) return null;
               return (
                 <div
-                  key={`${track.id}-${idx}`}
+                  key={`${track.id}-hist-${row.index}`}
                   style={{
                     position: 'absolute',
                     top: 0,
@@ -210,96 +546,43 @@ export const QueueDrawer: React.FC = () => {
                   }}
                 >
                   <div
-                    draggable
-                    onDragStart={() => setDragIdx(idx)}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      if (overIdx !== idx) setOverIdx(idx);
-                    }}
-                    onDragLeave={() => {
-                      if (overIdx === idx) setOverIdx(null);
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      if (dragIdx !== null && dragIdx !== idx) {
-                        moveQueueItem(dragIdx, idx);
-                      }
-                      setDragIdx(null);
-                      setOverIdx(null);
-                    }}
-                    onDragEnd={() => {
-                      setDragIdx(null);
-                      setOverIdx(null);
-                    }}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       openContextMenu({ track, x: e.clientX, y: e.clientY });
                     }}
-                    className={`group flex items-center gap-2 h-[52px] px-2 rounded-xl transition ${
-                      isDropTarget
-                        ? 'bg-white/[0.12] border border-[var(--accent)]'
-                        : 'hover:bg-white/[0.05] border border-transparent'
-                    } ${dragIdx === idx ? 'opacity-45' : ''}`}
+                    className="group flex items-center gap-2.5 h-[52px] px-2.5 rounded-xl hover:bg-white/[0.05] transition"
                   >
-                    <span className="cursor-grab active:cursor-grabbing text-white/25 hover:text-white/60 shrink-0">
-                      <GripVertical size={13} />
-                    </span>
-
                     <button
                       type="button"
-                      onClick={() => void playQueueAtIndex(idx)}
+                      onClick={() => void playTrack(track)}
                       className="relative w-9 h-9 rounded-lg overflow-hidden bg-white/[0.07] shrink-0 flex items-center justify-center"
+                      aria-label={`Replay ${track.title}`}
                     >
                       <TrackCover track={track} iconSize={14} />
-                      <span className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white">
+                      <span className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition">
                         <Play size={12} fill="currentColor" />
                       </span>
                     </button>
 
-                    <div className="min-w-0 flex-1 cursor-pointer" onClick={() => void playQueueAtIndex(idx)}>
+                    <div className="min-w-0 flex-1 cursor-pointer" onClick={() => void playTrack(track)}>
                       <div className="text-xs font-medium truncate text-white">{track.title}</div>
                       <div className="text-[10.5px] text-[var(--text-muted)] truncate tabular-nums">
-                        {[
-                          track.artist,
-                          parseMusicalKeyToCamelot(track.musicalKey)?.code ?? null,
-                          track.bpm ? `${track.bpm} BPM` : null,
-                          formatDuration(track.duration),
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
+                        {track.artist} · {formatDuration(track.duration)}
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition shrink-0">
-                      {idx > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => moveQueueItem(idx, idx - 1)}
-                          className="p-1 rounded hover:bg-white/10 text-[var(--text-muted)] hover:text-white"
-                          title="Move up"
-                        >
-                          <ArrowUp size={12} />
-                        </button>
-                      )}
-                      {idx < queueIds.length - 1 && (
-                        <button
-                          type="button"
-                          onClick={() => moveQueueItem(idx, idx + 1)}
-                          className="p-1 rounded hover:bg-white/10 text-[var(--text-muted)] hover:text-white"
-                          title="Move down"
-                        >
-                          <ArrowDown size={12} />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => removeFromQueue(idx)}
-                        className="p-1 rounded hover:bg-rose-500/20 text-[var(--text-muted)] hover:text-rose-400"
-                        title="Remove from queue"
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        playNextInQueue(track.id);
+                        pushToast('Queued Next', track.title, 'success');
+                      }}
+                      className="opacity-0 group-hover:opacity-100 flex items-center gap-1 px-2 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.16] text-[10.5px] font-semibold text-white transition shrink-0"
+                      title="Play Next"
+                    >
+                      <Plus size={11} />
+                      <span>Next</span>
+                    </button>
                   </div>
                 </div>
               );

@@ -72,7 +72,7 @@ export class MashupEngine {
   public async loadDeckBuffer(deck: 'vocal' | 'inst', audioUrl: string): Promise<AudioBuffer> {
     const ctx = this.ensureContext();
     const res = await fetch(audioUrl);
-    if (!res.ok) throw new Error(`Nie udało się wczytać pliku audio (${res.status})`);
+    if (!res.ok) throw new Error(`Failed to load audio file (${res.status})`);
     const raw = await res.arrayBuffer();
     const decoded = await ctx.decodeAudioData(raw.slice(0));
     if (deck === 'vocal') {
@@ -355,10 +355,10 @@ export class MashupEngine {
    */
   public async renderMashupToWav(onProgress?: (pct: number, stage: string) => void): Promise<Uint8Array> {
     if (!this.vocalBuffer && !this.instBuffer) {
-      throw new Error('Załaduj przynajmniej jeden utwór do Mashup Studio.');
+      throw new Error('Load at least one track into Mashup Studio.');
     }
 
-    onProgress?.(12, 'Przygotowywanie grafu DSP Mashup...');
+    onProgress?.(12, 'Preparing Mashup DSP graph...');
     const sampleRate = Math.min(
       48000,
       Math.max(44100, this.vocalBuffer?.sampleRate ?? this.instBuffer?.sampleRate ?? 44100)
@@ -473,11 +473,11 @@ export class MashupEngine {
       iSrc.start(0, 0);
     }
 
-    onProgress?.(48, 'Renderowanie miksu Mashup offline...');
+    onProgress?.(48, 'Rendering Mashup mix offline...');
     const rendered = await offline.startRendering();
-    onProgress?.(88, 'Kodowanie PCM 16-bit...');
+    onProgress?.(88, 'Encoding 16-bit PCM...');
     const wav = encodeAudioBufferToWav(rendered);
-    onProgress?.(100, 'Gotowe');
+    onProgress?.(100, 'Done');
     return wav;
   }
 

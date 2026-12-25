@@ -343,7 +343,7 @@ const browserFallbackApi: VaultBridgeApi = {
     },
     restore: async () => ({
       ok: false,
-      error: 'Użyj Importuj z podglądem, aby wybrać plik JSON.',
+      error: 'Use Import with Preview to select a JSON backup file.',
     }),
     pickFile: async () => {
       return new Promise((resolve) => {
@@ -596,12 +596,12 @@ const browserFallbackApi: VaultBridgeApi = {
     }),
     installEngine: async () => ({
       ok: false,
-      error: 'Lokalny silnik AI Stems (Python venv + audio-separator) działa w natywnej aplikacji Linux Electron.',
+      error: 'Local AI Stems engine (Python venv + audio-separator) requires the native Linux Electron app.',
       status: await browserFallbackApi.stems.getStatus(),
     }),
     downloadModel: async () => ({
       ok: false,
-      error: 'Pobieranie wag modelu RoFormer wymaga natywnej aplikacji Linux Electron.',
+      error: 'Downloading RoFormer model weights requires the native Linux Electron app.',
       status: await browserFallbackApi.stems.getStatus(),
     }),
     setConfig: async () => browserFallbackApi.stems.getStatus(),
@@ -614,7 +614,7 @@ const browserFallbackApi: VaultBridgeApi = {
       pct: 0,
       stage: 'Requires Linux desktop app',
       performanceMode: payload.performanceMode ?? 'fast',
-      error: 'Separacja AI Stems (Mel-Band / BS-RoFormer) wymaga natywnej aplikacji Linux Electron.',
+      error: 'AI Stems separation (Mel-Band / BS-RoFormer) requires the native Linux Electron app.',
     }),
     dereverb: async (payload) => ({
       trackId: payload.trackId,
@@ -623,7 +623,7 @@ const browserFallbackApi: VaultBridgeApi = {
       pct: 0,
       stage: 'Requires Linux desktop app',
       performanceMode: payload.performanceMode ?? 'balanced',
-      error: 'AI De-Reverb wymaga natywnej aplikacji Linux Electron.',
+      error: 'AI De-Reverb requires the native Linux Electron app.',
     }),
     listCacheEntries: async () => [],
     deleteCacheEntry: async () => ({

@@ -149,7 +149,7 @@ export const StemsVaultView: React.FC = () => {
       groups.push({
         key,
         title: matchedTrack?.title ?? best.trackTitle ?? `Stem #${best.trackHash.slice(0, 8)}`,
-        artist: matchedTrack?.artist ?? best.trackArtist ?? 'Lokalny cache AI Stems',
+        artist: matchedTrack?.artist ?? best.trackArtist ?? 'Local AI Stems cache',
         matchedTrack,
         variants: sorted,
         bestVariant: best,
@@ -219,7 +219,7 @@ export const StemsVaultView: React.FC = () => {
             </div>
             <h1 className="mt-1 text-2xl font-bold tracking-tight text-white">Stems Vault</h1>
             <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[var(--text-secondary)] font-mono tabular-nums">
-              <span>{groupedSongs.length} utworów</span>
+              <span>{groupedSongs.length} {groupedSongs.length === 1 ? 'track' : 'tracks'}</span>
               <span className="text-white/25">·</span>
               <span>
                 {formatMb(totalCacheBytes)} / {status?.cacheLimitGb ?? 5} GB limit
@@ -244,7 +244,7 @@ export const StemsVaultView: React.FC = () => {
                 style={{ background: 'var(--accent)', color: 'var(--accent-contrast)' }}
               >
                 <Mic2 size={13.5} />
-                <span>Separuj bieżący utwór</span>
+                <span>Separate Current Track</span>
               </button>
             )}
             <button
@@ -257,7 +257,7 @@ export const StemsVaultView: React.FC = () => {
               className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-[var(--border-subtle)] text-xs text-white transition"
             >
               <RefreshCw size={13} className={loadingCacheEntries ? 'animate-spin' : ''} />
-              <span>Odśwież</span>
+              <span>Refresh</span>
             </button>
             <button
               type="button"
@@ -265,7 +265,7 @@ export const StemsVaultView: React.FC = () => {
               className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-[var(--border-subtle)] text-xs text-white transition"
             >
               <Settings size={13} />
-              <span>Silnik AI</span>
+              <span>AI Engine</span>
             </button>
             {cacheEntries.length > 0 && (
               <button
@@ -285,7 +285,7 @@ export const StemsVaultView: React.FC = () => {
                 }`}
               >
                 <Trash2 size={13} />
-                <span>{confirmClearAll ? 'Kliknij aby potwierdzić' : 'Wyczyść cache'}</span>
+                <span>{confirmClearAll ? 'Click to confirm' : 'Clear Cache'}</span>
               </button>
             )}
           </div>
@@ -297,11 +297,11 @@ export const StemsVaultView: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <ListChecks size={15} style={{ color: 'var(--accent)' }} />
-                <h2 className="text-sm font-semibold text-white">Kolejka wsadowa AI Stems</h2>
+                <h2 className="text-sm font-semibold text-white">AI Stems Batch Queue</h2>
                 <span className="text-xs font-mono tabular-nums text-[var(--text-muted)]">
                   {pendingBatchCount > 0
-                    ? `· ${pendingBatchCount} w trakcie`
-                    : `· zakończono (${batchQueue.length})`}
+                    ? `· ${pendingBatchCount} active`
+                    : `· complete (${batchQueue.length})`}
                 </span>
               </div>
               <div className="flex items-center gap-2">
@@ -311,7 +311,7 @@ export const StemsVaultView: React.FC = () => {
                     onClick={clearCompletedBatch}
                     className="px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-[11px] text-[var(--text-secondary)] hover:text-white transition"
                   >
-                    Wyczyść zakończone
+                    Clear Completed
                   </button>
                 )}
                 {(batchRunning || pendingBatchCount > 0) && (
@@ -321,7 +321,7 @@ export const StemsVaultView: React.FC = () => {
                     className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/25 text-[11px] text-rose-300 transition"
                   >
                     <StopCircle size={12} />
-                    <span>Anuluj kolejkę</span>
+                    <span>Cancel Queue</span>
                   </button>
                 )}
               </div>
@@ -376,7 +376,7 @@ export const StemsVaultView: React.FC = () => {
                       type="button"
                       onClick={() => removeBatchItem(job.id)}
                       className="p-1 rounded-lg text-[var(--text-muted)] hover:text-white hover:bg-white/[0.08] transition"
-                      title="Usuń z kolejki"
+                      title="Remove from queue"
                     >
                       <X size={13} />
                     </button>
@@ -398,15 +398,15 @@ export const StemsVaultView: React.FC = () => {
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Szukaj wyizolowanych utworów..."
-              className="w-full pl-9 pr-3 py-2 rounded-xl bg-white/[0.05] border border-[var(--border-subtle)] text-xs text-white placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
+              placeholder="Search isolated tracks..."
+              className="w-full pl-9 pr-3 py-2 vault-input text-xs"
             />
           </div>
 
           <div className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.08]">
             {(
               [
-                { id: 'all', label: 'Wszystkie' },
+                { id: 'all', label: 'All' },
                 { id: 'studio', label: 'Studio Max' },
                 { id: 'dry', label: 'AI De-Reverb' },
               ] as Array<{ id: VaultFilter; label: string }>
@@ -436,13 +436,13 @@ export const StemsVaultView: React.FC = () => {
             <HardDrive size={28} className="mx-auto text-[var(--text-muted)]" />
             <div className="text-sm font-semibold text-white">
               {cacheEntries.length === 0
-                ? 'Brak zapisanych stemów na dysku'
-                : 'Brak wyników dla wybranego filtra'}
+                ? 'No cached stems on disk'
+                : 'No tracks match this filter'}
             </div>
             <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto">
               {cacheEntries.length === 0
-                ? 'Wyizoluj dowolny utwór przyciskiem AI Stems w odtwarzaczu albo dodaj całą playlistę do kolejki wsadowej. Każdy wyizolowany utwór pojawi się tutaj do natychmiastowego odtwarzania i eksportu.'
-                : 'Zmień filtr lub wyczyść wyszukiwanie, aby zobaczyć wszystkie zapisane utwory.'}
+                ? 'Isolate any track with the AI Stems button in the player or queue an entire playlist for batch separation. Isolated tracks appear here for instant playback and export.'
+                : 'Change the filter or clear your search to view all cached tracks.'}
             </p>
             {cacheEntries.length === 0 && (
               <div className="pt-2 flex items-center justify-center gap-2.5">
@@ -453,7 +453,7 @@ export const StemsVaultView: React.FC = () => {
                     className="px-4 py-2 rounded-xl text-xs font-semibold transition hover:brightness-110"
                     style={{ background: 'var(--accent)', color: 'var(--accent-contrast)' }}
                   >
-                    Separuj bieżący utwór
+                    Separate Current Track
                   </button>
                 )}
                 <button
@@ -461,7 +461,7 @@ export const StemsVaultView: React.FC = () => {
                   onClick={() => setSettingsTab('ai-stems')}
                   className="px-4 py-2 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] text-xs font-medium text-white transition"
                 >
-                  Konfiguruj silnik AI
+                  Configure AI Engine
                 </button>
               </div>
             )}
@@ -509,7 +509,7 @@ export const StemsVaultView: React.FC = () => {
                         </span>
                         {isPlayingThis && (
                           <span className="text-[10.5px] font-mono text-[var(--accent)] shrink-0">
-                            · Gra ({stemsMode})
+                            · Playing ({stemsMode})
                           </span>
                         )}
                       </div>
@@ -547,7 +547,7 @@ export const StemsVaultView: React.FC = () => {
                           type="button"
                           onClick={() => void handlePlayStemMode(group, 'acapella')}
                           className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.13] text-xs font-medium text-white transition"
-                          title="Odtwórz sam wokal (Acapella)"
+                          title="Play isolated vocals (Acapella)"
                         >
                           <Mic2 size={12.5} style={{ color: 'var(--accent)' }} />
                           <span>Acapella</span>
@@ -556,7 +556,7 @@ export const StemsVaultView: React.FC = () => {
                           type="button"
                           onClick={() => void handlePlayStemMode(group, 'instrumental')}
                           className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-xs font-medium text-[var(--text-secondary)] hover:text-white transition"
-                          title="Odtwórz sam instrumental (Bit)"
+                          title="Play isolated instrumental (Beat)"
                         >
                           <Music2 size={12.5} />
                           <span>Inst</span>
@@ -566,7 +566,7 @@ export const StemsVaultView: React.FC = () => {
                             type="button"
                             onClick={() => enqueueBatchSeparation([group.matchedTrack!], 'studio')}
                             className="px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.11] border border-white/[0.08] text-[11px] font-medium text-amber-200 transition"
-                            title="Wygeneruj w tle wersję Studio Max"
+                            title="Render Studio Max variant in background"
                           >
                             + Studio Max
                           </button>
@@ -582,7 +582,7 @@ export const StemsVaultView: React.FC = () => {
                               )
                             }
                             className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-emerald-500/15 border border-white/[0.08] text-[11px] font-medium text-emerald-300 transition disabled:opacity-50"
-                            title="Usuń pogłos z wokalu lokalnym modelem AI De-Reverb"
+                            title="Remove reverb from vocals with local AI De-Reverb model"
                           >
                             <Sparkles size={11.5} />
                             <span>+ AI Dry</span>
@@ -597,7 +597,7 @@ export const StemsVaultView: React.FC = () => {
                             })
                           }
                           className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.12] text-[var(--text-secondary)] hover:text-white transition"
-                          title="Eksportuj oczyszczony wokal (FLAC)"
+                          title="Export cleaned vocals (FLAC)"
                         >
                           <Download size={13.5} />
                         </button>
@@ -607,8 +607,8 @@ export const StemsVaultView: React.FC = () => {
                       type="button"
                       onClick={() => void handleDeleteGroup(group)}
                       className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-rose-500/20 text-[var(--text-muted)] hover:text-rose-300 transition"
-                      title={`Usuń z cache (${group.variants.length} ${
-                        group.variants.length === 1 ? 'wariant' : 'warianty'
+                      title={`Delete from cache (${group.variants.length} ${
+                        group.variants.length === 1 ? 'variant' : 'variants'
                       })`}
                     >
                       <Trash2 size={13.5} />

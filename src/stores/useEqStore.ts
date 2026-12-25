@@ -186,7 +186,7 @@ export const useEqStore = create<EqState>((set, get) => ({
   saveDeviceProfile: (deviceId, deviceLabel, outputVolume) => {
     const s = get();
     const cleanId = deviceId || 'default';
-    const cleanLabel = deviceLabel.trim() || (cleanId === 'default' ? 'Domyślne wyjście' : cleanId);
+    const cleanLabel = deviceLabel.trim() || (cleanId === 'default' ? 'Default Output' : cleanId);
     const profile: AudioDeviceProfile = {
       deviceId: cleanId,
       deviceLabel: cleanLabel,

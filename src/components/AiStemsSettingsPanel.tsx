@@ -17,10 +17,10 @@ import type { StemPerformanceMode } from '../types';
 
 const CACHE_LIMIT_OPTIONS = [
   { gb: 2, label: '2 GB' },
-  { gb: 5, label: '5 GB (Domyślny)' },
+  { gb: 5, label: '5 GB (Default)' },
   { gb: 10, label: '10 GB' },
   { gb: 20, label: '20 GB' },
-  { gb: 0, label: 'Bez limitu' },
+  { gb: 0, label: 'Unlimited' },
 ];
 
 const PERFORMANCE_MODE_OPTIONS: Array<{
@@ -31,21 +31,21 @@ const PERFORMANCE_MODE_OPTIONS: Array<{
 }> = [
   {
     mode: 'fast',
-    label: 'Szybki',
+    label: 'Fast',
     badge: 'FP16 · Overlap 2 · Batch 4',
-    desc: 'Do ~10× szybciej na GPU (kilkanaście sekund na utwór) z niemal identyczną jakością BS-RoFormer.',
+    desc: 'Up to ~10× faster on GPU (a few seconds per track) with near-identical BS-RoFormer clarity.',
   },
   {
     mode: 'balanced',
-    label: 'Zbalansowany',
+    label: 'Balanced',
     badge: 'FP16 · Overlap 4 · Batch 4',
-    desc: 'Złoty środek — gładsze przejścia w gęstych miksach, nadal bardzo szybko na GPU.',
+    desc: 'Sweet spot — smoother window transitions in dense mixes while staying fast on GPU.',
   },
   {
     mode: 'studio',
     label: 'Studio Max',
     badge: 'FP32 · Overlap 8 · Batch 2',
-    desc: 'Maksymalna precyzja (pełne 8 przejść bez kwantyzacji), wolniejsze przetwarzanie.',
+    desc: 'Maximum precision (full 8-pass overlap without quantization) at slower render speed.',
   },
 ];
 
@@ -81,7 +81,7 @@ export const AiStemsSettingsPanel: React.FC = () => {
             AI Vocal Isolator (Mel-Band / BS-RoFormer)
           </h2>
           <p className="text-xs text-[var(--text-secondary)] mt-1 max-w-2xl leading-relaxed">
-            Lokalna separacja utworu na 2 zsynchronizowane ścieżki (Wokal + Instrumental) w izolowanym środowisku Python venv pod Linuxem — bez chmury i bez ręcznej konfiguracji.
+            Local 2-stem separation (Vocals + Instrumental) in an isolated Linux Python venv — zero cloud uploads and no manual setup.
           </p>
         </div>
         <button
@@ -91,7 +91,7 @@ export const AiStemsSettingsPanel: React.FC = () => {
           className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] text-xs font-medium text-white/80 transition disabled:opacity-40 whitespace-nowrap"
         >
           <RefreshCw size={13} className={loadingStatus ? 'animate-spin' : ''} />
-          <span>Odśwież status</span>
+          <span>Refresh Status</span>
         </button>
       </div>
 
@@ -110,12 +110,12 @@ export const AiStemsSettingsPanel: React.FC = () => {
             </div>
             <div className="min-w-0">
               <div className="text-sm font-semibold text-white">
-                {status?.installed ? 'Silnik audio-separator gotowy' : 'Silnik AI nie jest jeszcze zainstalowany'}
+                {status?.installed ? 'audio-separator engine ready' : 'AI engine not installed yet'}
               </div>
               <div className="text-xs text-[var(--text-secondary)] mt-0.5 tabular-nums">
                 {status?.installed
                   ? `audio-separator ${status.audioSeparatorVersion ?? ''} · Python ${status.pythonVersion ?? '3'}`
-                  : 'Automatycznie utworzy izolowany venv w ~/.config/999-vault-linux/venv'}
+                  : 'Automatically creates an isolated venv in ~/.config/999-vault-linux/venv'}
               </div>
             </div>
           </div>
@@ -132,7 +132,7 @@ export const AiStemsSettingsPanel: React.FC = () => {
             ) : (
               <Download size={14} />
             )}
-            <span>{status?.installed ? 'Zaktualizuj / Napraw silnik AI' : 'Zainstaluj silnik AI'}</span>
+            <span>{status?.installed ? 'Update / Repair AI Engine' : 'Install AI Engine'}</span>
           </button>
         </div>
 
@@ -178,7 +178,7 @@ export const AiStemsSettingsPanel: React.FC = () => {
             <div className="text-[11px] text-[var(--text-muted)] flex items-center justify-between gap-1.5">
               <span className="flex items-center gap-1.5">
                 <Cpu size={12} />
-                <span>Akceleracja sprzętowa</span>
+                <span>Hardware Acceleration</span>
               </span>
               {status?.installed && (
                 <span
@@ -195,7 +195,7 @@ export const AiStemsSettingsPanel: React.FC = () => {
                         }
                   }
                 >
-                  {status.gpuActive ? 'GPU Aktywne' : 'CPU'}
+                  {status.gpuActive ? 'GPU Active' : 'CPU'}
                 </span>
               )}
             </div>
@@ -203,12 +203,12 @@ export const AiStemsSettingsPanel: React.FC = () => {
               {status?.gpuBackend === 'cuda'
                 ? status.gpuActive
                   ? 'NVIDIA CUDA GPU'
-                  : 'NVIDIA GPU (Tryb CPU)'
+                  : 'NVIDIA GPU (CPU Mode)'
                 : status?.gpuBackend === 'rocm'
                   ? status.gpuActive
                     ? 'AMD ROCm GPU'
-                    : 'AMD GPU (Tryb CPU)'
-                  : 'Wielowątkowe CPU'}
+                    : 'AMD GPU (CPU Mode)'
+                  : 'Multi-threaded CPU'}
             </div>
             <div
               className="text-[11px] text-[var(--text-muted)] mt-0.5 truncate"
@@ -216,29 +216,29 @@ export const AiStemsSettingsPanel: React.FC = () => {
             >
               {status?.gpuBackend === 'rocm' && status.installed && !status.gpuActive
                 ? status.amdGfxTarget?.startsWith('gfx12')
-                  ? 'Kliknij „Zaktualizuj / Napraw silnik AI”, aby włączyć RDNA 4 (ROCm 7.2)'
-                  : 'Kliknij „Zaktualizuj / Napraw silnik AI”, aby włączyć AMD ROCm GPU'
-                : [status?.gpuName, status?.gpuRuntimeLabel].filter(Boolean).join(' · ') || 'Wykrywanie sprzętu...'}
+                  ? 'Click "Update / Repair AI Engine" to enable RDNA 4 (ROCm 7.2)'
+                  : 'Click "Update / Repair AI Engine" to enable AMD ROCm GPU'
+                : [status?.gpuName, status?.gpuRuntimeLabel].filter(Boolean).join(' · ') || 'Detecting hardware...'}
             </div>
           </div>
 
           <div className="rounded-xl p-3 bg-white/[0.025] border border-white/[0.06]">
-            <div className="text-[11px] text-[var(--text-muted)]">Izolowane środowisko venv</div>
+            <div className="text-[11px] text-[var(--text-muted)]">Isolated venv Environment</div>
             <div className="text-white font-mono text-[11px] mt-1 truncate" title={status?.venvDir}>
               {status?.venvDir ?? '~/.config/999-vault-linux/venv'}
             </div>
             <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
-              FFmpeg: {status?.ffmpegFound ? 'Wykryty' : 'Zalecany (sudo pacman/apt install ffmpeg)'}
+              FFmpeg: {status?.ffmpegFound ? 'Detected' : 'Recommended (sudo pacman/apt install ffmpeg)'}
             </div>
           </div>
 
           <div className="rounded-xl p-3 bg-white/[0.025] border border-white/[0.06]">
-            <div className="text-[11px] text-[var(--text-muted)]">Katalog wag modeli</div>
+            <div className="text-[11px] text-[var(--text-muted)]">Model Weights Directory</div>
             <div className="text-white font-mono text-[11px] mt-1 truncate" title={status?.modelsDir}>
               {status?.modelsDir ?? '~/.config/999-vault-linux/models'}
             </div>
             <div className="text-[11px] text-[var(--text-muted)] mt-0.5 tabular-nums">
-              Pobrane modele: {status?.downloadedModels.length ?? 0} / {status?.availableModels.length ?? 3}
+              Downloaded models: {status?.downloadedModels.length ?? 0} / {status?.availableModels.length ?? 3}
             </div>
           </div>
         </div>
@@ -249,9 +249,9 @@ export const AiStemsSettingsPanel: React.FC = () => {
         <div className="flex items-center gap-2.5">
           <Zap size={16} style={{ color: 'var(--accent)' }} className="shrink-0" />
           <div>
-            <h3 className="text-sm font-semibold text-white">Tryb szybkości separacji</h3>
+            <h3 className="text-sm font-semibold text-white">Separation Speed Mode</h3>
             <p className="text-xs text-[var(--text-muted)] mt-0.5">
-              Kontroluje precyzję FP16/FP32, rozmiar wsadu (batch) oraz nakładanie okien (overlap) podczas separacji.
+              Controls FP16/FP32 precision, batch size, and window overlap during separation.
             </p>
           </div>
         </div>
@@ -285,9 +285,9 @@ export const AiStemsSettingsPanel: React.FC = () => {
       <div className="rounded-2xl p-5 bg-white/[0.03] border border-white/[0.08] space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="text-sm font-semibold text-white">Modele separacji (BS-RoFormer / Mel-Band RoFormer)</h3>
+            <h3 className="text-sm font-semibold text-white">Separation Models (BS-RoFormer / Mel-Band RoFormer)</h3>
             <p className="text-xs text-[var(--text-muted)] mt-0.5">
-              Wagi pobierają się automatycznie przy pierwszym użyciu lub ręcznie przyciskiem poniżej.
+              Weights download automatically on first use or manually using the button below.
             </p>
           </div>
           <button
@@ -301,7 +301,7 @@ export const AiStemsSettingsPanel: React.FC = () => {
             ) : (
               <Download size={13} />
             )}
-            <span>Pobierz wybrany model</span>
+            <span>Download Selected Model</span>
           </button>
         </div>
 
@@ -330,7 +330,7 @@ export const AiStemsSettingsPanel: React.FC = () => {
                     </span>
                     {model.recommended && (
                       <span className="text-[11px] font-medium" style={{ color: 'var(--accent)' }}>
-                        · Zalecany
+                        · Recommended
                       </span>
                     )}
                   </div>
@@ -344,7 +344,7 @@ export const AiStemsSettingsPanel: React.FC = () => {
                   {isDownloaded ? (
                     <span className="flex items-center gap-1 text-xs font-medium text-emerald-400">
                       <Check size={13.5} />
-                      <span>Pobrany</span>
+                      <span>Downloaded</span>
                     </span>
                   ) : (
                     <button
@@ -357,7 +357,7 @@ export const AiStemsSettingsPanel: React.FC = () => {
                       className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] text-xs font-medium text-white disabled:opacity-40 transition whitespace-nowrap"
                     >
                       <Download size={12.5} />
-                      <span>Pobierz model</span>
+                      <span>Download Model</span>
                     </button>
                   )}
                 </div>
@@ -373,7 +373,7 @@ export const AiStemsSettingsPanel: React.FC = () => {
           <div className="flex items-center gap-3 min-w-0">
             <HardDrive size={17} className="text-[var(--text-muted)] shrink-0" />
             <div className="min-w-0">
-              <div className="text-sm font-semibold text-white">Lokalny Cache Stemów (LRU)</div>
+              <div className="text-sm font-semibold text-white">Local Stems Cache (LRU)</div>
               <div className="text-[11px] font-mono text-[var(--text-muted)] truncate">
                 {status?.cacheDir ?? '~/.cache/999-vault/stems'}
               </div>
@@ -387,18 +387,18 @@ export const AiStemsSettingsPanel: React.FC = () => {
             className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/25 text-xs font-semibold text-rose-200 disabled:opacity-35 transition whitespace-nowrap"
           >
             <Trash2 size={13} />
-            <span>Wyczyść cache</span>
+            <span>Clear Cache</span>
           </button>
         </div>
 
         <div className="space-y-2">
           <div className="flex items-center justify-between text-xs text-[var(--text-secondary)] tabular-nums">
             <span>
-              Zapisane utwory: <strong className="text-white">{status?.cacheCount ?? 0}</strong>
+              Cached tracks: <strong className="text-white">{status?.cacheCount ?? 0}</strong>
             </span>
             <span className="font-mono text-white">
               {formatBytes(status?.cacheBytes ?? 0)}
-              {status && status.cacheLimitGb > 0 ? ` / ${status.cacheLimitGb} GB` : ' / Bez limitu'}
+              {status && status.cacheLimitGb > 0 ? ` / ${status.cacheLimitGb} GB` : ' / Unlimited'}
             </span>
           </div>
           {status && status.cacheLimitGb > 0 && (
@@ -413,7 +413,7 @@ export const AiStemsSettingsPanel: React.FC = () => {
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <div className="text-xs text-[var(--text-secondary)]">
-            Limit rozmiaru cache (najstarsze utwory usuwane automatycznie po przekroczeniu):
+            Cache size limit (oldest entries are automatically evicted when exceeded):
           </div>
           <div className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.07]">
             {CACHE_LIMIT_OPTIONS.map((opt) => {

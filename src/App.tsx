@@ -67,7 +67,7 @@ const HudToastPill: React.FC = () => {
   return (
     <div
       key={hud.id}
-      className="animate-hud-pill pointer-events-none fixed top-[64px] left-1/2 z-[95] flex items-center gap-2.5 px-4 py-2 rounded-full bg-[#0d1018]/88 backdrop-blur-2xl border border-white/14 shadow-[0_14px_38px_-10px_rgba(0,0,0,0.8)]"
+      className="animate-hud-pill vault-popover pointer-events-none fixed top-[64px] left-1/2 z-[95] flex items-center gap-2.5 px-4 py-2 rounded-full"
     >
       <span
         className="w-2 h-2 rounded-full shrink-0"
@@ -75,7 +75,7 @@ const HudToastPill: React.FC = () => {
       />
       <span className="text-xs font-semibold text-white whitespace-nowrap">{hud.title}</span>
       {hud.detail && (
-        <span className="text-[11px] font-mono text-white/65 whitespace-nowrap border-l border-white/12 pl-2.5">
+        <span className="text-[11px] font-mono text-white/65 whitespace-nowrap border-l border-white/12 pl-2.5 tabular-nums">
           {hud.detail}
         </span>
       )}
@@ -89,7 +89,10 @@ const ToastStack: React.FC = () => {
   if (toasts.length === 0) return null;
 
   return (
-    <div className="fixed bottom-28 right-5 z-[90] flex flex-col gap-2 max-w-sm pointer-events-none">
+    <div
+      className="fixed right-5 z-[90] flex flex-col gap-2 max-w-sm pointer-events-none"
+      style={{ bottom: 'calc(var(--dock-offset-bottom, 78px) + 18px)' }}
+    >
       {toasts.map((t) => {
         const accent =
           t.variant === 'success'
@@ -103,15 +106,20 @@ const ToastStack: React.FC = () => {
           <div
             key={t.id}
             onClick={() => dismissToast(t.id)}
-            className="animate-pop-in pointer-events-auto cursor-pointer px-4 py-3 rounded-xl bg-[#131620]/95 backdrop-blur-xl border border-white/12 shadow-2xl"
-            style={{ borderLeft: `3px solid ${accent}` }}
+            className="animate-pop-in vault-popover pointer-events-auto cursor-pointer px-4 py-3 flex items-start gap-2.5"
           >
-            <div className="text-xs font-semibold text-white">{t.title}</div>
-            {t.description && (
-              <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 truncate">
-                {t.description}
-              </div>
-            )}
+            <span
+              className="mt-1 w-2 h-2 rounded-full shrink-0"
+              style={{ background: accent, boxShadow: `0 0 8px ${accent}` }}
+            />
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-white">{t.title}</div>
+              {t.description && (
+                <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 truncate">
+                  {t.description}
+                </div>
+              )}
+            </div>
           </div>
         );
       })}
@@ -141,7 +149,7 @@ const AmbientCoverBackdrop: React.FC = () => {
           className="absolute inset-0 w-full h-full object-cover scale-125 transition-opacity duration-700"
           style={{
             opacity: `var(--ambient-cover-opacity, ${ambientOpacity})`,
-            filter: 'blur(78px) saturate(1.38) brightness(0.62)',
+            filter: 'blur(82px) saturate(1.32) brightness(0.62)',
             transform: 'translate3d(0,0,0) scale(1.26)',
           }}
         />
@@ -150,9 +158,10 @@ const AmbientCoverBackdrop: React.FC = () => {
         className="absolute inset-0 transition-opacity duration-700"
         style={{
           background:
-            'radial-gradient(ellipse 75% 58% at 18% 12%, color-mix(in srgb, var(--bg-aura-1, var(--accent)) 28%, transparent) 0%, transparent 65%), radial-gradient(ellipse 68% 58% at 84% 78%, color-mix(in srgb, var(--bg-aura-2, var(--accent-secondary)) 22%, transparent) 0%, transparent 68%), linear-gradient(180deg, rgba(6,7,11,0.56) 0%, rgba(5,6,9,0.74) 55%, rgba(4,5,8,0.88) 100%)',
+            'radial-gradient(ellipse 75% 58% at 18% 12%, color-mix(in srgb, var(--bg-aura-1, var(--accent)) 22%, transparent) 0%, color-mix(in srgb, var(--bg-aura-1, var(--accent)) 8%, transparent) 38%, transparent 72%), radial-gradient(ellipse 68% 58% at 84% 78%, color-mix(in srgb, var(--bg-aura-2, var(--accent-secondary)) 18%, transparent) 0%, color-mix(in srgb, var(--bg-aura-2, var(--accent-secondary)) 6%, transparent) 40%, transparent 74%), linear-gradient(180deg, color-mix(in srgb, var(--bg-base) 56%, transparent) 0%, color-mix(in srgb, var(--bg-base) 76%, transparent) 55%, color-mix(in srgb, var(--bg-base) 90%, transparent) 100%)',
         }}
       />
+      <div className="vault-dither-overlay absolute inset-0" />
     </div>
   );
 };
@@ -221,7 +230,7 @@ const MainWorkspace: React.FC = () => {
           if (typeof matched.outputVolume === 'number') {
             usePlayerStore.getState().setVolume(matched.outputVolume);
           }
-          useUIStore.getState().pushHudToast('Profil audio', matched.deviceLabel, 'info');
+          useUIStore.getState().pushHudToast('Audio Profile', matched.deviceLabel, 'info');
         }
       } catch {
         // ignore permission/enumeration failures

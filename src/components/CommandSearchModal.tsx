@@ -116,19 +116,19 @@ export const CommandSearchModal: React.FC = () => {
         {
           id: 'act-stems-acapella',
           kind: 'action',
-          title: 'AI Stems: Acapella (sam wokal)',
+          title: 'AI Stems: Acapella (Vocals Only)',
           subtitle: currentTrack
-            ? `Wyizoluj i odtwórz sam wokal · ${currentTrack.title}`
-            : 'Wybierz najpierw utwór do izolacji wokalu',
+            ? `Isolate and play vocals only · ${currentTrack.title}`
+            : 'Select a track first to isolate vocals',
           score: q
-            ? fuzzySubsequenceScore(q, 'ai stems acapella sam wokal vocal isolator roformer')
+            ? fuzzySubsequenceScore(q, 'ai stems acapella vocals only vocal isolator roformer')
             : 82,
           run: () => {
             if (!currentTrack) {
-              pushToast('Brak aktywnego utworu', 'Odtwórz najpierw piosenkę.', 'warning');
+              pushToast('No Active Track', 'Play a song first.', 'warning');
             } else if (stemsActive && useStemsStore.getState().activeTrackId === currentTrack.id) {
               useStemsStore.getState().setMode('acapella');
-              pushHudToast('Acapella', 'Sam wokal aktywny', 'info');
+              pushHudToast('Acapella', 'Vocals Only Active', 'info');
             } else {
               void useStemsStore.getState().separateAndActivateTrack(currentTrack, 'acapella');
             }
@@ -138,19 +138,19 @@ export const CommandSearchModal: React.FC = () => {
         {
           id: 'act-stems-inst',
           kind: 'action',
-          title: 'AI Stems: Instrumental (sam bit)',
+          title: 'AI Stems: Instrumental (Beat Only)',
           subtitle: currentTrack
-            ? `Usuń wokal i zostaw sam instrumental · ${currentTrack.title}`
-            : 'Wybierz najpierw utwór',
+            ? `Remove vocals and keep the beat · ${currentTrack.title}`
+            : 'Select a track first',
           score: q
-            ? fuzzySubsequenceScore(q, 'ai stems instrumental sam bit karaoke vocal remover')
+            ? fuzzySubsequenceScore(q, 'ai stems instrumental beat only karaoke vocal remover')
             : 80,
           run: () => {
             if (!currentTrack) {
-              pushToast('Brak aktywnego utworu', 'Odtwórz najpierw piosenkę.', 'warning');
+              pushToast('No Active Track', 'Play a song first.', 'warning');
             } else if (stemsActive && useStemsStore.getState().activeTrackId === currentTrack.id) {
               useStemsStore.getState().setMode('instrumental');
-              pushHudToast('Instrumental', 'Sam bit aktywny', 'info');
+              pushHudToast('Instrumental', 'Beat Only Active', 'info');
             } else {
               void useStemsStore.getState().separateAndActivateTrack(currentTrack, 'instrumental');
             }
@@ -160,28 +160,28 @@ export const CommandSearchModal: React.FC = () => {
         {
           id: 'act-stems-full',
           kind: 'action',
-          title: 'AI Stems: Full Mix (pełny utwór)',
-          subtitle: stemsActive ? `Aktualny tryb: ${stemsMode}` : 'Przywróć pełny miks wokalu i bitu',
+          title: 'AI Stems: Full Mix (Original)',
+          subtitle: stemsActive ? `Current mode: ${stemsMode}` : 'Restore full vocal & instrumental mix',
           score: q
-            ? fuzzySubsequenceScore(q, 'ai stems full mix pelny utwor oryginal')
+            ? fuzzySubsequenceScore(q, 'ai stems full mix original track')
             : stemsActive
               ? 78
               : 40,
           run: () => {
             useStemsStore.getState().setMode('full');
-            pushHudToast('Full Mix', 'Wokal 100% · Instrumental 100%', 'info');
+            pushHudToast('Full Mix', 'Vocals 100% · Instrumental 100%', 'info');
             close();
           },
         },
         {
           id: 'act-vocal-cleaner-toggle',
           kind: 'action',
-          title: `Oczyść wokal (DSP): ${vocalCleaner.enabled ? 'Wyłącz' : 'Włącz'}`,
-          subtitle: `Poziom: ${formatVocalCleanerLevelLabel(vocalCleaner.level)} · HPF, Bleed Notch, De-Esser, Soft Gate, Limiter`,
+          title: `Vocal Cleaner (DSP): ${vocalCleaner.enabled ? 'Turn Off' : 'Turn On'}`,
+          subtitle: `Level: ${formatVocalCleanerLevelLabel(vocalCleaner.level)} · HPF, Bleed Notch, De-Esser, Soft Gate, Limiter`,
           score: q
             ? fuzzySubsequenceScore(
                 q,
-                'oczysc wokal vocal cleaner sterylny acapella de-reverb limiter dsp'
+                'vocal cleaner clean sterile acapella de-reverb limiter dsp'
               )
             : 76,
           run: () => {
@@ -192,10 +192,10 @@ export const CommandSearchModal: React.FC = () => {
         {
           id: 'act-vocal-cleaner-level',
           kind: 'action',
-          title: 'Zmień poziom czystości wokalu (Lekki / Studio / Ultra Dry)',
-          subtitle: `Obecnie: ${formatVocalCleanerLevelLabel(vocalCleaner.level)}`,
+          title: 'Cycle Vocal Cleaner Level (Light / Studio / Ultra Dry)',
+          subtitle: `Current: ${formatVocalCleanerLevelLabel(vocalCleaner.level)}`,
           score: q
-            ? fuzzySubsequenceScore(q, 'poziom czystosci wokalu lekki studio ultra dry vocal cleaner')
+            ? fuzzySubsequenceScore(q, 'vocal cleaner level light studio ultra dry')
             : 72,
           run: () => {
             void useStemsStore.getState().cycleVocalCleanerLevel();
@@ -205,16 +205,16 @@ export const CommandSearchModal: React.FC = () => {
         {
           id: 'act-ai-dereverb',
           kind: 'action',
-          title: 'AI De-Reverb: Usuń pogłos z wokalu (Mel-Band RoFormer)',
+          title: 'AI De-Reverb: Remove Room Reverb from Vocals (Mel-Band RoFormer)',
           subtitle: currentTrack
-            ? `Lokalny model AI De-Reverb dla ${currentTrack.title}`
-            : 'Wymaga aktywnego utworu z wyizolowanym wokalem',
+            ? `Local AI De-Reverb model for ${currentTrack.title}`
+            : 'Requires an active track with isolated vocals',
           score: q
-            ? fuzzySubsequenceScore(q, 'ai dereverb de-reverb usun poglos echo sterylny dry vocal')
+            ? fuzzySubsequenceScore(q, 'ai dereverb de-reverb remove reverb echo dry vocal')
             : 70,
           run: () => {
             if (!currentTrack) {
-              pushToast('Brak aktywnego utworu', 'Odtwórz najpierw piosenkę.', 'warning');
+              pushToast('No Active Track', 'Play a song first.', 'warning');
             } else {
               void useStemsStore.getState().dereverbTrack(currentTrack);
             }
@@ -224,16 +224,16 @@ export const CommandSearchModal: React.FC = () => {
         {
           id: 'act-studio-max',
           kind: 'action',
-          title: 'AI Stems: Przełącz / Wygeneruj Studio Max',
+          title: 'AI Stems: Switch / Generate Studio Max',
           subtitle: currentTrack
-            ? `Najwyższa jakość separacji dla ${currentTrack.title}`
-            : 'Wymaga aktywnego utworu',
+            ? `Highest separation quality for ${currentTrack.title}`
+            : 'Requires an active track',
           score: q
-            ? fuzzySubsequenceScore(q, 'studio max jakosc roformer bs-roformer ai stems')
+            ? fuzzySubsequenceScore(q, 'studio max quality roformer bs-roformer ai stems')
             : 66,
           run: () => {
             if (!currentTrack) {
-              pushToast('Brak aktywnego utworu', 'Odtwórz najpierw piosenkę.', 'warning');
+              pushToast('No Active Track', 'Play a song first.', 'warning');
             } else {
               void useStemsStore.getState().switchOrGenerateQuality(currentTrack, 'studio');
             }
@@ -243,16 +243,16 @@ export const CommandSearchModal: React.FC = () => {
         {
           id: 'act-export-clean-vocal',
           kind: 'action',
-          title: 'Eksportuj oczyszczony wokal (FLAC)',
+          title: 'Export Cleaned Vocals (FLAC)',
           subtitle: currentTrack
-            ? `Wypala DSP oczyszczania wokalu do pliku FLAC · ${currentTrack.title}`
-            : 'Wymaga aktywnego utworu',
+            ? `Bakes Vocal Cleaner DSP into a FLAC file · ${currentTrack.title}`
+            : 'Requires an active track',
           score: q
-            ? fuzzySubsequenceScore(q, 'eksportuj export oczyszczony wokal acapella flac wav')
+            ? fuzzySubsequenceScore(q, 'export cleaned vocals acapella flac wav')
             : 64,
           run: () => {
             if (!currentTrack) {
-              pushToast('Brak aktywnego utworu', 'Odtwórz najpierw piosenkę.', 'warning');
+              pushToast('No Active Track', 'Play a song first.', 'warning');
             } else {
               void useStemsStore.getState().exportTrackStem(currentTrack, 'vocals', {
                 applyVocalCleaner: true,
@@ -265,10 +265,10 @@ export const CommandSearchModal: React.FC = () => {
         {
           id: 'act-stems-vault',
           kind: 'action',
-          title: 'Otwórz Stems Vault (Biblioteka stemów i kolejka)',
-          subtitle: 'Zarządzaj zapisanymi stemami na dysku i kolejką wsadową',
+          title: 'Open Stems Vault (Stem Library & Batch Queue)',
+          subtitle: 'Manage cached stems on disk and background separation queue',
           score: q
-            ? fuzzySubsequenceScore(q, 'stems vault biblioteka stemow kolejka wsadowa cache')
+            ? fuzzySubsequenceScore(q, 'stems vault library batch queue cache')
             : 74,
           run: () => {
             setActiveView('stems-vault');
@@ -278,10 +278,10 @@ export const CommandSearchModal: React.FC = () => {
         {
           id: 'act-mashup',
           kind: 'action',
-          title: 'Mashup Studio: Mikser 2 utworów (Wokal + Inny Bit)',
-          subtitle: 'Połącz wokal z jednego utworu z bitem z innego · BPM Sync + Eksport FLAC/MP3',
+          title: 'Mashup Studio: Dual-Deck Mixer (Vocals + Another Beat)',
+          subtitle: 'Blend vocals from one track with a beat from another · BPM Sync + FLAC/MP3 Export',
           score: q
-            ? fuzzySubsequenceScore(q, 'mashup studio mikser 2 utworow wokal bit deck a deck b bpm sync')
+            ? fuzzySubsequenceScore(q, 'mashup studio dual deck mixer vocals beat deck a deck b bpm sync')
             : 79,
           run: () => {
             setActiveView('mashup');
@@ -291,16 +291,16 @@ export const CommandSearchModal: React.FC = () => {
         {
           id: 'act-clip-maker',
           kind: 'action',
-          title: 'Clip Maker: Wytnij fragment bieżącego utworu (C)',
+          title: 'Clip Maker: Cut Audio Clip from Current Track (C)',
           subtitle: currentTrack
-            ? `Przytnij i wyeksportuj do FLAC / MP3 320k / WAV lub Snippetu · ${currentTrack.title}`
-            : 'Wybierz najpierw utwór',
+            ? `Trim and export to FLAC / MP3 320k / WAV or Snippet · ${currentTrack.title}`
+            : 'Select a track first',
           score: q
-            ? fuzzySubsequenceScore(q, 'clip maker wytnij fragment audio przycinanie flac mp3 wav snippet')
+            ? fuzzySubsequenceScore(q, 'clip maker cut audio trim flac mp3 wav snippet')
             : 77,
           run: () => {
             if (!currentTrack) {
-              pushToast('Brak aktywnego utworu', 'Odtwórz najpierw piosenkę.', 'warning');
+              pushToast('No Active Track', 'Play a song first.', 'warning');
             } else {
               openClipMaker(currentTrack.id, loopA, loopB);
             }
@@ -310,10 +310,10 @@ export const CommandSearchModal: React.FC = () => {
         {
           id: 'act-shortcuts',
           kind: 'action',
-          title: 'Skróty klawiszowe i ściągawka studio (?)',
-          subtitle: 'Wszystkie skróty odtwarzacza, Cue 1–8, pętli A–B i AI Stems',
+          title: 'Keyboard Shortcuts & Studio Guide (?)',
+          subtitle: 'All playback, Hot Cue 1–8, A–B Loop, and AI Stems hotkeys',
           score: q
-            ? fuzzySubsequenceScore(q, 'skroty klawiszowe shortcuts pomoc sciagawka klawiatura ?')
+            ? fuzzySubsequenceScore(q, 'keyboard shortcuts hotkeys help guide ?')
             : 71,
           run: () => {
             setShortcutsModalOpen(true);
@@ -323,10 +323,10 @@ export const CommandSearchModal: React.FC = () => {
         {
           id: 'act-device-profiles',
           kind: 'action',
-          title: 'Profile EQ per urządzenie (Słuchawki / Głośniki)',
-          subtitle: 'Automatyczne profile EQ i głośności dla wyjść PipeWire / PulseAudio',
+          title: 'Per-Device EQ Profiles (Headphones / Speakers)',
+          subtitle: 'Automatic EQ & volume profiles per PipeWire / PulseAudio output',
           score: q
-            ? fuzzySubsequenceScore(q, 'profile eq audio urzadzenie sluchawki glosniki pipewire output')
+            ? fuzzySubsequenceScore(q, 'eq profiles audio device headphones speakers pipewire output')
             : 60,
           run: () => {
             setSettingsTab('audio');
@@ -336,10 +336,10 @@ export const CommandSearchModal: React.FC = () => {
         {
           id: 'act-backup',
           kind: 'action',
-          title: 'Kopia zapasowa i przywracanie bazy (.json)',
-          subtitle: 'Eksportuj lub zaimportuj z podglądem (Merge / Replace): playlisty, tagi, Cue, staty',
+          title: 'Vault Backup & Restore (.json)',
+          subtitle: 'Export or import with preview (Merge / Replace): playlists, tags, cues, stats',
           score: q
-            ? fuzzySubsequenceScore(q, 'kopia zapasowa backup przywracanie eksport import json merge bazy')
+            ? fuzzySubsequenceScore(q, 'backup restore export import json merge vault database')
             : 59,
           run: () => {
             setSettingsTab('library');
@@ -349,17 +349,17 @@ export const CommandSearchModal: React.FC = () => {
         {
           id: 'act-loudness',
           kind: 'action',
-          title: `Loudness Normalization (LUFS): ${replayGainEnabled ? 'Wyłącz' : 'Włącz'}`,
-          subtitle: 'Wyrównywanie głośności między utworami do -14 LUFS',
+          title: `Loudness Normalization (LUFS): ${replayGainEnabled ? 'Turn Off' : 'Turn On'}`,
+          subtitle: 'Level perceived volume across tracks to -14 LUFS',
           score: q
-            ? fuzzySubsequenceScore(q, 'loudness normalization lufs replaygain glosnosc normalizacja')
+            ? fuzzySubsequenceScore(q, 'loudness normalization lufs replaygain volume level')
             : 65,
           run: () => {
             const next = !replayGainEnabled;
             setEqConfig({ replayGainEnabled: next });
             pushHudToast(
-              next ? 'Loudness Normalization: Włączone' : 'Loudness Normalization: Wyłączone',
-              next ? 'Cel: -14 LUFS (EBU R128)' : 'Oryginalna dynamika pliku',
+              next ? 'Loudness Normalization: ON' : 'Loudness Normalization: OFF',
+              next ? 'Target: -14 LUFS (EBU R128)' : 'Original file dynamics',
               'info'
             );
             close();
@@ -368,20 +368,20 @@ export const CommandSearchModal: React.FC = () => {
         {
           id: 'act-crossfade',
           kind: 'action',
-          title: `Płynny Crossfade (Equal-Power): ${transitionLengthSec > 0 ? 'Wyłącz' : 'Włącz (4s)'}`,
+          title: `Smooth Crossfade (Equal-Power): ${transitionLengthSec > 0 ? 'Turn Off' : 'Turn On (4s)'}`,
           subtitle:
             transitionLengthSec > 0
-              ? `Aktywny: ${transitionLengthSec}s płynnego przenikania między utworami`
-              : 'Włącz 4-sekundowe przejścia cos/sin między piosenkami',
+              ? `Active: ${transitionLengthSec}s seamless blending between tracks`
+              : 'Enable 4-second equal-power cos/sin track transitions',
           score: q
-            ? fuzzySubsequenceScore(q, 'plynny crossfade przejscia equal power transition')
+            ? fuzzySubsequenceScore(q, 'smooth crossfade equal power transition')
             : 63,
           run: () => {
             const nextSec = transitionLengthSec > 0 ? 0 : 4;
             setEqConfig({ transitionStyle: 'crossfade', transitionLengthSec: nextSec });
             pushHudToast(
-              nextSec > 0 ? `Crossfade: ${nextSec}s` : 'Crossfade: Wyłączony',
-              nextSec > 0 ? 'Krzywa Equal-Power (cos/sin)' : 'Natychmiastowe przejście',
+              nextSec > 0 ? `Crossfade: ${nextSec}s` : 'Crossfade: OFF',
+              nextSec > 0 ? 'Equal-Power (cos/sin) curve' : 'Instant track switch',
               'info'
             );
             close();
@@ -501,9 +501,9 @@ export const CommandSearchModal: React.FC = () => {
           id: 'act-ai-stems-settings',
           kind: 'action',
           title: 'Open Settings → AI Stems',
-          subtitle: 'Instalacja silnika, modele RoFormer, limit cache',
+          subtitle: 'Engine installer, RoFormer models, and cache limit',
           score: q
-            ? fuzzySubsequenceScore(q, 'settings ai stems silnik modele roformer cache ustawienia')
+            ? fuzzySubsequenceScore(q, 'settings ai stems engine models roformer cache')
             : 53,
           run: () => {
             setSettingsTab('ai-stems');
@@ -753,7 +753,7 @@ export const CommandSearchModal: React.FC = () => {
       onClick={close}
     >
       <div
-        className="animate-pop-in w-full max-w-2xl rounded-2xl border border-white/14 bg-[#101219]/96 backdrop-blur-2xl shadow-2xl overflow-hidden"
+        className="vault-modal animate-pop-in w-full max-w-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-3 px-5 py-4 border-b border-[var(--border-subtle)]">
@@ -787,7 +787,7 @@ export const CommandSearchModal: React.FC = () => {
                 results[safeIndex]!.run();
               }
             }}
-            placeholder="Szukaj utworów, tekstów lub wpisz > akcje, # era / producent..."
+            placeholder="Search tracks, lyrics, or type > actions, # era / producer..."
             className="flex-1 bg-transparent text-sm text-white placeholder:text-[var(--text-muted)] outline-none"
           />
           <kbd className="px-2 py-0.5 rounded bg-white/[0.07] text-[10px] font-mono text-[var(--text-muted)]">
@@ -798,7 +798,7 @@ export const CommandSearchModal: React.FC = () => {
         <div className="max-h-[440px] overflow-y-auto p-2">
           {results.length === 0 ? (
             <div className="py-12 text-center text-xs text-[var(--text-muted)]">
-              Brak pasujących utworów, tekstów, stacji ani komend.
+              No matching tracks, lyrics, stations, or commands found.
             </div>
           ) : (
             results.map((entry, idx) => {
@@ -835,8 +835,8 @@ export const CommandSearchModal: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-t border-white/[0.07] bg-white/[0.02] text-[10.5px] font-mono text-[var(--text-muted)]">
-          <span>↑↓ Nawigacja · Enter Uruchom · Esc Zamknij</span>
-          <span>&gt; Tylko komendy · # Era / Producent</span>
+          <span>↑↓ Navigate · Enter Run · Esc Close</span>
+          <span>&gt; Commands Only · # Era / Producer</span>
         </div>
       </div>
     </div>

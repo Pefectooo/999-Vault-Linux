@@ -47,12 +47,12 @@ const CLEANER_LEVELS: VocalCleanerLevel[] = ['light', 'studio', 'ultra'];
 
 export function formatPerformanceModeLabel(mode: StemPerformanceMode | null | undefined): string {
   if (mode === 'studio') return 'Studio Max';
-  if (mode === 'balanced') return 'Zbalansowany';
-  return 'Szybki';
+  if (mode === 'balanced') return 'Balanced';
+  return 'Fast';
 }
 
 export function formatVocalCleanerLevelLabel(level: VocalCleanerLevel): string {
-  if (level === 'light') return 'Lekki';
+  if (level === 'light') return 'Light';
   if (level === 'ultra') return 'Ultra Dry';
   return 'Studio';
 }
@@ -189,13 +189,13 @@ export const useStemsStore = create<StemsState>((set, get) => {
       const status = get().status ?? (await get().refreshStatus());
       if (!status.installed) {
         pushToast(
-          'Silnik AI nie jest zainstalowany',
-          'Zainstaluj silnik w Settings → AI Stems przed uruchomieniem kolejki wsadowej.',
+          'AI Engine Not Installed',
+          'Install the engine in Settings → AI Stems before running the batch queue.',
           'warning'
         );
         set((s) => ({
           batchQueue: s.batchQueue.map((item) =>
-            item.status === 'queued' ? { ...item, status: 'error', error: 'Silnik AI nie zainstalowany' } : item
+            item.status === 'queued' ? { ...item, status: 'error', error: 'AI engine not installed' } : item
           ),
         }));
         useUIStore.getState().setSettingsTab('ai-stems');
@@ -209,7 +209,7 @@ export const useStemsStore = create<StemsState>((set, get) => {
         set((s) => ({
           batchQueue: s.batchQueue.map((j) =>
             j.id === nextJob.id
-              ? { ...j, status: 'running', pct: 3, stage: 'Sprawdzanie cache...' }
+              ? { ...j, status: 'running', pct: 3, stage: 'Checking cache...' }
               : j
           ),
         }));
@@ -220,7 +220,7 @@ export const useStemsStore = create<StemsState>((set, get) => {
           set((s) => ({
             batchQueue: s.batchQueue.map((j) =>
               j.id === nextJob.id
-                ? { ...j, status: 'skipped', pct: 100, stage: 'Już w cache' }
+                ? { ...j, status: 'skipped', pct: 100, stage: 'Already cached' }
                 : j
             ),
           }));
@@ -245,7 +245,7 @@ export const useStemsStore = create<StemsState>((set, get) => {
           set((s) => ({
             batchQueue: s.batchQueue.map((j) =>
               j.id === nextJob.id
-                ? { ...j, status: 'done', pct: 100, stage: 'Gotowe' }
+                ? { ...j, status: 'done', pct: 100, stage: 'Done' }
                 : j
             ),
           }));
@@ -255,7 +255,7 @@ export const useStemsStore = create<StemsState>((set, get) => {
           set((s) => ({
             batchQueue: s.batchQueue.map((j) =>
               j.id === nextJob.id
-                ? { ...j, status: 'cancelled', pct: 0, stage: 'Anulowano' }
+                ? { ...j, status: 'cancelled', pct: 0, stage: 'Cancelled' }
                 : j
             ),
           }));
@@ -268,8 +268,8 @@ export const useStemsStore = create<StemsState>((set, get) => {
                     ...j,
                     status: 'error',
                     pct: 0,
-                    stage: 'Błąd',
-                    error: result.error ?? 'Separacja nie powiodła się',
+                    stage: 'Error',
+                    error: result.error ?? 'Separation failed',
                   }
                 : j
             ),
@@ -281,8 +281,8 @@ export const useStemsStore = create<StemsState>((set, get) => {
       const doneCount = finalQueue.filter((j) => j.status === 'done').length;
       if (doneCount > 0 && !batchAbortRequested) {
         pushToast(
-          'Kolejka AI Stems zakończona',
-          `Wyizolowano ${doneCount} ${doneCount === 1 ? 'utwór' : 'utworów'} w tle.`,
+          'AI Stems Queue Finished',
+          `Isolated ${doneCount} ${doneCount === 1 ? 'track' : 'tracks'} in the background.`,
           'success'
         );
       }
@@ -433,7 +433,7 @@ export const useStemsStore = create<StemsState>((set, get) => {
       const pushToast = useUIStore.getState().pushToast;
       const res = await vaultApi.stems.deleteCacheEntry(trackHash);
       if (!res.ok) {
-        pushToast('Nie można usunąć wpisu', 'Sprawdź, czy ten utwór nie jest właśnie przetwarzany.', 'warning');
+        pushToast('Unable to delete entry', 'Check that this track is not currently processing.', 'warning');
         return false;
       }
 
@@ -480,7 +480,7 @@ export const useStemsStore = create<StemsState>((set, get) => {
       });
 
       const freedMb = Math.max(0.1, res.freedBytes / (1024 * 1024)).toFixed(1);
-      pushToast('Usunięto z Stems Vault', `Zwolniono ${freedMb} MB na dysku.`, 'success');
+      pushToast('Removed from Stems Vault', `Freed ${freedMb} MB on disk.`, 'success');
       return true;
     },
 
@@ -518,9 +518,9 @@ export const useStemsStore = create<StemsState>((set, get) => {
         .getState()
         .pushHudToast(
           nextEnabled
-            ? `Oczyszczanie wokalu: ${formatVocalCleanerLevelLabel(get().vocalCleaner.level)}`
-            : 'Oczyszczanie wokalu: Wyłączone',
-          nextEnabled ? 'HPF · Bleed Notch · De-Esser · Soft Gate · Limiter' : 'Surowy wokal RoFormer',
+            ? `Vocal Cleaner: ${formatVocalCleanerLevelLabel(get().vocalCleaner.level)}`
+            : 'Vocal Cleaner: Off',
+          nextEnabled ? 'HPF · Bleed Notch · De-Esser · Soft Gate · Limiter' : 'Raw RoFormer vocals',
           'info'
         );
     },
@@ -533,8 +533,8 @@ export const useStemsStore = create<StemsState>((set, get) => {
       useUIStore
         .getState()
         .pushHudToast(
-          `Poziom czystości: ${formatVocalCleanerLevelLabel(nextLevel)}`,
-          'Natychmiastowy DSP na ścieżce wokalu',
+          `Cleanliness Level: ${formatVocalCleanerLevelLabel(nextLevel)}`,
+          'Instant DSP on vocal stem',
           'info'
         );
     },
@@ -556,8 +556,8 @@ export const useStemsStore = create<StemsState>((set, get) => {
 
       if (!targetEntry) {
         pushToast(
-          'Najpierw wyizoluj wokal',
-          'AI De-Reverb działa na wyizolowanej ścieżce wokalu. Uruchom najpierw izolację AI Stems.',
+          'Isolate vocals first',
+          'AI De-Reverb operates on an isolated vocal stem. Run AI Stems isolation first.',
           'warning'
         );
         return null;
@@ -565,15 +565,15 @@ export const useStemsStore = create<StemsState>((set, get) => {
 
       if (targetEntry.hasDryVocals && targetEntry.dryVocalsUrl) {
         await get().setVocalCleaner({ enabled: true, useAiDereverb: true });
-        pushHudToast('AI De-Reverb', 'Załadowano suchy wokal z cache', 'success');
+        pushHudToast('AI De-Reverb', 'Loaded dry vocals from cache', 'success');
         return targetEntry;
       }
 
       const status = get().status ?? (await get().refreshStatus());
       if (!status.installed) {
         pushToast(
-          'Silnik AI nie jest zainstalowany',
-          'Otwórz Settings → AI Stems i zainstaluj silnik AI.',
+          'AI Engine Not Installed',
+          'Open Settings → AI Stems and install the AI engine.',
           'warning'
         );
         useUIStore.getState().setSettingsTab('ai-stems');
@@ -631,15 +631,15 @@ export const useStemsStore = create<StemsState>((set, get) => {
           const mixMode = sNow.stemsActive && sNow.activeTrackId === track.id ? sNow.mode : 'acapella';
           const voxLevel = sNow.stemsActive && sNow.activeTrackId === track.id ? sNow.vocalLevel : 1.0;
           await get().activateCachedForTrack(track.id, updated, mixMode, voxLevel);
-          pushHudToast('AI De-Reverb gotowy', 'Przełączono na sterylny, suchy wokal', 'success');
+          pushHudToast('AI De-Reverb Ready', 'Switched to dry, clean vocals', 'success');
         } else {
-          pushToast('AI De-Reverb gotowy', `${track.title} (vocals_dry)`, 'success');
+          pushToast('AI De-Reverb Ready', `${track.title} (vocals_dry)`, 'success');
         }
         return updated;
       }
 
       if (res.status === 'error') {
-        pushToast('Błąd AI De-Reverb', res.error ?? 'Nie udało się oczyścić wokalu przez AI.', 'error');
+        pushToast('AI De-Reverb Error', res.error ?? 'Failed to clean vocals with AI.', 'error');
       }
       return null;
     },
@@ -651,7 +651,7 @@ export const useStemsStore = create<StemsState>((set, get) => {
           active: true,
           kind: 'install',
           pct: 3,
-          step: 'Inicjalizowanie instalacji silnika AI...',
+          step: 'Initializing AI engine setup...',
           detail: '~/.config/999-vault-linux/venv',
           error: null,
         },
@@ -659,10 +659,10 @@ export const useStemsStore = create<StemsState>((set, get) => {
       const res = await vaultApi.stems.installEngine();
       set({ status: res.status });
       if (res.ok) {
-        pushToast('Silnik AI zainstalowany', 'audio-separator gotowy do separacji wokalu.', 'success');
+        pushToast('AI Engine Installed', 'audio-separator is ready for vocal separation.', 'success');
         return true;
       }
-      pushToast('Błąd instalacji silnika AI', res.error ?? 'Sprawdź Python 3 i połączenie sieciowe.', 'error');
+      pushToast('AI Engine Install Failed', res.error ?? 'Check Python 3 and your network connection.', 'error');
       return false;
     },
 
@@ -673,7 +673,7 @@ export const useStemsStore = create<StemsState>((set, get) => {
           active: true,
           kind: 'model',
           pct: 3,
-          step: 'Rozpoczynanie pobierania wag RoFormer...',
+          step: 'Starting RoFormer weight download...',
           detail: modelFilename ?? get().status?.selectedModel ?? '',
           error: null,
         },
@@ -681,10 +681,10 @@ export const useStemsStore = create<StemsState>((set, get) => {
       const res = await vaultApi.stems.downloadModel(modelFilename);
       set({ status: res.status });
       if (res.ok) {
-        pushToast('Model RoFormer gotowy', 'Wagi zostały pobrane do ~/.config/999-vault-linux/models/', 'success');
+        pushToast('RoFormer Model Ready', 'Weights downloaded to ~/.config/999-vault-linux/models/', 'success');
         return true;
       }
-      pushToast('Błąd pobierania modelu', res.error ?? 'Nie udało się pobrać modelu.', 'error');
+      pushToast('Model Download Failed', res.error ?? 'Unable to download model.', 'error');
       return false;
     },
 
@@ -719,7 +719,7 @@ export const useStemsStore = create<StemsState>((set, get) => {
         vocalLevel: 1.0,
         instLevel: 1.0,
       });
-      pushToast('Cache stemów wyczyszczony', 'Zwolniono miejsce na dysku.', 'success');
+      pushToast('Stems Cache Cleared', 'Freed disk space.', 'success');
       return res.freedBytes;
     },
 
@@ -855,7 +855,7 @@ export const useStemsStore = create<StemsState>((set, get) => {
           const nextMixMode = wasActive ? get().mode : initialMode;
           const nextVocal = wasActive ? get().vocalLevel : undefined;
           await get().activateCachedForTrack(track.id, cachedExact, nextMixMode, nextVocal);
-          pushHudToast(`AI Stems · ${perfLabel}`, 'Załadowano natychmiast z cache', 'success');
+          pushHudToast(`AI Stems · ${perfLabel}`, 'Loaded instantly from cache', 'success');
         }
         return cachedExact;
       }
@@ -863,8 +863,8 @@ export const useStemsStore = create<StemsState>((set, get) => {
       // 2. Ensure engine installed
       if (!status.installed) {
         pushToast(
-          'Silnik AI wymaga instalacji',
-          'Otwórz Settings → AI Stems i kliknij "Zainstaluj silnik AI".',
+          'AI Engine Required',
+          'Open Settings → AI Stems and click "Install AI Engine".',
           'warning'
         );
         useUIStore.getState().setSettingsTab('ai-stems');
@@ -941,7 +941,7 @@ export const useStemsStore = create<StemsState>((set, get) => {
             await get().activateCachedForTrack(track.id, entry, nextMixMode, nextVocal);
             pushHudToast(
               `AI Stems · ${formatPerformanceModeLabel(resolvedPerf)}`,
-              'Przełączono płynnie na zsynchronizowane ścieżki',
+              'Switched seamlessly to synchronized stems',
               'success'
             );
           } catch (err) {
@@ -958,7 +958,7 @@ export const useStemsStore = create<StemsState>((set, get) => {
       }
 
       if (result.status === 'error') {
-        pushToast('Separacja nie powiodła się', result.error ?? 'Sprawdź Settings → AI Stems.', 'error');
+        pushToast('Separation Failed', result.error ?? 'Check Settings → AI Stems.', 'error');
       }
       return null;
     },
@@ -977,7 +977,7 @@ export const useStemsStore = create<StemsState>((set, get) => {
         await get().activateCachedForTrack(track.id, existing, nextMixMode, nextVocal);
         useUIStore
           .getState()
-          .pushHudToast(`AI Stems · ${formatPerformanceModeLabel(targetPerfMode)}`, 'Przełączono natychmiast z cache', 'success');
+          .pushHudToast(`AI Stems · ${formatPerformanceModeLabel(targetPerfMode)}`, 'Switched instantly from cache', 'success');
         return existing;
       }
 
@@ -1049,8 +1049,8 @@ export const useStemsStore = create<StemsState>((set, get) => {
         const status = get().status ?? (await get().refreshStatus());
         if (!status.installed) {
           pushToast(
-            'Silnik AI nie jest zainstalowany',
-            'Zainstaluj silnik w Settings → AI Stems, aby eksportować wokal/instrumental.',
+            'AI Engine Not Installed',
+            'Install the engine in Settings → AI Stems to export vocals/instrumental.',
             'warning'
           );
           useUIStore.getState().setSettingsTab('ai-stems');
@@ -1058,8 +1058,8 @@ export const useStemsStore = create<StemsState>((set, get) => {
         }
         const targetPerfMode = status.performanceMode ?? 'fast';
         pushToast(
-          'Separowanie utworu do eksportu...',
-          `${track.title} (${stemKind === 'vocals' ? 'Wokal' : 'Instrumental'} · ${formatPerformanceModeLabel(targetPerfMode)})`,
+          'Separating track for export...',
+          `${track.title} (${stemKind === 'vocals' ? 'Vocals' : 'Instrumental'} · ${formatPerformanceModeLabel(targetPerfMode)})`,
           'info'
         );
         const res = await vaultApi.stems.separate({
@@ -1080,7 +1080,7 @@ export const useStemsStore = create<StemsState>((set, get) => {
           !res.instrumentalUrl
         ) {
           if (res.status === 'error') {
-            pushToast('Błąd separacji', res.error ?? 'Nie udało się wyizolować ścieżek.', 'error');
+            pushToast('Separation Error', res.error ?? 'Unable to isolate stems.', 'error');
           }
           return null;
         }
@@ -1125,7 +1125,7 @@ export const useStemsStore = create<StemsState>((set, get) => {
           enabled: true,
         };
         pushToast(
-          'Renderowanie oczyszczonego wokalu...',
+          'Rendering cleaned vocals...',
           `${track.title} · ${formatVocalCleanerLevelLabel(effectiveCleaner.level)}${
             effectiveCleaner.useAiDereverb && entry.hasDryVocals ? ' + AI De-Reverb' : ''
           }`,
@@ -1149,13 +1149,13 @@ export const useStemsStore = create<StemsState>((set, get) => {
           const defaultName = `${track.title} (Acapella Clean ${levelTag}${dryTag}${qualitySuffix})`;
           const saved = await vaultApi.dialogs.saveAudioFile(defaultName, wavBytes, exportFormat);
           if (saved) {
-            pushToast('Wyeksportowano oczyszczony wokal', saved, 'success');
+            pushToast('Exported Clean Vocals', saved, 'success');
           }
           return saved;
         } catch (err) {
           pushToast(
-            'Błąd eksportu wokalu',
-            err instanceof Error ? err.message : 'Nie udało się wyrenderować oczyszczonego wokalu.',
+            'Vocal Export Error',
+            err instanceof Error ? err.message : 'Unable to render cleaned vocals.',
             'error'
           );
           return null;
@@ -1176,7 +1176,7 @@ export const useStemsStore = create<StemsState>((set, get) => {
       const saved = await vaultApi.stems.exportStem(srcPath, `${track.title}${suffix}`);
       if (saved) {
         pushToast(
-          stemKind === 'vocals' ? 'Wyeksportowano Wokal' : 'Wyeksportowano Instrumental',
+          stemKind === 'vocals' ? 'Exported Vocals' : 'Exported Instrumental',
           saved,
           'success'
         );
@@ -1206,20 +1206,20 @@ export const useStemsStore = create<StemsState>((set, get) => {
           performanceMode: mode,
           status: 'queued',
           pct: 0,
-          stage: 'W kolejce',
+          stage: 'Queued',
         });
       }
 
       if (additions.length === 0) {
         useUIStore
           .getState()
-          .pushToast('Już w kolejce AI Stems', 'Wybrane utwory czekają już na separację.', 'info');
+          .pushToast('Already in AI Stems Queue', 'Selected tracks are already queued for separation.', 'info');
         return 0;
       }
       set((s) => ({ batchQueue: [...s.batchQueue, ...additions] }));
       useUIStore.getState().pushToast(
-        'Dodano do kolejki AI Stems',
-        `${additions.length} ${additions.length === 1 ? 'utwór' : 'utworów'} · tryb ${formatPerformanceModeLabel(mode)} (Stems Vault)`,
+        'Added to AI Stems Queue',
+        `${additions.length} ${additions.length === 1 ? 'track' : 'tracks'} · ${formatPerformanceModeLabel(mode)} mode (Stems Vault)`,
         'success'
       );
       void processBatchQueue();
@@ -1249,7 +1249,7 @@ export const useStemsStore = create<StemsState>((set, get) => {
       set((s) => ({
         batchQueue: s.batchQueue.map((j) =>
           j.status === 'queued' || j.status === 'running'
-            ? { ...j, status: 'cancelled', pct: 0, stage: 'Anulowano' }
+            ? { ...j, status: 'cancelled', pct: 0, stage: 'Cancelled' }
             : j
         ),
         batchRunning: false,

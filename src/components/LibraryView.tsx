@@ -128,10 +128,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
     }
     if (smartFilter.musicalKey !== 'ALL') parts.push(smartFilter.musicalKey);
     if (smartFilter.quality === 'lossless') parts.push('Lossless');
-    const name = parts.length > 0 ? `Smart · ${parts.join(' · ')}` : 'Moja Smart Playlista';
-    const pl = createSmartPlaylist(name, 'Utworzono z inteligentnych filtrów biblioteki', rules);
+    const name = parts.length > 0 ? `Smart · ${parts.join(' · ')}` : 'My Smart Playlist';
+    const pl = createSmartPlaylist(name, 'Created from smart library filters', rules);
     openPlaylist(pl.id);
-    pushToast('Zapisano Smart Playlistę', pl.name, 'success');
+    pushToast('Saved Smart Playlist', pl.name, 'success');
   };
 
   const filteredTracks = useMemo(() => {
@@ -424,7 +424,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
         <select
           value={eraFilter}
           onChange={(e) => setEraFilter(e.target.value)}
-          className="px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] outline-none"
+          className="px-3 py-2 vault-input text-xs"
         >
           <option value="ALL">All Eras</option>
           {ERA_STATIONS.map((era) => (
@@ -438,7 +438,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
-          className="px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] outline-none"
+          className="px-3 py-2 vault-input text-xs"
         >
           <option value="ALL">All Statuses</option>
           <option value="released">Released</option>
@@ -460,7 +460,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
           }`}
         >
           <SlidersHorizontal size={13.5} style={activeSmartFilterCount > 0 ? { color: 'var(--accent)' } : undefined} />
-          <span>Filtry</span>
+          <span>Filters</span>
           {activeSmartFilterCount > 0 && (
             <span className="font-mono text-[11px] tabular-nums" style={{ color: 'var(--accent)' }}>
               ({activeSmartFilterCount})
@@ -556,13 +556,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
 
             {/* Musical Key / Camelot */}
             <div className="flex items-center gap-1.5">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50">Tonacja</span>
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50">Key</span>
               <select
                 value={smartFilter.musicalKey}
                 onChange={(e) => setSmartFilter((p) => ({ ...p, musicalKey: e.target.value }))}
-                className="px-2.5 py-1 rounded-lg bg-[#141720] border border-white/[0.1] text-xs text-white outline-none"
+                className="px-2.5 py-1 vault-input text-xs"
               >
-                <option value="ALL">Wszystkie tonacje</option>
+                <option value="ALL">All Keys</option>
                 {musicalKeyOptions.map((k) => (
                   <option key={k.value} value={k.value}>
                     {k.label} ({k.count})
@@ -573,16 +573,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
 
             {/* Quality Tier */}
             <div className="flex items-center gap-1.5">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50">Jakość</span>
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50">Quality</span>
               <select
                 value={smartFilter.quality}
                 onChange={(e) => setSmartFilter((p) => ({ ...p, quality: e.target.value as QualityFilter }))}
-                className="px-2.5 py-1 rounded-lg bg-[#141720] border border-white/[0.1] text-xs text-white outline-none"
+                className="px-2.5 py-1 vault-input text-xs"
               >
-                <option value="ALL">Dowolna jakość</option>
+                <option value="ALL">Any Quality</option>
                 <option value="lossless">Lossless (FLAC / WAV)</option>
-                <option value="320k">Wysoka (320 kbps)</option>
-                <option value="low">Standard / Niska (&lt;300k)</option>
+                <option value="320k">High (320 kbps)</option>
+                <option value="low">Standard / Low (&lt;300k)</option>
               </select>
             </div>
           </div>
@@ -592,11 +592,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
             <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
-                  { id: 'missing-cover', label: 'Bez okładki' },
-                  { id: 'missing-lyrics', label: 'Bez .LRC' },
-                  { id: 'untagged', label: 'Bez tagów' },
-                  { id: 'has-stems', label: 'Ma AI Stems' },
-                  { id: 'has-cues', label: 'Ma Cue' },
+                  { id: 'missing-cover', label: 'Missing Cover' },
+                  { id: 'missing-lyrics', label: 'Missing .LRC' },
+                  { id: 'untagged', label: 'Untagged' },
+                  { id: 'has-stems', label: 'Has AI Stems' },
+                  { id: 'has-cues', label: 'Has Cues' },
                 ] as const
               ).map((flag) => {
                 const active = smartFilter.audit.includes(flag.id);
@@ -624,7 +624,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
                   onClick={() => setSmartFilter(DEFAULT_SMART_FILTER)}
                   className="px-2.5 py-1 rounded-lg text-[11px] text-white/60 hover:text-white hover:bg-white/[0.08] transition"
                 >
-                  Wyczyść filtry
+                  Clear Filters
                 </button>
               )}
               <button
@@ -633,7 +633,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] border border-white/[0.1] text-[11px] font-semibold text-white transition whitespace-nowrap"
               >
                 <Sparkles size={12} style={{ color: 'var(--accent)' }} />
-                Zapisz jako Smart Playlistę
+                Save as Smart Playlist
               </button>
             </div>
           </div>

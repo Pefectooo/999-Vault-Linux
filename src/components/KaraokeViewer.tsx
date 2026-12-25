@@ -35,6 +35,9 @@ import {
   Music,
   Users,
   Tag,
+  ListMusic,
+  GripVertical,
+  ListStart,
 } from 'lucide-react';
 import { audioEngine } from '../audio/AudioEngine';
 import { karaokeClock } from '../audio/KaraokeClock';
@@ -90,6 +93,7 @@ const VISUAL_MODES: Array<{ id: KaraokeVisualMode; label: string }> = [
 export const KaraokeViewer: React.FC = () => {
   const karaokeOpen = useUIStore((s) => s.karaokeOpen);
   const setKaraokeOpen = useUIStore((s) => s.setKaraokeOpen);
+  const setCinemaOpen = useUIStore((s) => s.setCinemaOpen);
   const setLyricCardModalOpen = useUIStore((s) => s.setLyricCardModalOpen);
   const openGeniusDrawer = useUIStore((s) => s.openGeniusDrawer);
   const openSongInfo = useUIStore((s) => s.openSongInfo);
@@ -112,6 +116,8 @@ export const KaraokeViewer: React.FC = () => {
   const lyricsLoading = usePlayerStore((s) => s.lyricsLoading);
   const togglePlayPause = usePlayerStore((s) => s.togglePlayPause);
   const playQueueAtIndex = usePlayerStore((s) => s.playQueueAtIndex);
+  const moveQueueItem = usePlayerStore((s) => s.moveQueueItem);
+  const moveToPlayNext = usePlayerStore((s) => s.moveToPlayNext);
   const next = usePlayerStore((s) => s.next);
   const previous = usePlayerStore((s) => s.previous);
   const toggleShuffle = usePlayerStore((s) => s.toggleShuffle);
@@ -149,12 +155,39 @@ export const KaraokeViewer: React.FC = () => {
   const [chapterInput, setChapterInput] = useState('');
   const [userScrolled, setUserScrolled] = useState(false);
   const [idleControls, setIdleControls] = useState(false);
+  const [upNextDragIdx, setUpNextDragIdx] = useState<number | null>(null);
+  const [upNextDropTarget, setUpNextDropTarget] = useState<{ idx: number; pos: 'before' | 'after' } | null>(null);
   // Zero-rerender: only updates when activeLineIndex or activeBreakId transitions
   const [focus, setFocus] = useState<{ lineIndex: number; breakId: string | null }>({
     lineIndex: -1,
     breakId: null,
   });
   const [timeDisplay, setTimeDisplay] = useState(0);
+
+  const effectiveCoverUrl = track ? getEffectiveCoverUrl(track) : null;
+  const [crossfadeCover, setCrossfadeCover] = useState<{
+    current: string | null;
+    previous: string | null;
+    fading: boolean;
+  }>({ current: effectiveCoverUrl, previous: null, fading: false });
+  const prevCoverRef = useRef<string | null>(effectiveCoverUrl);
+
+  useEffect(() => {
+    if (effectiveCoverUrl === prevCoverRef.current) return;
+    const oldUrl = prevCoverRef.current;
+    prevCoverRef.current = effectiveCoverUrl;
+    setCrossfadeCover({ current: effectiveCoverUrl, previous: oldUrl, fading: true });
+    const raf = window.requestAnimationFrame(() => {
+      setCrossfadeCover({ current: effectiveCoverUrl, previous: oldUrl, fading: false });
+    });
+    const timer = window.setTimeout(() => {
+      setCrossfadeCover({ current: effectiveCoverUrl, previous: null, fading: false });
+    }, 680);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [effectiveCoverUrl]);
 
   const viewerRootRef = useRef<HTMLDivElement | null>(null);
   const artworkRef = useRef<HTMLDivElement | null>(null);
@@ -516,32 +549,59 @@ export const KaraokeViewer: React.FC = () => {
   return (
     <div
       ref={viewerRootRef}
-      className="karaoke-fullscreen-root fixed inset-0 z-40 flex flex-col overflow-hidden bg-[#06070c] animate-slide-up"
+      className="karaoke-fullscreen-root fixed inset-0 z-40 flex flex-col overflow-hidden animate-slide-up"
+      style={{ background: 'var(--bg-base)' }}
     >
-      {/* Rich Layered Karaoke Background (never flat/blank) */}
-      {(bgStyle === 'blurred-cover' || bgStyle === 'cover-orbs' || bgStyle === 'vinyl-spotlight') && coverUrl && (
-        <div
-          className="pointer-events-none absolute inset-0 scale-125 transition-opacity duration-700"
-          style={{
-            opacity: bgStyle === 'vinyl-spotlight' ? coverBackdropAlpha * 0.6 : coverBackdropAlpha,
-            backgroundImage: `url(${coverUrl})`,
-            backgroundSize: 'cover',
-            backgroundPosition: 'center',
-            filter: `blur(${Math.max(42, karaoke.backdropBlurPx)}px) saturate(1.45) brightness(0.72)`,
-          }}
-        />
+      {/* Rich Layered Full-Bleed Background with 650ms Dual-Layer Cover Crossfade */}
+      {(bgStyle === 'blurred-cover' || bgStyle === 'cover-orbs' || bgStyle === 'vinyl-spotlight') && (
+        <>
+          {crossfadeCover.previous && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 scale-125 transition-opacity duration-[650ms] ease-out"
+              style={{
+                opacity: crossfadeCover.fading
+                  ? bgStyle === 'vinyl-spotlight'
+                    ? coverBackdropAlpha * 0.6
+                    : coverBackdropAlpha
+                  : 0,
+                backgroundImage: `url(${crossfadeCover.previous})`,
+                backgroundSize: 'cover',
+                backgroundPosition: 'center',
+                filter: `blur(${Math.max(44, karaoke.backdropBlurPx)}px) saturate(1.42) brightness(0.72)`,
+              }}
+            />
+          )}
+          {coverUrl && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 scale-125 transition-opacity duration-[650ms] ease-out"
+              style={{
+                opacity: crossfadeCover.fading
+                  ? 0
+                  : bgStyle === 'vinyl-spotlight'
+                    ? coverBackdropAlpha * 0.6
+                    : coverBackdropAlpha,
+                backgroundImage: `url(${coverUrl})`,
+                backgroundSize: 'cover',
+                backgroundPosition: 'center',
+                filter: `blur(${Math.max(44, karaoke.backdropBlurPx)}px) saturate(1.42) brightness(0.72)`,
+              }}
+            />
+          )}
+        </>
       )}
       {(bgStyle === 'audio-orbs' || bgStyle === 'cover-orbs' || bgStyle === 'dynamic-aura' || !coverUrl) &&
         bgStyle !== 'solid-obsidian' && (
-          <div className="pointer-events-none absolute inset-0 opacity-85">
+          <div className="pointer-events-none absolute inset-0 opacity-80">
             <AudioReactiveBackground />
           </div>
         )}
       {(bgStyle === 'gradient-mesh' || bgStyle === 'dynamic-aura' || (bgStyle === 'cover-orbs' && !coverUrl)) && (
         <div
-          className="pointer-events-none absolute inset-0 karaoke-mesh-bg opacity-70"
+          className="pointer-events-none absolute inset-0 karaoke-mesh-bg opacity-65"
           style={{
-            backgroundImage: `radial-gradient(circle at 24% 38%, color-mix(in srgb, ${eraAccent} 42%, transparent) 0%, transparent 56%), radial-gradient(circle at 76% 62%, color-mix(in srgb, var(--karaoke-accent) 34%, transparent) 0%, transparent 60%), linear-gradient(125deg, color-mix(in srgb, var(--karaoke-accent) 26%, #06070b) 0%, #07080d 48%, color-mix(in srgb, ${endStop} 18%, #06070b) 100%)`,
+            backgroundImage: `radial-gradient(ellipse 68% 68% at 22% 38%, color-mix(in srgb, ${eraAccent} 30%, transparent) 0%, color-mix(in srgb, ${eraAccent} 12%, transparent) 38%, transparent 72%), radial-gradient(ellipse 64% 64% at 78% 64%, color-mix(in srgb, var(--karaoke-accent) 24%, transparent) 0%, color-mix(in srgb, var(--karaoke-accent) 8%, transparent) 40%, transparent 74%), linear-gradient(125deg, color-mix(in srgb, var(--karaoke-accent) 18%, var(--bg-base)) 0%, var(--bg-base) 52%, color-mix(in srgb, ${endStop} 12%, var(--bg-base)) 100%)`,
           }}
         />
       )}
@@ -549,27 +609,42 @@ export const KaraokeViewer: React.FC = () => {
         <div
           className="pointer-events-none absolute inset-0"
           style={{
-            background: `radial-gradient(circle at 28% 44%, color-mix(in srgb, ${eraAccent} 36%, transparent) 0%, transparent 46%), radial-gradient(circle at 72% 52%, rgba(255,255,255,0.06) 0%, rgba(4,5,9,0.92) 68%)`,
+            background: `radial-gradient(ellipse 58% 62% at 24% 40%, color-mix(in srgb, ${eraAccent} 28%, transparent) 0%, color-mix(in srgb, ${eraAccent} 9%, transparent) 38%, transparent 70%), radial-gradient(circle at 72% 52%, rgba(255,255,255,0.04) 0%, color-mix(in srgb, var(--bg-base) 92%, transparent) 72%)`,
           }}
         />
       )}
+      {/* Unclipped full-bleed ambient artwork aura anchored behind the left cover panel */}
+      {bgStyle !== 'solid-obsidian' && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 transition-opacity duration-700"
+          style={{
+            opacity: track ? Math.min(0.85, coverGlowAlpha * 0.85) : 0.24,
+            background: `radial-gradient(ellipse 46% 52% at 20% 38%, color-mix(in srgb, ${eraAccent} 34%, transparent) 0%, color-mix(in srgb, var(--karaoke-accent) 20%, transparent) 24%, color-mix(in srgb, ${eraAccent} 9%, transparent) 46%, color-mix(in srgb, var(--karaoke-accent) 3%, transparent) 66%, transparent 86%)`,
+          }}
+        />
+      )}
+      {/* Multi-stop eased scrim tied to active theme base color */}
       <div
         className="pointer-events-none absolute inset-0"
         style={{
           background:
             bgStyle === 'solid-obsidian'
-              ? `rgba(5, 6, 9, ${Math.max(0.92, karaoke.bgDimOpacity)})`
-              : `radial-gradient(circle at 24% 40%, color-mix(in srgb, var(--karaoke-glow) 60%, transparent) 0%, rgba(6,7,11,${Math.min(0.76, karaoke.bgDimOpacity)}) 56%, rgba(4,5,8,${Math.min(0.88, karaoke.bgDimOpacity + 0.16)}) 100%)`,
+              ? `color-mix(in srgb, var(--bg-base) ${Math.round(Math.max(0.92, karaoke.bgDimOpacity) * 100)}%, transparent)`
+              : `radial-gradient(ellipse 92% 90% at 22% 38%, color-mix(in srgb, var(--karaoke-glow) 22%, transparent) 0%, color-mix(in srgb, var(--bg-base) ${Math.round(Math.min(0.54, karaoke.bgDimOpacity * 0.72) * 100)}%, transparent) 34%, color-mix(in srgb, var(--bg-base) ${Math.round(Math.min(0.76, karaoke.bgDimOpacity) * 100)}%, transparent) 66%, color-mix(in srgb, var(--bg-base) ${Math.round(Math.min(0.9, karaoke.bgDimOpacity + 0.14) * 100)}%, transparent) 100%)`,
         }}
       />
+      {/* Anti-banding micro-grain dither layer */}
+      <div className="vault-dither-overlay pointer-events-none absolute inset-0" />
 
       {/* Unified Top Control Strip */}
-      <div className="relative z-20 flex items-center justify-between px-6 md:px-8 py-3.5 border-b border-white/[0.07] bg-black/20 backdrop-blur-xl">
-        <div className="flex items-center gap-3 min-w-0">
-          <span className="px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-[0.16em] bg-white/[0.12] border border-white/[0.14] text-white">
+      <div className="relative z-20 flex items-center justify-between px-6 md:px-8 py-3.5 border-b border-white/[0.06] bg-black/15 backdrop-blur-xl">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="text-[11px] font-semibold uppercase tracking-[0.18em] text-white/85 whitespace-nowrap">
             Fullscreen Karaoke
           </span>
-          <span className="hidden sm:inline px-2.5 py-0.5 rounded-full text-[10px] font-medium bg-white/[0.06] text-white/70">
+          <span className="hidden sm:inline text-white/25">·</span>
+          <span className="hidden sm:inline text-[11px] font-medium text-white/55 truncate">
             {currentLyrics?.wordSynced
               ? 'Native Word-Sync'
               : currentLyrics?.synced
@@ -596,12 +671,12 @@ export const KaraokeViewer: React.FC = () => {
               title="Per-Song Sync Offset (Hotkeys: [ and ])"
             >
               <Clock size={13} />
-              <span className="font-mono text-[11px]">
+              <span className="font-mono text-[11px] tabular-nums">
                 {trackSyncOffsetMs > 0 ? `+${trackSyncOffsetMs}` : trackSyncOffsetMs}ms
               </span>
             </button>
             {timingOpen && (
-              <div className="absolute right-0 top-10 w-72 p-4 rounded-2xl border border-white/14 bg-[#0f121a]/96 backdrop-blur-2xl shadow-2xl z-30 space-y-3 animate-pop-in">
+              <div className="vault-popover absolute right-0 top-10 w-72 p-4 z-30 space-y-3 animate-pop-in">
                 <div className="flex items-center justify-between text-xs text-white/85">
                   <span className="font-semibold">Per-Song Sync Offset</span>
                   <button
@@ -724,24 +799,32 @@ export const KaraokeViewer: React.FC = () => {
           <div className="space-y-5 flex flex-col">
             <div className={`relative mx-auto w-full ${fsCoverMaxClass}`}>
               <div
-                aria-hidden="true"
-                className="pointer-events-none absolute -inset-6 rounded-full blur-3xl transition-opacity duration-700"
-                style={{
-                  background: `radial-gradient(circle, ${eraAccent} 0%, var(--karaoke-accent) 42%, transparent 72%)`,
-                  opacity: coverGlowAlpha * 0.72,
-                }}
-              />
-              <div
                 ref={artworkRef}
-                className="relative aspect-square w-full overflow-hidden bg-white/[0.06] border border-white/[0.14] flex items-center justify-center"
+                className="relative aspect-square w-full overflow-hidden bg-white/[0.05] border border-white/[0.12] flex items-center justify-center"
                 style={{
                   borderRadius: 'calc(var(--cover-radius, 14px) + 6px)',
-                  boxShadow: `0 28px 64px -18px rgba(0,0,0,0.86), 0 0 42px -16px color-mix(in srgb, ${eraAccent} ${Math.round(coverGlowAlpha * 100)}%, transparent)`,
-                  transition: 'transform 90ms linear',
+                  boxShadow: track
+                    ? `0 24px 56px -18px rgba(0,0,0,0.82), 0 0 36px -18px color-mix(in srgb, ${eraAccent} ${Math.round(coverGlowAlpha * 80)}%, transparent)`
+                    : '0 22px 48px -18px rgba(0,0,0,0.75)',
+                  transition: 'transform 90ms linear, box-shadow 500ms ease',
                   willChange: 'transform',
                 }}
               >
-                <TrackCover track={track} iconSize={64} loading="eager" />
+                {crossfadeCover.previous && (
+                  <img
+                    src={crossfadeCover.previous}
+                    alt=""
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 h-full w-full object-cover transition-opacity duration-[650ms] ease-out"
+                    style={{ opacity: crossfadeCover.fading ? 1 : 0 }}
+                  />
+                )}
+                <div
+                  className="relative h-full w-full transition-opacity duration-[650ms] ease-out"
+                  style={{ opacity: crossfadeCover.previous && crossfadeCover.fading ? 0 : 1 }}
+                >
+                  <TrackCover track={track} iconSize={64} loading="eager" />
+                </div>
               </div>
             </div>
 
@@ -954,7 +1037,7 @@ export const KaraokeViewer: React.FC = () => {
 
         {/* RIGHT COLUMN: Tabs + Highlight Mode Pills + Lyrics/UpNext/Notes/Credits */}
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-          <div className="shrink-0 px-6 md:px-10 py-3 border-b border-white/[0.05] flex flex-wrap items-center justify-between gap-3">
+          <div className="shrink-0 px-6 md:px-10 pt-3.5 pb-2 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-1 p-1 rounded-full bg-white/[0.06] border border-white/10">
               {(
                 [
@@ -1346,35 +1429,111 @@ export const KaraokeViewer: React.FC = () => {
             </div>
           )}
 
-          {/* UP NEXT TAB */}
+          {/* UP NEXT TAB (Interactive Drag-and-Drop Queue) */}
           {rightTab === 'up-next' && (
-            <div className="flex-1 overflow-y-auto no-scrollbar w-full px-6 md:px-10 py-6 pb-28 space-y-2.5">
-              <h2 className="text-xs font-bold uppercase tracking-[0.16em] text-white/55 mb-3">
-                Up Next ({upNextItems.length})
-              </h2>
+            <div className="flex-1 overflow-y-auto no-scrollbar w-full px-6 md:px-10 py-6 pb-28 space-y-2">
+              <div className="flex items-center justify-between mb-3">
+                <h2 className="text-xs font-bold uppercase tracking-[0.16em] text-white/55">
+                  Up Next ({upNextItems.length})
+                </h2>
+                {upNextItems.length > 0 && (
+                  <span className="text-[11px] font-mono text-white/40 tabular-nums">
+                    {formatDuration(upNextItems.reduce((acc, item) => acc + (item.track.duration || 0), 0))} remaining
+                  </span>
+                )}
+              </div>
               {upNextItems.length === 0 ? (
                 <p className="text-sm text-white/50 py-10">No upcoming tracks queued.</p>
               ) : (
-                upNextItems.map(({ track: t, idx }) => (
-                  <button
-                    key={`${t.id}-${idx}`}
-                    type="button"
-                    onClick={() => void playQueueAtIndex(idx)}
-                    className="w-full flex items-center gap-3.5 p-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.06] text-left transition"
-                  >
-                    <div className="w-11 h-11 rounded-lg overflow-hidden bg-white/10 shrink-0">
-                      <TrackCover track={t} iconSize={18} />
+                upNextItems.map(({ track: t, idx }) => {
+                  const isBefore = upNextDropTarget?.idx === idx && upNextDropTarget.pos === 'before';
+                  const isAfter = upNextDropTarget?.idx === idx && upNextDropTarget.pos === 'after';
+                  const isDragging = upNextDragIdx === idx;
+                  return (
+                    <div
+                      key={`${t.id}-${idx}`}
+                      draggable
+                      onDragStart={() => setUpNextDragIdx(idx)}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        if (upNextDragIdx === null || upNextDragIdx === idx) return;
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const pos: 'before' | 'after' =
+                          e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
+                        setUpNextDropTarget({ idx, pos });
+                      }}
+                      onDragLeave={() => {
+                        if (upNextDropTarget?.idx === idx) setUpNextDropTarget(null);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        if (upNextDragIdx !== null && upNextDragIdx !== idx) {
+                          const targetPos = upNextDropTarget?.pos ?? 'before';
+                          let dest = targetPos === 'after' ? idx + 1 : idx;
+                          if (upNextDragIdx < dest) dest -= 1;
+                          moveQueueItem(upNextDragIdx, Math.max(queueIndex + 1, dest));
+                        }
+                        setUpNextDragIdx(null);
+                        setUpNextDropTarget(null);
+                      }}
+                      onDragEnd={() => {
+                        setUpNextDragIdx(null);
+                        setUpNextDropTarget(null);
+                      }}
+                      className={`group relative flex items-center gap-3 p-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.06] transition ${
+                        isDragging ? 'opacity-40' : ''
+                      }`}
+                    >
+                      {isBefore && (
+                        <div
+                          className="pointer-events-none absolute -top-1 left-2 right-2 h-0.5 rounded-full"
+                          style={{ background: 'var(--karaoke-accent)' }}
+                        />
+                      )}
+                      {isAfter && (
+                        <div
+                          className="pointer-events-none absolute -bottom-1 left-2 right-2 h-0.5 rounded-full"
+                          style={{ background: 'var(--karaoke-accent)' }}
+                        />
+                      )}
+                      <GripVertical
+                        size={14}
+                        className="text-white/25 group-hover:text-white/60 cursor-grab shrink-0"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void playQueueAtIndex(idx)}
+                        className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                      >
+                        <div className="w-11 h-11 rounded-lg overflow-hidden bg-white/10 shrink-0">
+                          <TrackCover track={t} iconSize={18} />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-semibold text-white truncate">{t.title}</div>
+                          <div className="text-xs text-white/55 truncate">
+                            {t.artist}
+                            {t.eraCode ? ` • ${t.eraCode}` : ''}
+                          </div>
+                        </div>
+                      </button>
+                      {idx > queueIndex + 1 && (
+                        <VaultTooltip label="Move to Play Next">
+                          <button
+                            type="button"
+                            onClick={() => moveToPlayNext(idx)}
+                            className="opacity-0 group-hover:opacity-100 p-1.5 rounded-lg text-white/55 hover:text-white hover:bg-white/10 transition"
+                            aria-label="Move to Play Next"
+                          >
+                            <ListStart size={14} />
+                          </button>
+                        </VaultTooltip>
+                      )}
+                      <span className="text-xs font-mono text-white/45 tabular-nums shrink-0">
+                        {formatDuration(t.duration)}
+                      </span>
                     </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="text-sm font-semibold text-white truncate">{t.title}</div>
-                      <div className="text-xs text-white/55 truncate">
-                        {t.artist}
-                        {t.eraCode ? ` • ${t.eraCode}` : ''}
-                      </div>
-                    </div>
-                    <span className="text-xs font-mono text-white/45">{formatDuration(t.duration)}</span>
-                  </button>
-                ))
+                  );
+                })
               )}
             </div>
           )}
@@ -2037,7 +2196,7 @@ export const KaraokeViewer: React.FC = () => {
 
         {/* Live Full Karaoke Studio Style Drawer */}
         {customizeOpen && (
-          <aside className="w-[340px] shrink-0 border-l border-white/10 bg-black/75 backdrop-blur-2xl overflow-y-auto p-4 pb-6 animate-pop-in">
+          <aside className="vault-glass w-[340px] shrink-0 border-l border-white/10 overflow-y-auto p-4 pb-6 animate-pop-in">
             <KaraokeStudioControls compact />
           </aside>
         )}
@@ -2094,14 +2253,14 @@ export const KaraokeViewer: React.FC = () => {
                   </div>
                 </div>
                 {track && (
-                  <VaultTooltip label={track.isFavorite ? 'Usuń z ulubionych' : 'Dodaj do ulubionych'}>
+                  <VaultTooltip label={track.isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}>
                     <button
                       type="button"
                       onClick={() => toggleFavorite(track.id)}
                       className={`p-1.5 rounded-lg hover:bg-white/[0.08] transition shrink-0 ml-0.5 ${
                         track.isFavorite ? 'text-rose-400' : 'text-white/45 hover:text-rose-300'
                       }`}
-                      aria-label="Ulubione"
+                      aria-label={track.isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}
                     >
                       <Heart size={14} fill={track.isFavorite ? 'currentColor' : 'none'} />
                     </button>
@@ -2127,17 +2286,17 @@ export const KaraokeViewer: React.FC = () => {
                       <Shuffle size={13.5} />
                     </button>
                   </VaultTooltip>
-                  <VaultTooltip label="Poprzedni utwór" shortcut="Shift+←">
+                  <VaultTooltip label="Previous Track" shortcut="Shift+←">
                     <button
                       type="button"
                       onClick={() => void previous()}
                       className="p-1 rounded-full text-white/75 hover:text-white hover:bg-white/[0.08] transition"
-                      aria-label="Poprzedni"
+                      aria-label="Previous Track"
                     >
                       <SkipBack size={15.5} fill="currentColor" />
                     </button>
                   </VaultTooltip>
-                  <VaultTooltip label={isPlaying ? 'Pauza' : 'Odtwarzaj'} shortcut="Spacja">
+                  <VaultTooltip label={isPlaying ? 'Pause' : 'Play'} shortcut="Space">
                     <button
                       type="button"
                       onClick={() => void togglePlayPause()}
@@ -2147,22 +2306,22 @@ export const KaraokeViewer: React.FC = () => {
                       style={{
                         boxShadow: '0 4px 18px -2px rgba(255,255,255,0.24), 0 0 16px -4px var(--accent-glow)',
                       }}
-                      aria-label={isPlaying ? 'Pauza' : 'Odtwarzaj'}
+                      aria-label={isPlaying ? 'Pause' : 'Play'}
                     >
                       {isPlaying ? <Pause size={15} fill="currentColor" /> : <Play size={15} fill="currentColor" className="ml-0.5" />}
                     </button>
                   </VaultTooltip>
-                  <VaultTooltip label="Następny utwór" shortcut="Shift+→">
+                  <VaultTooltip label="Next Track" shortcut="Shift+→">
                     <button
                       type="button"
                       onClick={() => void next()}
                       className="p-1 rounded-full text-white/75 hover:text-white hover:bg-white/[0.08] transition"
-                      aria-label="Następny"
+                      aria-label="Next Track"
                     >
                       <SkipForward size={15.5} fill="currentColor" />
                     </button>
                   </VaultTooltip>
-                  <VaultTooltip label={`Powtarzanie: ${repeat}`} shortcut="R">
+                  <VaultTooltip label={`Repeat: ${repeat}`} shortcut="R">
                     <button
                       type="button"
                       onClick={() => {
@@ -2173,7 +2332,7 @@ export const KaraokeViewer: React.FC = () => {
                       }}
                       className="p-1 rounded-lg hover:bg-white/[0.08] transition"
                       style={{ color: repeat !== 'off' ? 'var(--accent)' : 'rgba(255,255,255,0.48)' }}
-                      aria-label="Powtarzanie"
+                      aria-label="Repeat"
                     >
                       {repeat === 'one' ? <Repeat1 size={13.5} /> : <Repeat size={13.5} />}
                     </button>
@@ -2182,15 +2341,15 @@ export const KaraokeViewer: React.FC = () => {
                 <WaveformSeekbar variant={dock.isUltraSlim ? 'slim' : 'default'} />
               </div>
 
-              {/* Right Zone: Volume + S+R + Quote Card (exit button stays cleanly at top-right) */}
+              {/* Right Zone: Volume + Cinema Visualizer + Up Next Queue (deduplicated from top strip) */}
               <div className="flex items-center justify-end gap-2 shrink-0 justify-self-end w-full">
                 <div className="hidden md:flex items-center gap-1.5 mr-1">
-                  <VaultTooltip label={muted ? 'Wyłącz wyciszenie' : 'Wycisz'} shortcut="M">
+                  <VaultTooltip label={muted ? 'Unmute' : 'Mute'} shortcut="M">
                     <button
                       type="button"
                       onClick={toggleMute}
                       className="p-1 rounded-lg text-white/60 hover:text-white hover:bg-white/[0.08] transition"
-                      aria-label="Wycisz"
+                      aria-label={muted ? 'Unmute' : 'Mute'}
                     >
                       {muted || volume === 0 ? <VolumeX size={14} /> : <Volume2 size={14} />}
                     </button>
@@ -2203,20 +2362,36 @@ export const KaraokeViewer: React.FC = () => {
                     value={muted ? 0 : volume}
                     onChange={(e) => setVolume(parseFloat(e.target.value))}
                     className="vault-slider w-16 xl:w-20"
-                    aria-label="Głośność"
+                    aria-label="Volume"
                   />
                 </div>
 
-                <SlowedReverbControl compact popoverAlign="right" />
-
-                <VaultTooltip label="Generator kart z cytatem tekstu">
+                <VaultTooltip label="Switch to Cinema Visualizer" shortcut="V">
                   <button
                     type="button"
-                    onClick={() => setLyricCardModalOpen(true)}
+                    onClick={() => {
+                      setKaraokeOpen(false);
+                      setCinemaOpen(true);
+                    }}
                     className="p-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.15] text-white/85 transition"
-                    aria-label="Karta cytatu"
+                    aria-label="Cinema Visualizer"
                   >
-                    <ImagePlus size={14.5} />
+                    <Disc3 size={14.5} />
+                  </button>
+                </VaultTooltip>
+
+                <VaultTooltip label={rightTab === 'up-next' ? 'Back to Lyrics' : 'Show Up Next Queue'}>
+                  <button
+                    type="button"
+                    onClick={() => setRightTab((t) => (t === 'up-next' ? 'lyrics' : 'up-next'))}
+                    className={`p-1.5 rounded-lg transition ${
+                      rightTab === 'up-next'
+                        ? 'bg-white text-black'
+                        : 'bg-white/[0.07] hover:bg-white/[0.15] text-white/85'
+                    }`}
+                    aria-label="Up Next Queue"
+                  >
+                    <ListMusic size={14.5} />
                   </button>
                 </VaultTooltip>
               </div>

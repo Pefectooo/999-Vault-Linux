@@ -205,7 +205,7 @@ export const StudioFxModal: React.FC = () => {
         exportFormat
       );
       if (savedPath) {
-        pushToast(`Wyeksportowano (${exportFormat.toUpperCase()})`, savedPath, 'success');
+        pushToast(`Exported (${exportFormat.toUpperCase()})`, savedPath, 'success');
       }
     } catch (err) {
       pushToast(
@@ -227,7 +227,7 @@ export const StudioFxModal: React.FC = () => {
         if (e.target === e.currentTarget && !exporting) close();
       }}
     >
-      <div className="animate-pop-in w-full max-w-4xl max-h-[90vh] flex flex-col rounded-2xl bg-[#0e1017] border border-white/[0.1] shadow-2xl overflow-hidden">
+      <div className="animate-pop-in w-full max-w-4xl max-h-[90vh] flex flex-col vault-modal overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-white/[0.08]">
           <div className="min-w-0">
@@ -503,8 +503,8 @@ export const StudioFxModal: React.FC = () => {
               <div className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.08]">
                 {(
                   [
-                    { id: 'mix', label: 'Aktywny Miks', needsStems: false },
-                    { id: 'clean-vocal', label: 'Czysty Wokal', needsStems: true },
+                    { id: 'mix', label: 'Active Mix', needsStems: false },
+                    { id: 'clean-vocal', label: 'Clean Vocals', needsStems: true },
                     { id: 'instrumental', label: 'Instrumental', needsStems: true },
                   ] as const
                 ).map((src) => {
@@ -518,9 +518,9 @@ export const StudioFxModal: React.FC = () => {
                       onClick={() => setExportSource(src.id)}
                       title={
                         disabled
-                          ? 'Najpierw wyizoluj utwór w AI Vocal Isolator powyżej'
+                          ? 'Isolate this track in AI Vocal Isolator above first'
                           : src.id === 'clean-vocal'
-                            ? 'Eksportuje sterylny wokal z wbudowanym Vocal Cleaner DSP (+ AI De-Reverb jeśli aktywny)'
+                            ? 'Exports sterile vocals with Vocal Cleaner DSP (+ AI De-Reverb if enabled)'
                             : undefined
                       }
                       className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition whitespace-nowrap disabled:opacity-35 ${
@@ -574,7 +574,7 @@ export const StudioFxModal: React.FC = () => {
                 >
                   <Download size={14} />
                   <span>
-                    Eksportuj {exportFormat.toUpperCase()}
+                    Export {exportFormat.toUpperCase()}
                   </span>
                 </button>
               </div>

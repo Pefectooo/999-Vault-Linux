@@ -40,7 +40,7 @@ interface LoadedDeckInfo {
 }
 
 const CLEANER_LEVELS: Array<{ id: VocalCleanerLevel; label: string }> = [
-  { id: 'light', label: 'Lekki' },
+  { id: 'light', label: 'Light' },
   { id: 'studio', label: 'Studio' },
   { id: 'ultra', label: 'Ultra Dry' },
 ];
@@ -72,14 +72,14 @@ export const MashupStudioView: React.FC = () => {
 
   const [vocalInfo, setVocalInfo] = useState<LoadedDeckInfo>({
     trackId: '',
-    sourceLabel: 'Nie załadowano',
+    sourceLabel: 'Not loaded',
     usedStem: false,
     loading: false,
     error: null,
   });
   const [instInfo, setInstInfo] = useState<LoadedDeckInfo>({
     trackId: '',
-    sourceLabel: 'Nie załadowano',
+    sourceLabel: 'Not loaded',
     usedStem: false,
     loading: false,
     error: null,
@@ -159,11 +159,11 @@ export const MashupStudioView: React.FC = () => {
 
     if (!track) {
       eng.clearDeck(deck);
-      setInfo({ trackId: '', sourceLabel: 'Nie załadowano', usedStem: false, loading: false, error: null });
+      setInfo({ trackId: '', sourceLabel: 'Not loaded', usedStem: false, loading: false, error: null });
       return;
     }
 
-    setInfo({ trackId: track.id, sourceLabel: 'Wczytywanie...', usedStem: false, loading: true, error: null });
+    setInfo({ trackId: track.id, sourceLabel: 'Loading...', usedStem: false, loading: true, error: null });
     try {
       const cached = await vaultApi.stems.checkCached(
         track.filePath,
@@ -173,17 +173,17 @@ export const MashupStudioView: React.FC = () => {
       );
 
       let audioUrl = vaultApi.toAudioUrl(track.filePath);
-      let sourceLabel = 'Pełny plik (brak stemu AI w cache)';
+      let sourceLabel = 'Full track (no cached AI stem)';
       let usedStem = false;
 
       if (deck === 'vocal') {
         if (cached.cached && cached.dryVocalsPath) {
           audioUrl = vaultApi.toAudioUrl(cached.dryVocalsPath);
-          sourceLabel = 'AI Stem · Czysty Wokal (De-Reverb)';
+          sourceLabel = 'AI Stem · Dry Vocals (De-Reverb)';
           usedStem = true;
         } else if (cached.cached && cached.vocalsPath) {
           audioUrl = vaultApi.toAudioUrl(cached.vocalsPath);
-          sourceLabel = `AI Stem · Wokal (${cached.performanceMode ?? 'cache'})`;
+          sourceLabel = `AI Stem · Vocals (${cached.performanceMode ?? 'cache'})`;
           usedStem = true;
         }
       } else if (cached.cached && cached.instrumentalPath) {
@@ -198,7 +198,7 @@ export const MashupStudioView: React.FC = () => {
     } catch (err) {
       setInfo({
         trackId: track.id,
-        sourceLabel: 'Błąd wczytywania',
+        sourceLabel: 'Load failed',
         usedStem: false,
         loading: false,
         error: err instanceof Error ? err.message : String(err),
@@ -246,8 +246,8 @@ export const MashupStudioView: React.FC = () => {
   const handleAutoMatchBpm = () => {
     if (!vocalTrack?.bpm || !instTrack?.bpm) {
       pushToast(
-        'Brak danych BPM',
-        'Oba utwory muszą mieć zapisane BPM (możesz je też wyregulować ręcznie suwakiem).',
+        'Missing BPM data',
+        'Both tracks need BPM metadata (or adjust tempo manually with the slider).',
         'info'
       );
       return;
@@ -263,8 +263,8 @@ export const MashupStudioView: React.FC = () => {
       },
     }));
     pushToast(
-      'BPM zsynchronizowane',
-      `Wokal (${vocalTrack.bpm} BPM) dopasowany do bitu (${instTrack.bpm} BPM) → ${(baseRate * 100).toFixed(1)}%`,
+      'BPM synced',
+      `Vocals (${vocalTrack.bpm} BPM) matched to beat (${instTrack.bpm} BPM) → ${(baseRate * 100).toFixed(1)}%`,
       'success'
     );
   };
@@ -301,9 +301,9 @@ export const MashupStudioView: React.FC = () => {
       if (res.status === 'ready') {
         void refreshCacheEntries();
         await loadDeck(deck, target);
-        pushToast('AI Stems gotowe', `Załadowano wyizolowany stem dla: ${target.title}`, 'success');
+        pushToast('AI Stems ready', `Loaded isolated stem for: ${target.title}`, 'success');
       } else if (res.error) {
-        pushToast('Błąd AI Stems', res.error, 'error');
+        pushToast('AI Stems error', res.error, 'error');
       }
     } finally {
       setSeparatingDeck(null);
@@ -313,7 +313,7 @@ export const MashupStudioView: React.FC = () => {
   const handleExportMashup = async () => {
     const eng = engineRef.current;
     if (!eng) return;
-    setExportState({ busy: true, pct: 5, stage: 'Start renderowania...' });
+    setExportState({ busy: true, pct: 5, stage: 'Starting render...' });
     try {
       const wav = await eng.renderMashupToWav((pct, stage) =>
         setExportState({ busy: true, pct, stage })
@@ -323,10 +323,10 @@ export const MashupStudioView: React.FC = () => {
       const defaultName = `${nameA} x ${nameB} (Mashup)`;
       const savedPath = await vaultApi.dialogs.saveAudioFile(defaultName, wav, exportFormat);
       if (savedPath) {
-        pushToast('Mashup wyeksportowany', savedPath, 'success');
+        pushToast('Mashup exported', savedPath, 'success');
       }
     } catch (err) {
-      pushToast('Błąd eksportu Mashup', err instanceof Error ? err.message : String(err), 'error');
+      pushToast('Mashup export failed', err instanceof Error ? err.message : String(err), 'error');
     } finally {
       setExportState({ busy: false, pct: 0, stage: '' });
     }
@@ -355,7 +355,7 @@ export const MashupStudioView: React.FC = () => {
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-white">Mashup Studio</h1>
           <p className="text-sm text-[var(--text-secondary)] mt-1">
-            Miksuj wokal z jednego utworu z bitem z innego — z synchronizacją BPM, wyrównaniem w milisekundach i eksportem FLAC / MP3 / WAV.
+            Mix vocals from one track with the beat from another — with BPM sync, millisecond offset nudge, and FLAC / MP3 / WAV export.
           </p>
         </div>
 
@@ -371,7 +371,7 @@ export const MashupStudioView: React.FC = () => {
           <div className="leading-tight">
             <div className="font-semibold text-white">{keyCompat.label}</div>
             <div className="text-[11px] text-[var(--text-muted)] font-mono tabular-nums">
-              Wokal: {vocalTrack?.musicalKey ?? '—'} {keyCompat.camelotA ? `(${keyCompat.camelotA})` : ''} · Bit:{' '}
+              Vocals: {vocalTrack?.musicalKey ?? '—'} {keyCompat.camelotA ? `(${keyCompat.camelotA})` : ''} · Beat:{' '}
               {instTrack?.musicalKey ?? '—'} {keyCompat.camelotB ? `(${keyCompat.camelotB})` : ''}
             </div>
           </div>
@@ -389,7 +389,7 @@ export const MashupStudioView: React.FC = () => {
               </div>
               <div className="min-w-0">
                 <div className="text-xs font-bold uppercase tracking-wider text-fuchsia-300">
-                  Deck A · Wokal (Acapella)
+                  Deck A · Vocals (Acapella)
                 </div>
                 <div className="text-[11px] text-[var(--text-muted)] truncate">{vocalInfo.sourceLabel}</div>
               </div>
@@ -403,7 +403,7 @@ export const MashupStudioView: React.FC = () => {
                 className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-fuchsia-500/20 hover:bg-fuchsia-500/30 border border-fuchsia-400/35 text-fuchsia-200 transition whitespace-nowrap shrink-0 disabled:opacity-45"
               >
                 {separatingDeck === 'vocal' ? <Loader2 size={12} className="animate-spin" /> : <Wand2 size={12} />}
-                Wyizoluj Wokal AI
+                Isolate Vocals AI
               </button>
             )}
           </div>
@@ -418,8 +418,8 @@ export const MashupStudioView: React.FC = () => {
                 type="text"
                 value={vocalSearch}
                 onChange={(e) => setVocalSearch(e.target.value)}
-                placeholder="Filtruj listę utworów..."
-                className="w-full px-2.5 py-1 rounded-lg bg-black/30 border border-white/[0.08] text-xs text-white placeholder:text-white/35 outline-none focus:border-fuchsia-400/60"
+                placeholder="Filter track list..."
+                className="w-full px-2.5 py-1 vault-input text-xs"
               />
               <select
                 value={vocalTrackId}
@@ -427,7 +427,7 @@ export const MashupStudioView: React.FC = () => {
                   setBpmAutoMatched(false);
                   setVocalTrackId(e.target.value);
                 }}
-                className="w-full px-2.5 py-1.5 rounded-lg bg-[#0d1018] border border-white/[0.1] text-xs text-white outline-none focus:border-fuchsia-400/60"
+                className="w-full px-2.5 py-1.5 vault-input text-xs"
               >
                 {filteredVocalTracks.map((t) => (
                   <option key={t.id} value={t.id}>
@@ -447,7 +447,7 @@ export const MashupStudioView: React.FC = () => {
           {/* Deck A Controls */}
           <div className="space-y-3 pt-1 border-t border-white/[0.07]">
             <div className="flex items-center justify-between gap-3">
-              <span className="text-xs text-[var(--text-secondary)]">Głośność wokalu</span>
+              <span className="text-xs text-[var(--text-secondary)]">Vocal Volume</span>
               <div className="flex items-center gap-2 flex-1 max-w-[240px]">
                 <button
                   type="button"
@@ -505,7 +505,7 @@ export const MashupStudioView: React.FC = () => {
             </div>
 
             <div className="flex items-center justify-between gap-3">
-              <span className="text-xs text-[var(--text-secondary)]">Transpozycja (Pitch)</span>
+              <span className="text-xs text-[var(--text-secondary)]">Pitch Shift</span>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
@@ -544,7 +544,7 @@ export const MashupStudioView: React.FC = () => {
                 }`}
               >
                 <Sparkles size={12} />
-                Oczyszczanie wokalu: {params.vocalCleaner.enabled ? 'WŁ.' : 'WYŁ.'}
+                Vocal Cleaner: {params.vocalCleaner.enabled ? 'ON' : 'OFF'}
               </button>
 
               {params.vocalCleaner.enabled && (
@@ -583,7 +583,7 @@ export const MashupStudioView: React.FC = () => {
               </div>
               <div className="min-w-0">
                 <div className="text-xs font-bold uppercase tracking-wider text-sky-300">
-                  Deck B · Bit (Instrumental)
+                  Deck B · Beat (Instrumental)
                 </div>
                 <div className="text-[11px] text-[var(--text-muted)] truncate">{instInfo.sourceLabel}</div>
               </div>
@@ -597,7 +597,7 @@ export const MashupStudioView: React.FC = () => {
                 className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/35 text-sky-200 transition whitespace-nowrap shrink-0 disabled:opacity-45"
               >
                 {separatingDeck === 'inst' ? <Loader2 size={12} className="animate-spin" /> : <Wand2 size={12} />}
-                Wyizoluj Bit AI
+                Isolate Beat AI
               </button>
             )}
           </div>
@@ -612,8 +612,8 @@ export const MashupStudioView: React.FC = () => {
                 type="text"
                 value={instSearch}
                 onChange={(e) => setInstSearch(e.target.value)}
-                placeholder="Filtruj listę bitów..."
-                className="w-full px-2.5 py-1 rounded-lg bg-black/30 border border-white/[0.08] text-xs text-white placeholder:text-white/35 outline-none focus:border-sky-400/60"
+                placeholder="Filter beat list..."
+                className="w-full px-2.5 py-1 vault-input text-xs"
               />
               <select
                 value={instTrackId}
@@ -621,7 +621,7 @@ export const MashupStudioView: React.FC = () => {
                   setBpmAutoMatched(false);
                   setInstTrackId(e.target.value);
                 }}
-                className="w-full px-2.5 py-1.5 rounded-lg bg-[#0d1018] border border-white/[0.1] text-xs text-white outline-none focus:border-sky-400/60"
+                className="w-full px-2.5 py-1.5 vault-input text-xs"
               >
                 {filteredInstTracks.map((t) => (
                   <option key={t.id} value={t.id}>
@@ -641,7 +641,7 @@ export const MashupStudioView: React.FC = () => {
           {/* Deck B Controls */}
           <div className="space-y-3 pt-1 border-t border-white/[0.07]">
             <div className="flex items-center justify-between gap-3">
-              <span className="text-xs text-[var(--text-secondary)]">Głośność bitu</span>
+              <span className="text-xs text-[var(--text-secondary)]">Beat Volume</span>
               <div className="flex items-center gap-2 flex-1 max-w-[240px]">
                 <button
                   type="button"
@@ -698,7 +698,7 @@ export const MashupStudioView: React.FC = () => {
             </div>
 
             <div className="flex items-center justify-between gap-3">
-              <span className="text-xs text-[var(--text-secondary)]">Transpozycja (Pitch)</span>
+              <span className="text-xs text-[var(--text-secondary)]">Pitch Shift</span>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
@@ -722,7 +722,7 @@ export const MashupStudioView: React.FC = () => {
 
             {/* Instrumental Filter (High-Cut to make room for vocals) */}
             <div className="flex items-center justify-between gap-3 pt-2 border-t border-white/[0.06]">
-              <span className="text-xs text-[var(--text-secondary)]">Low-Pass bitu (miejsce na wokal)</span>
+              <span className="text-xs text-[var(--text-secondary)]">Beat Low-Pass (vocal space)</span>
               <div className="flex items-center gap-2 flex-1 max-w-[240px]">
                 <input
                   type="range"
@@ -753,7 +753,7 @@ export const MashupStudioView: React.FC = () => {
           {/* Beat-Grid Millisecond Offset Nudger */}
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="text-[var(--text-secondary)] font-medium">Przesunięcie wokalu (Offset)</span>
+              <span className="text-[var(--text-secondary)] font-medium">Vocal Offset</span>
               <span className="font-mono tabular-nums text-white font-semibold">
                 {params.vocalOffsetMs > 0 ? `+${params.vocalOffsetMs}` : params.vocalOffsetMs} ms
               </span>
@@ -804,7 +804,7 @@ export const MashupStudioView: React.FC = () => {
                 disabled={vocalInfo.loading || instInfo.loading || (!vocalTrack && !instTrack)}
                 onClick={() => void handleTogglePlay()}
                 className="w-11 h-11 rounded-full bg-white text-black flex items-center justify-center hover:scale-105 active:scale-95 transition disabled:opacity-40"
-                aria-label={isPlaying ? 'Pauza' : 'Odtwórz Mashup'}
+                aria-label={isPlaying ? 'Pause' : 'Play Mashup'}
               >
                 {isPlaying ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" className="ml-0.5" />}
               </button>
@@ -845,11 +845,11 @@ export const MashupStudioView: React.FC = () => {
           {/* Master Crossfader & Export */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between text-xs">
-              <span className="text-fuchsia-300 font-semibold">Wokal</span>
+              <span className="text-fuchsia-300 font-semibold">Vocals</span>
               <span className="text-[11px] text-white/50 flex items-center gap-1">
                 <ArrowLeftRight size={11} /> Crossfader
               </span>
-              <span className="text-sky-300 font-semibold">Bit</span>
+              <span className="text-sky-300 font-semibold">Beat</span>
             </div>
             <input
               type="range"
@@ -864,7 +864,7 @@ export const MashupStudioView: React.FC = () => {
               <select
                 value={exportFormat}
                 onChange={(e) => setExportFormat(e.target.value as AudioExportFormat)}
-                className="px-2.5 py-2 rounded-xl bg-[#0d1018] border border-white/[0.12] text-xs font-semibold text-white outline-none"
+                className="px-2.5 py-2 vault-input text-xs font-semibold"
               >
                 <option value="flac">FLAC (Lossless)</option>
                 <option value="mp3">MP3 (320 kbps)</option>
@@ -878,7 +878,7 @@ export const MashupStudioView: React.FC = () => {
                 style={{ background: 'var(--accent)', color: '#0a0b0f' }}
               >
                 {exportState.busy ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
-                {exportState.busy ? `${exportState.pct}% · ${exportState.stage}` : 'Eksportuj Mashup'}
+                {exportState.busy ? `${exportState.pct}% · ${exportState.stage}` : 'Export Mashup'}
               </button>
             </div>
           </div>

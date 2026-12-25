@@ -129,8 +129,13 @@ export const VaultTooltip: React.FC<VaultTooltipProps> = ({
         createPortal(
           <div
             role="tooltip"
-            className={`pointer-events-none fixed z-[220] flex items-center gap-2 rounded-lg border border-white/[0.14] bg-[#0b0d14]/95 px-2.5 py-1.5 text-[11px] font-medium text-white shadow-[0_12px_32px_rgba(0,0,0,0.65)] backdrop-blur-xl whitespace-nowrap transition-opacity duration-100 ${transformClass}`}
-            style={{ left: coords.x, top: coords.y }}
+            className={`pointer-events-none fixed z-[220] flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium text-white shadow-[0_12px_32px_rgba(0,0,0,0.65)] backdrop-blur-xl whitespace-nowrap transition-opacity duration-100 ${transformClass}`}
+            style={{
+              left: coords.x,
+              top: coords.y,
+              background: 'color-mix(in srgb, var(--bg-elevated) 94%, transparent)',
+              borderColor: 'var(--border-strong)',
+            }}
           >
             <span>{label}</span>
             {shortcut && (

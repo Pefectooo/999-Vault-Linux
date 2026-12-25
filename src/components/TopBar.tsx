@@ -18,13 +18,13 @@ import { VaultTooltip } from './VaultTooltip';
 import type { ActiveView } from '../types';
 
 const NAV_TABS: Array<{ id: ActiveView; label: string; icon: React.ReactNode }> = [
-  { id: 'home', label: 'Start', icon: <Home size={14} /> },
-  { id: 'library', label: 'Biblioteka', icon: <Library size={14} /> },
+  { id: 'home', label: 'Home', icon: <Home size={14} /> },
+  { id: 'library', label: 'Library', icon: <Library size={14} /> },
   { id: 'stems-vault', label: 'Stems', icon: <Mic2 size={14} /> },
   { id: 'mashup', label: 'Mashup', icon: <Layers size={14} /> },
   { id: 'tracker', label: 'Tracker', icon: <CalendarClock size={14} /> },
   { id: 'radio', label: 'Radio', icon: <Radio size={14} /> },
-  { id: 'stats', label: 'Staty', icon: <BarChart3 size={14} /> },
+  { id: 'stats', label: 'Stats', icon: <BarChart3 size={14} /> },
 ];
 
 export const TopBar: React.FC = () => {
@@ -46,18 +46,18 @@ export const TopBar: React.FC = () => {
 
   const handleImport = async () => {
     const added = await addFoldersAndScan();
-    if (added > 0) pushToast('Biblioteka przeskanowana', `Dodano ${added} folder(ów)`, 'success');
+    if (added > 0) pushToast('Library Scanned', `Added ${added} folder(s)`, 'success');
   };
 
   return (
     <header
-      className={`theme-surface shrink-0 px-4 md:px-5 border-b border-white/[0.06] flex items-center justify-between gap-3 z-20 select-none ${
+      className={`theme-surface shrink-0 px-4 md:px-5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 z-20 select-none ${
         isCompact || isMinimal ? 'h-[48px]' : 'h-[58px]'
       }`}
       style={{
-        background: 'rgba(10, 11, 15, 0.56)',
-        backdropFilter: 'blur(26px) saturate(1.32)',
-        WebkitBackdropFilter: 'blur(26px) saturate(1.32)',
+        background: 'color-mix(in srgb, var(--bg-elevated) 62%, transparent)',
+        backdropFilter: 'blur(var(--glass-blur, 26px)) saturate(1.32)',
+        WebkitBackdropFilter: 'blur(var(--glass-blur, 26px)) saturate(1.32)',
       }}
     >
       {/* Left: Crisp Minimalist Wordmark */}
@@ -77,7 +77,7 @@ export const TopBar: React.FC = () => {
 
       {/* Center: Clear Labeled Navigation Bar with Instant Tooltips */}
       <nav
-        aria-label="Nawigacja główna"
+        aria-label="Primary Navigation"
         className="flex items-center gap-0.5 p-1 rounded-full bg-white/[0.045] backdrop-blur-xl border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] overflow-x-auto max-w-full"
       >
         {NAV_TABS.map((tab) => {
@@ -113,18 +113,18 @@ export const TopBar: React.FC = () => {
 
       {/* Right: Shortcuts Help, Command Palette & Import Audio */}
       <div className="flex items-center gap-1.5 shrink-0">
-        <VaultTooltip label="Ściągawka skrótów klawiszowych" shortcut="?" placement="bottom">
+        <VaultTooltip label="Keyboard Shortcuts Guide" shortcut="?" placement="bottom">
           <button
             type="button"
             onClick={() => setShortcutsModalOpen(true)}
             className="p-2 rounded-full bg-white/[0.05] hover:bg-white/[0.11] border border-white/[0.08] text-white/65 hover:text-white transition shrink-0"
-            aria-label="Skróty klawiszowe"
+            aria-label="Keyboard Shortcuts"
           >
             <HelpCircle size={14} />
           </button>
         </VaultTooltip>
 
-        <VaultTooltip label="Paleta komend i szybkie wyszukiwanie" shortcut="Ctrl+K" placement="bottom">
+        <VaultTooltip label="Command Palette & Quick Search" shortcut="Ctrl+K" placement="bottom">
           <button
             type="button"
             onClick={() => setCommandSearchOpen(true)}
@@ -133,7 +133,7 @@ export const TopBar: React.FC = () => {
             } rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-white/70 hover:text-white text-xs transition`}
           >
             <Search size={13} />
-            {!isMinimal && !isCompact && <span className="hidden lg:inline">Szukaj...</span>}
+            {!isMinimal && !isCompact && <span className="hidden lg:inline">Search...</span>}
             {!isMinimal && (
               <kbd className="hidden md:inline px-1.5 py-[1px] text-[9.5px] rounded-md bg-white/[0.08] text-white/60 font-mono">
                 Ctrl+K
@@ -143,7 +143,7 @@ export const TopBar: React.FC = () => {
         </VaultTooltip>
 
         {!isMinimal && (
-          <VaultTooltip label="Dodaj foldery z muzyką do biblioteki" placement="bottom">
+          <VaultTooltip label="Add Local Music Folders" placement="bottom">
             <button
               type="button"
               onClick={() => void handleImport()}
@@ -151,7 +151,7 @@ export const TopBar: React.FC = () => {
               className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white text-[#0a0b0e] hover:bg-white/90 shadow-[0_4px_16px_rgba(0,0,0,0.28)] transition disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <FolderPlus size={13} />
-              <span className="hidden sm:inline">{scanning ? 'Skanowanie...' : 'Importuj'}</span>
+              <span className="hidden sm:inline">{scanning ? 'Scanning...' : 'Import'}</span>
             </button>
           </VaultTooltip>
         )}

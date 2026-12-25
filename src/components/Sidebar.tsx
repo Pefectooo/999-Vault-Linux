@@ -134,9 +134,11 @@ export const Sidebar: React.FC = () => {
       }`}
       style={{
         width: compact ? '68px' : sidebarWidth === 'wide' ? '296px' : 'var(--sidebar-w, 236px)',
-        background: floating ? 'rgba(13, 15, 22, 0.72)' : 'rgba(9, 10, 14, 0.44)',
-        backdropFilter: 'blur(24px) saturate(1.25)',
-        WebkitBackdropFilter: 'blur(24px) saturate(1.25)',
+        background: floating
+          ? 'color-mix(in srgb, var(--bg-elevated) 78%, transparent)'
+          : 'color-mix(in srgb, var(--bg-surface) 52%, transparent)',
+        backdropFilter: 'blur(var(--glass-blur, 24px)) saturate(1.25)',
+        WebkitBackdropFilter: 'blur(var(--glass-blur, 24px)) saturate(1.25)',
       }}
     >
       <div className="flex-1 min-h-0 overflow-y-auto pr-0.5 space-y-5">
@@ -334,7 +336,7 @@ export const Sidebar: React.FC = () => {
             Studio Tools
           </div>
         )}
-        <VaultTooltip label="Skanuj folder muzyczny" placement="right" disabled={!compact} className="w-full">
+        <VaultTooltip label="Scan Music Folder" placement="right" disabled={!compact} className="w-full">
           <button
             type="button"
             onClick={() => void handleScanFolder()}
@@ -345,7 +347,7 @@ export const Sidebar: React.FC = () => {
             {!compact && <span className="truncate">{scanning ? 'Scanning...' : 'Scan Music Folder'}</span>}
           </button>
         </VaultTooltip>
-        <VaultTooltip label="Paleta komend" shortcut="Ctrl+K" placement="right" disabled={!compact} className="w-full">
+        <VaultTooltip label="Command Palette" shortcut="Ctrl+K" placement="right" disabled={!compact} className="w-full">
           <button
             type="button"
             onClick={() => setCommandSearchOpen(true)}
@@ -355,13 +357,13 @@ export const Sidebar: React.FC = () => {
             {!compact && <span className="truncate">Command Palette</span>}
           </button>
         </VaultTooltip>
-        <VaultTooltip label="Wytnij fragment audio (Clip Maker)" shortcut="C" placement="right" disabled={!compact} className="w-full">
+        <VaultTooltip label="Cut Audio Clip (Clip Maker)" shortcut="C" placement="right" disabled={!compact} className="w-full">
           <button
             type="button"
             onClick={() => {
               const seedId = currentTrackId ?? tracks[0]?.id;
               if (!seedId) {
-                pushToast('Brak utworów', 'Dodaj folder z muzyką, aby wyciąć fragment.', 'info');
+                pushToast('No Tracks Loaded', 'Add a music folder first to cut a clip.', 'info');
                 return;
               }
               openClipMaker(seedId);
@@ -382,7 +384,7 @@ export const Sidebar: React.FC = () => {
             {!compact && <span className="truncate">Cinema Visualizer</span>}
           </button>
         </VaultTooltip>
-        <VaultTooltip label="Studio FX Lab i Eksport" shortcut="X" placement="right" disabled={!compact} className="w-full">
+        <VaultTooltip label="Studio FX Lab & Export" shortcut="X" placement="right" disabled={!compact} className="w-full">
           <button
             type="button"
             onClick={() => setStudioFxOpen(true)}
@@ -392,7 +394,7 @@ export const Sidebar: React.FC = () => {
             {!compact && <span className="truncate">Studio FX Lab</span>}
           </button>
         </VaultTooltip>
-        <VaultTooltip label="Porównywarka wersji A/B" placement="right" disabled={!compact} className="w-full">
+        <VaultTooltip label="A/B Version Comparator" placement="right" disabled={!compact} className="w-full">
           <button
             type="button"
             onClick={() => {
@@ -409,7 +411,7 @@ export const Sidebar: React.FC = () => {
             {!compact && <span className="truncate">A/B Comparator</span>}
           </button>
         </VaultTooltip>
-        <VaultTooltip label="Equalizer 10-Band i DSP" placement="right" disabled={!compact} className="w-full">
+        <VaultTooltip label="10-Band Equalizer & DSP" placement="right" disabled={!compact} className="w-full">
           <button
             type="button"
             onClick={() => setEqModalOpen(true)}
@@ -419,17 +421,17 @@ export const Sidebar: React.FC = () => {
             {!compact && <span className="truncate">Equalizer &amp; DSP</span>}
           </button>
         </VaultTooltip>
-        <VaultTooltip label="Skróty klawiszowe" shortcut="?" placement="right" disabled={!compact} className="w-full">
+        <VaultTooltip label="Keyboard Shortcuts" shortcut="?" placement="right" disabled={!compact} className="w-full">
           <button
             type="button"
             onClick={() => setShortcutsModalOpen(true)}
             className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-1.5 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
           >
             <Keyboard size={15} />
-            {!compact && <span className="truncate">Skróty klawiszowe</span>}
+            {!compact && <span className="truncate">Keyboard Shortcuts</span>}
           </button>
         </VaultTooltip>
-        <VaultTooltip label="Ustawienia" placement="right" disabled={!compact} className="w-full">
+        <VaultTooltip label="Settings" placement="right" disabled={!compact} className="w-full">
           <button
             type="button"
             onClick={() => setActiveView('settings')}

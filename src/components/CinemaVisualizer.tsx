@@ -1038,8 +1038,8 @@ export const CinemaVisualizer: React.FC = () => {
   return (
     <div
       ref={containerRef}
-      className="fixed inset-0 z-[75] overflow-hidden select-none bg-[#06060a]"
-      style={{ cursor: hudVisible ? 'default' : 'none' }}
+      className="fixed inset-0 z-[75] overflow-hidden select-none"
+      style={{ cursor: hudVisible ? 'default' : 'none', background: 'var(--bg-base)' }}
     >
       {/* Blurred album cover cinema backdrop */}
       {coverUrl && (
@@ -1052,7 +1052,14 @@ export const CinemaVisualizer: React.FC = () => {
           }}
         />
       )}
-      <div className="absolute inset-0 bg-gradient-to-b from-black/70 via-black/45 to-black/85 pointer-events-none" />
+      <div
+        className="absolute inset-0 pointer-events-none"
+        style={{
+          background:
+            'linear-gradient(180deg, color-mix(in srgb, var(--bg-base) 70%, transparent) 0%, color-mix(in srgb, var(--bg-base) 44%, transparent) 48%, color-mix(in srgb, var(--bg-base) 86%, transparent) 100%)',
+        }}
+      />
+      <div className="vault-dither-overlay absolute inset-0 pointer-events-none" />
 
       {/* 60fps Canvas 2D Stage */}
       <canvas ref={canvasRef} className="absolute inset-0 pointer-events-none" />
@@ -1168,7 +1175,7 @@ export const CinemaVisualizer: React.FC = () => {
         </div>
 
         {/* 4-Scene Segmented Switcher */}
-        <div className="flex items-center gap-1 rounded-xl border border-white/[0.1] bg-black/55 p-1 backdrop-blur-xl">
+        <div className="vault-popover flex items-center gap-1 p-1">
           {SCENES.map((scene) => {
             const Icon = scene.icon;
             const active = cinemaScene === scene.id;
@@ -1194,7 +1201,7 @@ export const CinemaVisualizer: React.FC = () => {
 
         {/* Right Utility Controls */}
         <div className="flex items-center gap-2">
-          <VaultTooltip label="Pokaż / ukryj napisy tekstu" shortcut="L" placement="bottom">
+          <VaultTooltip label="Toggle synced lyrics overlay" shortcut="L" placement="bottom">
             <button
               onClick={() => setCinemaShowLyrics(!cinemaShowLyrics)}
               className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium backdrop-blur-md transition-colors whitespace-nowrap ${
@@ -1204,11 +1211,11 @@ export const CinemaVisualizer: React.FC = () => {
               }`}
             >
               <Subtitles className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Napisy</span>
+              <span className="hidden sm:inline">Lyrics</span>
             </button>
           </VaultTooltip>
 
-          <VaultTooltip label="Otwórz Studio FX Lab" shortcut="X" placement="bottom">
+          <VaultTooltip label="Open Studio FX Lab" shortcut="X" placement="bottom">
             <button
               onClick={() => setStudioFxOpen(true)}
               className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium backdrop-blur-md transition-colors whitespace-nowrap ${
@@ -1222,21 +1229,21 @@ export const CinemaVisualizer: React.FC = () => {
             </button>
           </VaultTooltip>
 
-          <VaultTooltip label={isFullscreen ? 'Wyjdź z pełnego ekranu' : 'Pełny ekran'} shortcut="F" placement="bottom">
+          <VaultTooltip label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'} shortcut="F" placement="bottom">
             <button
               onClick={toggleFullscreen}
               className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] bg-black/45 text-white/75 backdrop-blur-md transition-colors hover:bg-white/10 hover:text-white"
-              aria-label="Pełny ekran"
+              aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
             >
               {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
             </button>
           </VaultTooltip>
 
-          <VaultTooltip label="Zamknij Cinema Visualizer" shortcut="Esc" placement="bottom">
+          <VaultTooltip label="Close Cinema Visualizer" shortcut="Esc" placement="bottom">
             <button
               onClick={handleClose}
               className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] bg-black/45 text-white/75 backdrop-blur-md transition-colors hover:bg-white/10 hover:text-white"
-              aria-label="Zamknij"
+              aria-label="Close Cinema Visualizer"
             >
               <X className="h-4 w-4" />
             </button>
@@ -1250,7 +1257,7 @@ export const CinemaVisualizer: React.FC = () => {
           hudVisible ? 'opacity-100' : 'pointer-events-none opacity-0'
         }`}
       >
-        <div className="mx-auto max-w-4xl rounded-2xl border border-white/[0.1] bg-black/60 px-5 py-3.5 backdrop-blur-xl">
+        <div className="vault-popover mx-auto max-w-4xl px-5 py-3.5">
           {/* Interactive Seekbar */}
           <div className="mb-3 flex items-center gap-3">
             <span className="w-10 text-right font-mono text-[11px] text-white/55 tabular-nums">
@@ -1301,29 +1308,29 @@ export const CinemaVisualizer: React.FC = () => {
 
             {/* Playback Transport */}
             <div className="flex items-center gap-3">
-              <VaultTooltip label="Poprzedni utwór" shortcut="Shift+←">
+              <VaultTooltip label="Previous Track" shortcut="Shift+←">
                 <button
                   onClick={() => void previous()}
                   className="flex h-9 w-9 items-center justify-center rounded-full text-white/75 transition-colors hover:bg-white/10 hover:text-white"
-                  aria-label="Poprzedni utwór"
+                  aria-label="Previous Track"
                 >
                   <SkipBack className="h-4 w-4" />
                 </button>
               </VaultTooltip>
-              <VaultTooltip label={isPlaying ? 'Pauza' : 'Odtwarzaj'} shortcut="Spacja">
+              <VaultTooltip label={isPlaying ? 'Pause' : 'Play'} shortcut="Space">
                 <button
                   onClick={() => void togglePlayPause()}
                   className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-black transition-transform hover:scale-105 active:scale-95"
-                  aria-label={isPlaying ? 'Pauza' : 'Odtwarzaj'}
+                  aria-label={isPlaying ? 'Pause' : 'Play'}
                 >
                   {isPlaying ? <Pause className="h-5 w-5 fill-current" /> : <Play className="ml-0.5 h-5 w-5 fill-current" />}
                 </button>
               </VaultTooltip>
-              <VaultTooltip label="Następny utwór" shortcut="Shift+→">
+              <VaultTooltip label="Next Track" shortcut="Shift+→">
                 <button
                   onClick={() => void next()}
                   className="flex h-9 w-9 items-center justify-center rounded-full text-white/75 transition-colors hover:bg-white/10 hover:text-white"
-                  aria-label="Następny utwór"
+                  aria-label="Next Track"
                 >
                   <SkipForward className="h-4 w-4" />
                 </button>
@@ -1332,11 +1339,11 @@ export const CinemaVisualizer: React.FC = () => {
 
             {/* Volume & Hotkey Hint */}
             <div className="flex items-center justify-end gap-2.5">
-              <VaultTooltip label={muted ? 'Wyłącz wyciszenie' : 'Wycisz'} shortcut="M">
+              <VaultTooltip label={muted ? 'Unmute' : 'Mute'} shortcut="M">
                 <button
                   onClick={toggleMute}
                   className="text-white/65 transition-colors hover:text-white"
-                  aria-label="Wycisz"
+                  aria-label={muted ? 'Unmute' : 'Mute'}
                 >
                   {muted || volume === 0 ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
                 </button>
@@ -1349,7 +1356,7 @@ export const CinemaVisualizer: React.FC = () => {
                 value={muted ? 0 : volume}
                 onChange={(e) => setVolume(Number(e.target.value))}
                 className="w-24 accent-[var(--accent)]"
-                aria-label="Głośność"
+                aria-label="Volume"
               />
             </div>
           </div>

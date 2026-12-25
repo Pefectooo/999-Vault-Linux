@@ -95,6 +95,11 @@ import {
   resolveValidPerformanceMode,
 } from '../../electron/aiStems';
 import { getVocalCleanerParams } from '../audio/vocalCleanerDsp';
+import {
+  moveQueueItemInArray,
+  moveQueueItemToNext,
+  shuffleRemainingQueueIds,
+} from '../utils/queueHelpers';
 import type { AudioTrack, GameSongRecord, TrackerCatalogSong } from '../types';
 
 function makeTrack(overrides: Partial<AudioTrack>): AudioTrack {
@@ -2262,7 +2267,7 @@ describe('Creative Studio & Cinema Upgrade', () => {
 });
 
 describe('Acapella Vocal Cleaner DSP, AI De-Reverb & Loudness Normalization', () => {
-  it('scales Vocal Cleaner DSP parameters monotonically across Lekki, Studio, and Ultra Dry tiers', () => {
+  it('scales Vocal Cleaner DSP parameters monotonically across Light, Studio, and Ultra Dry tiers', () => {
     const light = getVocalCleanerParams('light');
     const studio = getVocalCleanerParams('studio');
     const ultra = getVocalCleanerParams('ultra');
@@ -2516,6 +2521,58 @@ describe('Major Upgrade: Mashup Math, Clip Maker, Smart Filters, Device Profiles
     expect(mergedEq.deviceProfiles.map((d) => d.deviceId)).toEqual(['dev-hd600']);
   });
 });
+
+describe('Interactive Up Next Queue Helpers', () => {
+  it('reorders queue items while keeping queueIndex anchored to the active track', () => {
+    const base = ['a', 'b', 'c', 'd', 'e'];
+
+    const movedBefore = moveQueueItemInArray(base, 1, 3, 0);
+    expect(movedBefore.queueIds).toEqual(['d', 'a', 'b', 'c', 'e']);
+    expect(movedBefore.queueIndex).toBe(2);
+    expect(movedBefore.queueIds[movedBefore.queueIndex]).toBe('b');
+
+    const movedAfter = moveQueueItemInArray(base, 1, 0, 3);
+    expect(movedAfter.queueIds).toEqual(['b', 'c', 'd', 'a', 'e']);
+    expect(movedAfter.queueIndex).toBe(0);
+    expect(movedAfter.queueIds[movedAfter.queueIndex]).toBe('b');
+
+    const movedCurrent = moveQueueItemInArray(base, 1, 1, 4);
+    expect(movedCurrent.queueIds).toEqual(['a', 'c', 'd', 'e', 'b']);
+    expect(movedCurrent.queueIndex).toBe(4);
+    expect(movedCurrent.queueIds[movedCurrent.queueIndex]).toBe('b');
+
+    expect(moveQueueItemInArray(base, 1, 2, 2)).toEqual({ queueIds: base, queueIndex: 1 });
+    expect(moveQueueItemInArray(base, 1, -1, 2)).toEqual({ queueIds: base, queueIndex: 1 });
+  });
+
+  it('promotes any upcoming or past track directly to Play Next right after the current track', () => {
+    const base = ['a', 'b', 'c', 'd', 'e'];
+
+    const fromAfter = moveQueueItemToNext(base, 1, 4);
+    expect(fromAfter.queueIds).toEqual(['a', 'b', 'e', 'c', 'd']);
+    expect(fromAfter.queueIndex).toBe(1);
+
+    const fromBefore = moveQueueItemToNext(base, 2, 0);
+    expect(fromBefore.queueIds).toEqual(['b', 'c', 'a', 'd', 'e']);
+    expect(fromBefore.queueIndex).toBe(1);
+    expect(fromBefore.queueIds[fromBefore.queueIndex]).toBe('c');
+
+    expect(moveQueueItemToNext(base, 1, 1)).toEqual({ queueIds: base, queueIndex: 1 });
+  });
+
+  it('shuffles only upcoming tracks while keeping past and currently playing tracks locked in order', () => {
+    const base = ['past-1', 'now', 'up-1', 'up-2', 'up-3', 'up-4'];
+    const shuffled = shuffleRemainingQueueIds(base, 1, () => 0);
+
+    expect(shuffled.slice(0, 2)).toEqual(['past-1', 'now']);
+    expect(shuffled.slice(2).sort()).toEqual(['up-1', 'up-2', 'up-3', 'up-4']);
+    expect(shuffled.slice(2)).not.toEqual(['up-1', 'up-2', 'up-3', 'up-4']);
+
+    expect(shuffleRemainingQueueIds(['a', 'b'], 1, () => 0)).toEqual(['a', 'b']);
+    expect(shuffleRemainingQueueIds(['a', 'b', 'c'], 1, () => 0)).toEqual(['a', 'b', 'c']);
+  });
+});
+
 
 
 

@@ -51,7 +51,7 @@ export async function renderClipToWav(options: RenderClipOptions): Promise<Uint8
     onProgress,
   } = options;
 
-  onProgress?.(10, 'Wczytywanie pliku źródłowego...');
+  onProgress?.(10, 'Loading source audio...');
   const AudioCtx =
     window.AudioContext ||
     (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -59,9 +59,9 @@ export async function renderClipToWav(options: RenderClipOptions): Promise<Uint8
   let decoded: AudioBuffer;
   try {
     const res = await fetch(audioUrl);
-    if (!res.ok) throw new Error(`Nie udało się odczytać audio (${res.status})`);
+    if (!res.ok) throw new Error(`Failed to read audio (${res.status})`);
     const raw = await res.arrayBuffer();
-    onProgress?.(32, 'Dekodowanie audio...');
+    onProgress?.(32, 'Decoding audio...');
     decoded = await decodeCtx.decodeAudioData(raw.slice(0));
   } finally {
     await decodeCtx.close().catch(() => {});
@@ -72,7 +72,7 @@ export async function renderClipToWav(options: RenderClipOptions): Promise<Uint8
   const sampleRate = Math.min(48000, Math.max(44100, decoded.sampleRate || 44100));
   const totalFrames = Math.max(1, Math.ceil(clipDur * sampleRate));
 
-  onProgress?.(52, 'Renderowanie fragmentu (Fade & DSP)...');
+  onProgress?.(52, 'Rendering clip (Fade & DSP)...');
   const offline = new OfflineAudioContext(2, totalFrames, sampleRate);
   const src = offline.createBufferSource();
   src.buffer = decoded;
@@ -141,8 +141,8 @@ export async function renderClipToWav(options: RenderClipOptions): Promise<Uint8
   src.start(0, range.startSec, clipDur);
 
   const rendered = await offline.startRendering();
-  onProgress?.(88, 'Kodowanie audio...');
+  onProgress?.(88, 'Encoding audio...');
   const wav = encodeAudioBufferToWav(rendered);
-  onProgress?.(100, 'Gotowe');
+  onProgress?.(100, 'Done');
   return wav;
 }

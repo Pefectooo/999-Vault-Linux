@@ -63,7 +63,8 @@ export const TrackCover: React.FC<TrackCoverProps> = ({
     );
   }
 
-  const accent = getEraAccent(eraCode ?? track?.eraCode);
+  const hasTrack = Boolean(track || eraCode);
+  const accent = hasTrack ? getEraAccent(eraCode ?? track?.eraCode) : 'var(--text-secondary)';
   const label = (title ?? track?.title ?? '').trim();
   const mono = label ? label.slice(0, 2).toUpperCase() : '';
 
@@ -71,14 +72,16 @@ export const TrackCover: React.FC<TrackCoverProps> = ({
     <div
       className="w-full h-full flex flex-col items-center justify-center relative overflow-hidden select-none"
       style={{
-        background: `radial-gradient(circle at 28% 22%, ${accent}42 0%, rgba(16,18,26,0.96) 62%, rgba(8,9,13,1) 100%)`,
+        background: hasTrack
+          ? `linear-gradient(145deg, color-mix(in srgb, ${accent} 16%, var(--bg-surface)) 0%, var(--bg-elevated) 55%, var(--bg-base) 100%)`
+          : 'linear-gradient(145deg, var(--bg-surface) 0%, var(--bg-elevated) 58%, var(--bg-base) 100%)',
       }}
     >
-      <Disc3 size={iconSize} style={{ color: accent, opacity: 0.78 }} />
+      <Disc3 size={iconSize} style={{ color: accent, opacity: hasTrack ? 0.68 : 0.42 }} />
       {mono && iconSize >= 28 && (
         <span
-          className="mt-1 text-[10px] font-mono font-bold tracking-[0.2em] uppercase"
-          style={{ color: accent, opacity: 0.65 }}
+          className="mt-1.5 text-[10px] font-mono font-semibold tracking-[0.2em] uppercase"
+          style={{ color: accent, opacity: 0.6 }}
         >
           {mono}
         </span>

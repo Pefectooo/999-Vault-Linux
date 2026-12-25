@@ -485,7 +485,7 @@ export const LyricCardModal: React.FC = () => {
 
   return (
     <div className="fixed inset-0 z-[75] flex items-center justify-center bg-black/78 backdrop-blur-md p-4">
-      <div className="animate-pop-in w-full max-w-6xl h-[90vh] flex flex-col vault-panel bg-[#0e1017] border border-white/12 shadow-2xl overflow-hidden rounded-3xl">
+      <div className="animate-pop-in w-full max-w-6xl h-[90vh] flex flex-col vault-modal shadow-2xl overflow-hidden rounded-3xl">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--border-subtle)] shrink-0">
           <div className="flex items-center gap-2.5">
@@ -715,7 +715,7 @@ export const LyricCardModal: React.FC = () => {
                     <select
                       value={fontFamily}
                       onChange={(e) => setFontFamily(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white"
+                      className="w-full px-3 py-2 rounded-xl vault-input text-xs"
                     >
                       {STUDIO_FONTS.map((f) => (
                         <option key={f.id} value={f.value}>{f.label}</option>
@@ -729,7 +729,7 @@ export const LyricCardModal: React.FC = () => {
                       <select
                         value={fontWeight}
                         onChange={(e) => setFontWeight(parseInt(e.target.value, 10))}
-                        className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white"
+                        className="w-full px-3 py-2 rounded-xl vault-input text-xs"
                       >
                         {[400, 500, 600, 700, 800, 900].map((w) => (
                           <option key={w} value={w}>{w}</option>
@@ -741,7 +741,7 @@ export const LyricCardModal: React.FC = () => {
                       <select
                         value={textTransform}
                         onChange={(e) => setTextTransform(e.target.value as 'none' | 'uppercase')}
-                        className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white"
+                        className="w-full px-3 py-2 rounded-xl vault-input text-xs"
                       >
                         <option value="none">Normal</option>
                         <option value="uppercase">UPPERCASE</option>
@@ -809,7 +809,7 @@ export const LyricCardModal: React.FC = () => {
                     <select
                       value={bgMode}
                       onChange={(e) => setBgMode(e.target.value as BgMode)}
-                      className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white"
+                      className="w-full px-3 py-2 rounded-xl vault-input text-xs"
                     >
                       <option value="adaptive-gradient">Adaptive Cover Gradient</option>
                       <option value="blurred-cover">Blurred Cover Art</option>
@@ -876,7 +876,7 @@ export const LyricCardModal: React.FC = () => {
                     <select
                       value={shadowDepth}
                       onChange={(e) => setShadowDepth(e.target.value as ShadowMode)}
-                      className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white"
+                      className="w-full px-3 py-2 rounded-xl vault-input text-xs"
                     >
                       <option value="none">None</option>
                       <option value="soft">Soft</option>

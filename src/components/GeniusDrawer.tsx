@@ -17,7 +17,7 @@ export const GeniusDrawer: React.FC = () => {
     : data.annotations;
 
   return (
-    <div className="fixed inset-y-0 right-0 z-50 w-full max-w-md vault-glass bg-[#0e1017]/95 border-l border-white/12 shadow-2xl flex flex-col animate-pop-in">
+    <div className="fixed inset-y-0 right-0 z-50 w-full max-w-md vault-modal rounded-none border-l border-[var(--border-strong)] shadow-2xl flex flex-col animate-pop-in">
       <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-subtle)]">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-8 h-8 rounded-lg bg-[#ffff64]/15 text-[#ffff64] flex items-center justify-center shrink-0">

@@ -760,7 +760,7 @@ class AiStemsManager {
       const gfxHint = gpu.amdGfxTarget ? ` ${gpu.amdGfxTarget}` : '';
       this.cachedTorchProbe = {
         active: false,
-        runtimeLabel: `ROCm ${shortHip} (brak kerneli${gfxHint} — wymagany ROCm 7.2)`,
+        runtimeLabel: `ROCm ${shortHip} (missing${gfxHint} kernels — ROCm 7.2 required)`,
         deviceName: parsed.devName || null,
         effectiveHsaOverride: null,
         kernelError: parsed.kernelErr || 'GPU kernel test failed',
@@ -768,7 +768,7 @@ class AiStemsManager {
     } else {
       this.cachedTorchProbe = {
         active: false,
-        runtimeLabel: parsed.hip ? `ROCm ${parsed.hip.split('-')[0]} (brak urządzenia)` : 'PyTorch CPU',
+        runtimeLabel: parsed.hip ? `ROCm ${parsed.hip.split('-')[0]} (no device)` : 'PyTorch CPU',
         deviceName: null,
         effectiveHsaOverride: null,
         kernelError: parsed.kernelErr || null,
@@ -1152,8 +1152,8 @@ class AiStemsManager {
     // standalone Python 3.12 on Python 3.14-only distros (Arch/CachyOS) without sudo
     this.emitSetup(sender, {
       pct: 12,
-      step: 'Pobieranie narzędzia uv (dla Python 3.12 + AMD ROCm GPU)...',
-      detail: 'PyTorch ROCm wymaga Pythona 3.10–3.13; konfiguruję izolowane narzędzie uv',
+      step: 'Downloading uv tool (for Python 3.12 + AMD ROCm GPU)...',
+      detail: 'PyTorch ROCm requires Python 3.10–3.13; configuring isolated uv tool',
     });
 
     if (!(await fileExists(paths.toolsUvBin))) {
@@ -1197,8 +1197,8 @@ class AiStemsManager {
         active: true,
         kind: 'install',
         pct: 5,
-        step: 'Sprawdzanie Python 3 i sprzętu GPU (NVIDIA / AMD)...',
-        detail: 'Wykrywanie python3 oraz akceleracji CUDA / ROCm / CPU',
+        step: 'Checking Python 3 and GPU hardware (NVIDIA / AMD)...',
+        detail: 'Detecting python3 and CUDA / ROCm / CPU acceleration',
         error: null,
       });
 
@@ -1225,7 +1225,7 @@ class AiStemsManager {
         }
       }
       if (!chosenPython) {
-        throw new Error('Nie znaleziono Python 3 (python3). Zainstaluj pakiet python3 oraz python3-venv w systemie Linux.');
+        throw new Error('Python 3 (python3) not found. Install python3 and python3-venv on your Linux system.');
       }
 
       await fs.mkdir(paths.configDir, { recursive: true });
@@ -1248,15 +1248,15 @@ class AiStemsManager {
 
       const gpuHeader =
         gpu.backend === 'cuda'
-          ? `Wykryto NVIDIA CUDA: ${gpu.name}`
+          ? `Detected NVIDIA CUDA: ${gpu.name}`
           : gpu.backend === 'rocm'
-            ? `Wykryto AMD ROCm GPU: ${gpu.name}${gpu.amdHsaOverride ? ` (HSA ${gpu.amdHsaOverride})` : ''}`
-            : `Tryb wielowątkowy CPU: ${gpu.name}`;
+            ? `Detected AMD ROCm GPU: ${gpu.name}${gpu.amdHsaOverride ? ` (HSA ${gpu.amdHsaOverride})` : ''}`
+            : `Multi-threaded CPU mode: ${gpu.name}`;
 
       this.emitSetup(sender, {
         pct: 10,
         step: gpuHeader,
-        detail: `Przygotowywanie izolowanego venv w ${paths.venvDir}`,
+        detail: `Preparing isolated venv in ${paths.venvDir}`,
       });
 
       let venvProvisioned = existingVenvExists && !needsPython312UpgradeForGpu;
@@ -1269,7 +1269,7 @@ class AiStemsManager {
           }
           this.emitSetup(sender, {
             pct: 16,
-            step: `Tworzenie venv (${chosenVersion}) dla akceleracji GPU...`,
+            step: `Creating venv (${chosenVersion}) for GPU acceleration...`,
             detail: paths.venvDir,
           });
           const venvRes = await this.spawnStreaming(chosenPython, ['-m', 'venv', paths.venvDir], env, (line) => {
@@ -1286,8 +1286,8 @@ class AiStemsManager {
           if (uvBin) {
             this.emitSetup(sender, {
               pct: 18,
-              step: 'Pobieranie przenośnego Pythona 3.12 (dla AMD ROCm / CUDA)...',
-              detail: 'Izolowany Python 3.12 wewnątrz ~/.config/999-vault-linux/venv',
+              step: 'Downloading portable Python 3.12 (for AMD ROCm / CUDA)...',
+              detail: 'Isolated Python 3.12 inside ~/.config/999-vault-linux/venv',
             });
             const uvRes = await this.spawnStreaming(
               uvBin,
@@ -1310,7 +1310,7 @@ class AiStemsManager {
           });
           if (!venvRes.ok) {
             throw new Error(
-              `Nie udało się utworzyć venv (zainstaluj python3-venv). ${venvRes.lastLines.slice(-2).join(' ')}`
+              `Failed to create venv (install python3-venv). ${venvRes.lastLines.slice(-2).join(' ')}`
             );
           }
         }
@@ -1318,8 +1318,8 @@ class AiStemsManager {
 
       this.emitSetup(sender, {
         pct: 26,
-        step: 'Aktualizowanie pip i narzędzi budowania w venv...',
-        detail: 'Izolowane środowisko ~/.config/999-vault-linux/venv',
+        step: 'Updating pip and build tools in venv...',
+        detail: 'Isolated environment ~/.config/999-vault-linux/venv',
       });
 
       await this.spawnStreaming(
@@ -1357,8 +1357,8 @@ class AiStemsManager {
         // 1) Install audio-separator[cpu] first (avoids pulling 3GB of NVIDIA CUDA packages)
         this.emitSetup(sender, {
           pct: 34,
-          step: 'Instalowanie audio-separator (baza dla AMD ROCm)...',
-          detail: 'Pobieranie audio-separator i zależności przetwarzania dźwięku',
+          step: 'Installing audio-separator (base for AMD ROCm)...',
+          detail: 'Downloading audio-separator and audio processing dependencies',
         });
         const baseRes = await this.spawnStreaming(
           paths.venvPython,
@@ -1367,7 +1367,7 @@ class AiStemsManager {
           makePipHandler(58)
         );
         if (!baseRes.ok) {
-          throw new Error(`Instalacja audio-separator nie powiodła się: ${baseRes.lastLines.slice(-3).join(' | ')}`);
+          throw new Error(`audio-separator installation failed: ${baseRes.lastLines.slice(-3).join(' | ')}`);
         }
 
         // 2) Replace standard torch with official AMD ROCm PyTorch wheels.
@@ -1376,8 +1376,8 @@ class AiStemsManager {
         // if pip installs a wheel lacking kernels for the user's GPU, we automatically try the next channel.
         this.emitSetup(sender, {
           pct: 60,
-          step: `Instalowanie PyTorch AMD ROCm dla ${gpu.name}...`,
-          detail: 'Pobieranie pakietów torch + torchaudio z obsługą GPU AMD ROCm (może potrwać 1–3 min)',
+          step: `Installing PyTorch AMD ROCm for ${gpu.name}...`,
+          detail: 'Downloading torch + torchaudio packages with AMD ROCm GPU support (may take 1–3 min)',
         });
 
         await this.spawnStreaming(
@@ -1396,16 +1396,16 @@ class AiStemsManager {
           installPct = 62;
           this.emitSetup(sender, {
             pct: 62,
-            step: `Pobieranie PyTorch ${ch.label} (AMD GPU)...`,
-            detail: `Kanał ${ch.label} · ${gpu.name}${gpu.amdGfxTarget ? ` (${gpu.amdGfxTarget})` : ''}`,
+            step: `Downloading PyTorch ${ch.label} (AMD GPU)...`,
+            detail: `Channel ${ch.label} · ${gpu.name}${gpu.amdGfxTarget ? ` (${gpu.amdGfxTarget})` : ''}`,
           });
           const res = await this.spawnStreaming(paths.venvPython, ch.args, env, makePipHandler(88));
           if (!res.ok) continue;
 
           this.emitSetup(sender, {
             pct: 90,
-            step: `Testowanie obliczeń GPU (${ch.label})...`,
-            detail: `Weryfikacja kerneli HIP/FFT na ${gpu.name}`,
+            step: `Testing GPU compute (${ch.label})...`,
+            detail: `Verifying HIP/FFT kernels on ${gpu.name}`,
           });
           const probe = await this.probeTorchGpu(gpu, true);
           if (probe.active) {
@@ -1419,8 +1419,8 @@ class AiStemsManager {
           if (idx < rocmChannels.length - 1) {
             this.emitSetup(sender, {
               pct: 64,
-              step: `${ch.label} nie obsługuje ${gpu.amdGfxTarget ?? 'tego GPU'} — sprawdzam kolejny kanał...`,
-              detail: lastKernelError ?? 'Brak kompatybilnych kerneli GPU',
+              step: `${ch.label} does not support ${gpu.amdGfxTarget ?? 'this GPU'} — checking next channel...`,
+              detail: lastKernelError ?? 'No compatible GPU kernels found',
             });
             await this.spawnStreaming(
               paths.venvPython,
@@ -1435,8 +1435,8 @@ class AiStemsManager {
           // Restore CPU torch so audio-separator stays 100% functional
           this.emitSetup(sender, {
             pct: 84,
-            step: 'Fallback: przywracanie stabilnego PyTorch CPU...',
-            detail: 'Żaden kanał PyTorch ROCm nie przeszedł testu GPU — przywracam tryb CPU',
+            step: 'Fallback: restoring stable PyTorch CPU...',
+            detail: 'No PyTorch ROCm channel passed the GPU test — falling back to CPU mode',
           });
           await this.spawnStreaming(
             paths.venvPython,
@@ -1451,15 +1451,15 @@ class AiStemsManager {
             makePipHandler(93)
           );
           rocmWarningNote = lastKernelError
-            ? `Sterownik/kernel AMD GPU nie przeszedł testu ROCm (${lastKernelError}) — użyto zoptymalizowanego trybu CPU. Zaktualizuj kernel Linux / ROCm lub kliknij „Zaktualizuj / Napraw silnik AI”.`
-            : 'Nie udało się pobrać pakietów PyTorch ROCm dla obecnej wersji Pythona — użyto trybu CPU. Zainstaluj python3.12 lub uv i kliknij „Zaktualizuj / Napraw silnik AI”.';
+            ? `AMD GPU driver/kernel failed ROCm test (${lastKernelError}) — using optimized CPU mode. Update your Linux kernel / ROCm or click "Update / Repair AI Engine".`
+            : 'Unable to download PyTorch ROCm wheels for the current Python version — using CPU mode. Install python3.12 or uv and click "Update / Repair AI Engine".';
         }
       } else {
         const targetPkg = gpu.backend === 'cuda' ? 'audio-separator[gpu]' : 'audio-separator[cpu]';
         this.emitSetup(sender, {
           pct: 40,
-          step: `Instalowanie ${targetPkg}...`,
-          detail: 'Pobieranie PyTorch, ONNX Runtime oraz audio-separator (może potrwać 1–3 min)',
+          step: `Installing ${targetPkg}...`,
+          detail: 'Downloading PyTorch, ONNX Runtime, and audio-separator (may take 1–3 min)',
         });
 
         let sepRes = await this.spawnStreaming(
@@ -1473,8 +1473,8 @@ class AiStemsManager {
         if (!sepRes.ok && targetPkg === 'audio-separator[gpu]') {
           this.emitSetup(sender, {
             pct: 55,
-            step: 'Fallback na wersję wielowątkową CPU (audio-separator[cpu])...',
-            detail: 'Sterowniki CUDA niedostępne dla pakietu GPU — instaluję stabilny wariant CPU',
+            step: 'Falling back to multi-threaded CPU build (audio-separator[cpu])...',
+            detail: 'CUDA drivers unavailable for GPU package — installing stable CPU variant',
           });
           installPct = 58;
           sepRes = await this.spawnStreaming(
@@ -1486,25 +1486,25 @@ class AiStemsManager {
         }
 
         if (!sepRes.ok) {
-          throw new Error(`Instalacja audio-separator nie powiodła się: ${sepRes.lastLines.slice(-3).join(' | ')}`);
+          throw new Error(`audio-separator installation failed: ${sepRes.lastLines.slice(-3).join(' | ')}`);
         }
       }
 
       this.emitSetup(sender, {
         pct: 95,
-        step: 'Weryfikacja silnika AI i akceleracji GPU...',
-        detail: 'Testowanie audio-separator oraz urządzenia PyTorch GPU',
+        step: 'Verifying AI engine and GPU acceleration...',
+        detail: 'Testing audio-separator and PyTorch GPU device',
       });
 
       const verify = await runCommandCapture(paths.venvSeparator, ['--version'], 6000);
       if (!verify.ok) {
-        throw new Error('Silnik zainstalowany, ale nie udało się uruchomić audio-separator --version.');
+        throw new Error('Engine installed, but failed to run audio-separator --version.');
       }
 
       const torchProbe = await this.probeTorchGpu(gpu, true);
       const readyTitle = torchProbe.active
-        ? `Silnik AI + ${torchProbe.runtimeLabel ?? 'GPU'} gotowy!`
-        : 'Silnik AI gotowy (tryb CPU)';
+        ? `AI Engine + ${torchProbe.runtimeLabel ?? 'GPU'} Ready!`
+        : 'AI Engine Ready (CPU mode)';
       const readyDetail =
         rocmWarningNote ??
         (torchProbe.active
@@ -1527,7 +1527,7 @@ class AiStemsManager {
         active: false,
         kind: 'idle',
         pct: 0,
-        step: 'Błąd instalacji silnika AI',
+        step: 'AI Engine Install Failed',
         detail: message,
         error: message,
       });
@@ -1542,7 +1542,7 @@ class AiStemsManager {
     requestedModel?: string
   ): Promise<{ ok: boolean; error?: string; status: StemsEngineStatus }> {
     if (this.downloadingModel || this.installing) {
-      return { ok: false, error: 'Inna operacja instalacji jest już w toku.', status: await this.getStatus() };
+      return { ok: false, error: 'Another installation task is already in progress.', status: await this.getStatus() };
     }
     const cfg = await this.ensureConfig();
     const modelFilename = resolveValidModelFilename(requestedModel ?? cfg.selectedModel);
@@ -1552,7 +1552,7 @@ class AiStemsManager {
     if (!(await fileExists(paths.venvPython))) {
       return {
         ok: false,
-        error: 'Najpierw kliknij "Zainstaluj silnik AI" w Settings → AI Stems.',
+        error: 'Click "Install AI Engine" in Settings → AI Stems first.',
         status: await this.getStatus(),
       };
     }
@@ -1567,8 +1567,8 @@ class AiStemsManager {
         active: true,
         kind: 'model',
         pct: 6,
-        step: `Pobieranie modelu ${modelInfo.name}...`,
-        detail: `Cel: ${paths.modelsDir}/${modelFilename}`,
+        step: `Downloading ${modelInfo.name}...`,
+        detail: `Target: ${paths.modelsDir}/${modelFilename}`,
         error: null,
       });
 
@@ -1601,14 +1601,14 @@ class AiStemsManager {
           }
           this.emitSetup(sender, {
             pct: lastPct,
-            step: `Pobieranie ${modelInfo.name} (${lastPct}%)`,
+            step: `Downloading ${modelInfo.name} (${lastPct}%)`,
             detail: line.slice(0, 120),
           });
         }
       );
 
       if (!res.ok) {
-        throw new Error(`Nie udało się pobrać modelu: ${res.lastLines.slice(-3).join(' | ')}`);
+        throw new Error(`Failed to download model: ${res.lastLines.slice(-3).join(' | ')}`);
       }
 
       this.config.selectedModel = modelFilename;
@@ -1618,7 +1618,7 @@ class AiStemsManager {
         active: false,
         kind: 'idle',
         pct: 100,
-        step: `Model ${modelInfo.name} pobrany!`,
+        step: `${modelInfo.name} downloaded!`,
         detail: paths.modelsDir,
         error: null,
       });
@@ -1630,7 +1630,7 @@ class AiStemsManager {
         active: false,
         kind: 'idle',
         pct: 0,
-        step: 'Błąd pobierania modelu',
+        step: 'Model Download Failed',
         detail: message,
         error: message,
       });
@@ -1847,7 +1847,7 @@ class AiStemsManager {
         pct: 0,
         stage: 'AI engine not installed',
         performanceMode: activePerfMode,
-        error: 'Silnik AI nie jest jeszcze zainstalowany. Otwórz Settings → AI Stems i kliknij "Zainstaluj silnik AI".',
+        error: 'AI engine is not installed yet. Open Settings → AI Stems and click "Install AI Engine".',
       };
       this.emitJob(sender, errState);
       return errState;
@@ -1860,7 +1860,7 @@ class AiStemsManager {
         pct: 0,
         stage: 'Audio file not found',
         performanceMode: activePerfMode,
-        error: 'Nie znaleziono pliku źródłowego audio na dysku.',
+        error: 'Source audio file not found on disk.',
       };
       this.emitJob(sender, errState);
       return errState;
@@ -2234,7 +2234,7 @@ class AiStemsManager {
         pct: 0,
         stage: 'Invalid cache hash',
         performanceMode: activePerfMode,
-        error: 'Nieprawidłowy identyfikator folderu cache.',
+        error: 'Invalid cache directory identifier.',
       };
     }
 
@@ -2252,7 +2252,7 @@ class AiStemsManager {
         pct: 0,
         stage: 'Vocals stem not found',
         performanceMode: activePerfMode,
-        error: 'Nie znaleziono wyizolowanej ścieżki wokalu w lokalnym cache.',
+        error: 'Isolated vocal stem not found in local cache.',
       };
     }
 
@@ -2278,7 +2278,7 @@ class AiStemsManager {
         jobKind: 'dereverb',
         status: 'ready',
         pct: 100,
-        stage: 'AI De-Reverb gotowy (cache)',
+        stage: 'AI De-Reverb ready (cached)',
         cached: true,
         trackHash: payload.trackHash,
         vocalsPath: resolvedVocals,
@@ -2303,7 +2303,7 @@ class AiStemsManager {
         pct: 0,
         stage: 'AI engine not installed',
         performanceMode: activePerfMode,
-        error: 'Silnik AI nie jest zainstalowany. Otwórz Settings → AI Stems.',
+        error: 'AI engine is not installed. Open Settings → AI Stems.',
       };
       this.emitJob(sender, errState);
       return errState;
@@ -2430,10 +2430,10 @@ class AiStemsManager {
             let changed = false;
             if (parsed.stage) {
               if (parsed.stage.toLowerCase().includes('download')) {
-                currentStage = 'Pobieranie modelu AI De-Reverb...';
+                currentStage = 'Downloading AI De-Reverb model...';
               } else if (parsed.stage.toLowerCase().includes('encod')) {
                 currentStatus = 'saving';
-                currentStage = 'Zapisywanie suchego wokalu...';
+                currentStage = 'Saving dry vocals...';
               } else {
                 currentStatus = 'separating';
                 currentStage = `AI De-Reverb (${deviceTag})...`;
@@ -2441,7 +2441,7 @@ class AiStemsManager {
               changed = true;
             }
             if (typeof parsed.pct === 'number') {
-              const mapped = currentStage.toLowerCase().includes('pobieran')
+              const mapped = currentStage.toLowerCase().includes('download')
                 ? Math.min(28, Math.round(5 + parsed.pct * 0.23))
                 : Math.min(94, Math.round(14 + parsed.pct * 0.8));
               if (mapped > currentPct) {
@@ -2523,7 +2523,7 @@ class AiStemsManager {
         jobKind: 'dereverb',
         status: 'cancelled',
         pct: 0,
-        stage: 'Anulowano AI De-Reverb',
+        stage: 'AI De-Reverb cancelled',
         performanceMode: activePerfMode,
       };
       this.emitJob(sender, cancelled);
@@ -2537,7 +2537,7 @@ class AiStemsManager {
         jobKind: 'dereverb',
         status: 'error',
         pct: 0,
-        stage: 'AI De-Reverb nie powiódł się',
+        stage: 'AI De-Reverb failed',
         performanceMode: activePerfMode,
         error: attempt.errorMsg || 'AI De-Reverb failed',
       };
@@ -2554,7 +2554,7 @@ class AiStemsManager {
         audioFiles[0];
 
       if (!dryFile) {
-        throw new Error(`Nie znaleziono pliku wyjściowego AI De-Reverb (${outFiles.join(', ') || 'brak'})`);
+        throw new Error(`AI De-Reverb output file not found (${outFiles.join(', ') || 'none'})`);
       }
 
       const dryExt = path.extname(dryFile).toLowerCase() || '.flac';
@@ -2604,7 +2604,7 @@ class AiStemsManager {
         jobKind: 'dereverb',
         status: 'ready',
         pct: 100,
-        stage: 'AI De-Reverb gotowy',
+        stage: 'AI De-Reverb ready',
         cached: false,
         trackHash: payload.trackHash,
         vocalsPath: resolvedVocals,
@@ -2626,7 +2626,7 @@ class AiStemsManager {
         jobKind: 'dereverb',
         status: 'error',
         pct: 0,
-        stage: 'Błąd zapisu AI De-Reverb',
+        stage: 'Failed to save AI De-Reverb output',
         performanceMode: activePerfMode,
         error: err instanceof Error ? err.message : String(err),
       };

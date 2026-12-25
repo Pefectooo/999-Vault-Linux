@@ -240,7 +240,7 @@ export const KaraokeStudioControls: React.FC<KaraokeStudioControlsProps> = ({
             <select
               value={karaoke.fontFamily}
               onChange={(e) => karaoke.updateConfig({ fontFamily: e.target.value })}
-              className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white"
+              className="w-full px-3 py-2 rounded-xl vault-input text-xs"
             >
               {KARAOKE_FONT_OPTIONS.map((f) => (
                 <option key={f.id} value={f.value}>{f.label}</option>
@@ -252,7 +252,7 @@ export const KaraokeStudioControls: React.FC<KaraokeStudioControlsProps> = ({
             <select
               value={karaoke.fontWeight}
               onChange={(e) => karaoke.updateConfig({ fontWeight: parseInt(e.target.value, 10) })}
-              className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white"
+              className="w-full px-3 py-2 rounded-xl vault-input text-xs"
             >
               {[300, 400, 500, 600, 700, 800, 900].map((w) => (
                 <option key={w} value={w}>{w}</option>
@@ -264,7 +264,7 @@ export const KaraokeStudioControls: React.FC<KaraokeStudioControlsProps> = ({
             <select
               value={karaoke.textTransform}
               onChange={(e) => karaoke.updateConfig({ textTransform: e.target.value as 'none' | 'uppercase' | 'lowercase' })}
-              className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white"
+              className="w-full px-3 py-2 rounded-xl vault-input text-xs"
             >
               <option value="none">None</option>
               <option value="uppercase">UPPERCASE</option>
@@ -305,7 +305,7 @@ export const KaraokeStudioControls: React.FC<KaraokeStudioControlsProps> = ({
             <select
               value={karaoke.visibleLinesMode ?? '5-line'}
               onChange={(e) => karaoke.updateConfig({ visibleLinesMode: e.target.value as KaraokeVisibleLinesMode })}
-              className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white"
+              className="w-full px-3 py-2 rounded-xl vault-input text-xs"
             >
               <option value="3-line">3-Line Cinema Focus</option>
               <option value="5-line">5-Line Balanced</option>
@@ -318,7 +318,7 @@ export const KaraokeStudioControls: React.FC<KaraokeStudioControlsProps> = ({
             <select
               value={karaoke.fullscreenCoverSize ?? 'standard'}
               onChange={(e) => karaoke.updateConfig({ fullscreenCoverSize: e.target.value as 'compact' | 'standard' | 'large' })}
-              className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white"
+              className="w-full px-3 py-2 rounded-xl vault-input text-xs"
             >
               <option value="compact">Compact (240px)</option>
               <option value="standard">Balanced (310px)</option>
@@ -336,7 +336,7 @@ export const KaraokeStudioControls: React.FC<KaraokeStudioControlsProps> = ({
         <div className={`grid gap-3 ${compact ? 'grid-cols-2' : 'grid-cols-1 @md:grid-cols-2 @3xl:grid-cols-4'}`}>
           <div>
             <label className="block text-[11px] text-[var(--text-secondary)] mb-1">Visual Mode</label>
-            <select value={karaoke.visualMode} onChange={(e) => karaoke.updateConfig({ visualMode: e.target.value as KaraokeVisualMode })} className="w-full px-2.5 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white">
+            <select value={karaoke.visualMode} onChange={(e) => karaoke.updateConfig({ visualMode: e.target.value as KaraokeVisualMode })} className="w-full px-2.5 py-2 rounded-xl vault-input text-xs">
               <option value="verse">Verse</option>
               <option value="word">Word</option>
               <option value="pop">Pop</option>
@@ -348,7 +348,7 @@ export const KaraokeStudioControls: React.FC<KaraokeStudioControlsProps> = ({
           </div>
           <div>
             <label className="block text-[11px] text-[var(--text-secondary)] mb-1">Highlight Effect</label>
-            <select value={karaoke.highlightEffect} onChange={(e) => karaoke.updateConfig({ highlightEffect: e.target.value as KaraokeHighlightEffect })} className="w-full px-2.5 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white">
+            <select value={karaoke.highlightEffect} onChange={(e) => karaoke.updateConfig({ highlightEffect: e.target.value as KaraokeHighlightEffect })} className="w-full px-2.5 py-2 rounded-xl vault-input text-xs">
               <option value="gradient-wipe">Gradient Wipe</option>
               <option value="neon-glow">Neon Glow</option>
               <option value="scale-pop">Scale Pop</option>
@@ -360,7 +360,7 @@ export const KaraokeStudioControls: React.FC<KaraokeStudioControlsProps> = ({
           </div>
           <div>
             <label className="block text-[11px] text-[var(--text-secondary)] mb-1">Line Transition</label>
-            <select value={karaoke.transitionEffect} onChange={(e) => karaoke.updateConfig({ transitionEffect: e.target.value as KaraokeTransitionEffect })} className="w-full px-2.5 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white">
+            <select value={karaoke.transitionEffect} onChange={(e) => karaoke.updateConfig({ transitionEffect: e.target.value as KaraokeTransitionEffect })} className="w-full px-2.5 py-2 rounded-xl vault-input text-xs">
               <option value="spring-slide">Spring Slide</option>
               <option value="cross-fade">Cross-Fade</option>
               <option value="depth-blur">Depth-Blur</option>
@@ -371,7 +371,7 @@ export const KaraokeStudioControls: React.FC<KaraokeStudioControlsProps> = ({
           </div>
           <div>
             <label className="block text-[11px] text-[var(--text-secondary)] mb-1">Motion Curve</label>
-            <select value={karaoke.motionCurve} onChange={(e) => karaoke.updateConfig({ motionCurve: e.target.value as KaraokeMotionCurve })} className="w-full px-2.5 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white">
+            <select value={karaoke.motionCurve} onChange={(e) => karaoke.updateConfig({ motionCurve: e.target.value as KaraokeMotionCurve })} className="w-full px-2.5 py-2 rounded-xl vault-input text-xs">
               <option value="smooth">Smooth</option>
               <option value="spring">Spring</option>
               <option value="heartbeat">Bass Heartbeat</option>
@@ -384,7 +384,7 @@ export const KaraokeStudioControls: React.FC<KaraokeStudioControlsProps> = ({
             <select
               value={karaoke.backgroundStyle}
               onChange={(e) => karaoke.updateConfig({ backgroundStyle: e.target.value as KaraokeBackgroundStyle })}
-              className="w-full px-2.5 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white"
+              className="w-full px-2.5 py-2 rounded-xl vault-input text-xs"
             >
               <option value="cover-orbs">Cover + Ambient Orbs</option>
               <option value="blurred-cover">Adaptive Blurred Cover</option>
@@ -400,7 +400,7 @@ export const KaraokeStudioControls: React.FC<KaraokeStudioControlsProps> = ({
             <select
               value={karaoke.wordAnimationStyle}
               onChange={(e) => karaoke.updateConfig({ wordAnimationStyle: e.target.value as KaraokeWordAnimation })}
-              className="w-full px-2.5 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white"
+              className="w-full px-2.5 py-2 rounded-xl vault-input text-xs"
             >
               <option value="color-fill">Color Fill</option>
               <option value="glow-lift">Glow Lift</option>
@@ -416,7 +416,7 @@ export const KaraokeStudioControls: React.FC<KaraokeStudioControlsProps> = ({
             <select
               value={karaoke.activeCardStyle}
               onChange={(e) => karaoke.updateConfig({ activeCardStyle: e.target.value as KaraokeActiveCardStyle })}
-              className="w-full px-2.5 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white"
+              className="w-full px-2.5 py-2 rounded-xl vault-input text-xs"
             >
               <option value="none">None</option>
               <option value="subtle-glass">Subtle Glass</option>
@@ -429,7 +429,7 @@ export const KaraokeStudioControls: React.FC<KaraokeStudioControlsProps> = ({
           </div>
           <div>
             <label className="block text-[11px] text-[var(--text-secondary)] mb-1">Active Line Badge</label>
-            <select value={karaoke.activeBadge} onChange={(e) => karaoke.updateConfig({ activeBadge: e.target.value as KaraokeActiveBadge })} className="w-full px-2.5 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white">
+            <select value={karaoke.activeBadge} onChange={(e) => karaoke.updateConfig({ activeBadge: e.target.value as KaraokeActiveBadge })} className="w-full px-2.5 py-2 rounded-xl vault-input text-xs">
               <option value="none">None</option>
               <option value="flame">Flame</option>
               <option value="dot">Dot</option>
@@ -621,7 +621,7 @@ export const KaraokeStudioControls: React.FC<KaraokeStudioControlsProps> = ({
             <select
               value={playerDockStyle}
               onChange={(e) => setLayoutConfig({ playerDockStyle: e.target.value as AppLayoutConfig['playerDockStyle'] })}
-              className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-white/10 text-xs text-white outline-none"
+              className="w-full px-3 py-2 rounded-xl vault-input text-xs outline-none"
             >
               {PLAYER_DOCK_OPTIONS.map((opt) => (
                 <option key={opt.id} value={opt.id}>
@@ -635,7 +635,7 @@ export const KaraokeStudioControls: React.FC<KaraokeStudioControlsProps> = ({
             <select
               value={scrubberStyle}
               onChange={(e) => setLayoutConfig({ scrubberStyle: e.target.value as AppLayoutConfig['scrubberStyle'] })}
-              className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-white/10 text-xs text-white outline-none"
+              className="w-full px-3 py-2 rounded-xl vault-input text-xs outline-none"
             >
               {SCRUBBER_OPTIONS.map((opt) => (
                 <option key={opt.id} value={opt.id}>

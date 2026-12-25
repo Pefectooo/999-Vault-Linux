@@ -38,11 +38,15 @@ export function getPlayerDockAppearance(
     case 'floating':
       return {
         outerClassName: fullscreen ? 'px-4 pb-3 pt-1' : 'px-3.5 pb-2.5',
-        dockClassName: `mx-auto w-full ${fullscreen ? 'max-w-[1180px]' : ''} h-[74px] px-4 rounded-2xl border border-white/[0.11] shadow-[0_20px_54px_-14px_rgba(0,0,0,0.86)]`,
+        dockClassName: `mx-auto w-full ${fullscreen ? 'max-w-[1180px]' : ''} h-[74px] px-4 border shadow-[0_20px_54px_-14px_rgba(0,0,0,0.78)]`,
         dockStyle: {
-          background: fullscreen ? 'rgba(11, 13, 19, 0.72)' : 'rgba(11, 13, 18, 0.74)',
-          backdropFilter: 'blur(28px) saturate(1.4)',
-          WebkitBackdropFilter: 'blur(28px) saturate(1.4)',
+          borderRadius: 'var(--radius-modal, 16px)',
+          borderColor: 'color-mix(in srgb, var(--text-primary) 11%, var(--border-subtle))',
+          background: fullscreen
+            ? 'color-mix(in srgb, var(--bg-elevated) 78%, transparent)'
+            : 'color-mix(in srgb, var(--bg-elevated) 82%, transparent)',
+          backdropFilter: 'blur(calc(var(--glass-blur, 24px) + 4px)) saturate(1.38)',
+          WebkitBackdropFilter: 'blur(calc(var(--glass-blur, 24px) + 4px)) saturate(1.38)',
         },
         isUltraSlim: false,
         isEdgeProgress: false,
@@ -51,11 +55,14 @@ export function getPlayerDockAppearance(
     case 'pill-island':
       return {
         outerClassName: fullscreen ? 'px-4 pb-3.5 pt-1' : 'px-4 pb-3',
-        dockClassName: `mx-auto w-full ${fullscreen ? 'max-w-[1040px]' : 'max-w-[1220px]'} h-[68px] px-6 rounded-full border border-white/[0.14] shadow-[0_22px_60px_-14px_rgba(0,0,0,0.88)]`,
+        dockClassName: `mx-auto w-full ${fullscreen ? 'max-w-[1040px]' : 'max-w-[1220px]'} h-[68px] px-6 rounded-full border shadow-[0_22px_60px_-14px_rgba(0,0,0,0.82)]`,
         dockStyle: {
-          background: fullscreen ? 'rgba(10, 12, 18, 0.74)' : 'rgba(10, 12, 18, 0.78)',
-          backdropFilter: 'blur(30px) saturate(1.45)',
-          WebkitBackdropFilter: 'blur(30px) saturate(1.45)',
+          borderColor: 'color-mix(in srgb, var(--text-primary) 13%, var(--border-subtle))',
+          background: fullscreen
+            ? 'color-mix(in srgb, var(--bg-elevated) 80%, transparent)'
+            : 'color-mix(in srgb, var(--bg-elevated) 84%, transparent)',
+          backdropFilter: 'blur(calc(var(--glass-blur, 24px) + 6px)) saturate(1.42)',
+          WebkitBackdropFilter: 'blur(calc(var(--glass-blur, 24px) + 6px)) saturate(1.42)',
         },
         isUltraSlim: false,
         isEdgeProgress: false,
@@ -64,11 +71,14 @@ export function getPlayerDockAppearance(
     case 'ultra-slim':
       return {
         outerClassName: '',
-        dockClassName: 'w-full h-[60px] px-4 border-t border-white/[0.08]',
+        dockClassName: 'w-full h-[60px] px-4 border-t',
         dockStyle: {
-          background: fullscreen ? 'rgba(8, 9, 13, 0.76)' : 'rgba(9, 10, 14, 0.72)',
-          backdropFilter: 'blur(24px) saturate(1.3)',
-          WebkitBackdropFilter: 'blur(24px) saturate(1.3)',
+          borderColor: 'var(--border-subtle)',
+          background: fullscreen
+            ? 'color-mix(in srgb, var(--bg-elevated) 82%, transparent)'
+            : 'color-mix(in srgb, var(--bg-elevated) 78%, transparent)',
+          backdropFilter: 'blur(var(--glass-blur, 24px)) saturate(1.3)',
+          WebkitBackdropFilter: 'blur(var(--glass-blur, 24px)) saturate(1.3)',
         },
         isUltraSlim: true,
         isEdgeProgress: false,
@@ -77,12 +87,14 @@ export function getPlayerDockAppearance(
     case 'adaptive-glow':
       return {
         outerClassName: '',
-        dockClassName: 'w-full h-[78px] px-5 border-t border-[var(--accent)]/35 shadow-[0_-12px_40px_-18px_var(--accent-glow)]',
+        dockClassName:
+          'w-full h-[78px] px-5 border-t shadow-[0_-12px_40px_-18px_var(--accent-glow)]',
         dockStyle: {
+          borderColor: 'color-mix(in srgb, var(--accent) 34%, var(--border-subtle))',
           background:
-            'linear-gradient(180deg, color-mix(in srgb, var(--accent) 16%, rgba(10,12,18,0.82)) 0%, rgba(8,9,13,0.92) 100%)',
-          backdropFilter: 'blur(28px) saturate(1.45)',
-          WebkitBackdropFilter: 'blur(28px) saturate(1.45)',
+            'linear-gradient(180deg, color-mix(in srgb, var(--accent) 14%, color-mix(in srgb, var(--bg-elevated) 86%, transparent)) 0%, color-mix(in srgb, var(--bg-base) 92%, transparent) 100%)',
+          backdropFilter: 'blur(calc(var(--glass-blur, 24px) + 4px)) saturate(1.4)',
+          WebkitBackdropFilter: 'blur(calc(var(--glass-blur, 24px) + 4px)) saturate(1.4)',
         },
         isUltraSlim: false,
         isEdgeProgress: false,
@@ -91,11 +103,14 @@ export function getPlayerDockAppearance(
     case 'edge-progress':
       return {
         outerClassName: '',
-        dockClassName: 'relative w-full h-[74px] px-5 border-t border-white/[0.07]',
+        dockClassName: 'relative w-full h-[74px] px-5 border-t',
         dockStyle: {
-          background: fullscreen ? 'rgba(9, 10, 14, 0.8)' : 'rgba(9, 10, 14, 0.76)',
-          backdropFilter: 'blur(26px) saturate(1.35)',
-          WebkitBackdropFilter: 'blur(26px) saturate(1.35)',
+          borderColor: 'var(--border-subtle)',
+          background: fullscreen
+            ? 'color-mix(in srgb, var(--bg-elevated) 84%, transparent)'
+            : 'color-mix(in srgb, var(--bg-elevated) 82%, transparent)',
+          backdropFilter: 'blur(var(--glass-blur, 24px)) saturate(1.34)',
+          WebkitBackdropFilter: 'blur(var(--glass-blur, 24px)) saturate(1.34)',
         },
         isUltraSlim: false,
         isEdgeProgress: true,
@@ -104,9 +119,10 @@ export function getPlayerDockAppearance(
     case 'minimal-matte':
       return {
         outerClassName: '',
-        dockClassName: 'w-full h-[74px] px-5 border-t border-white/[0.08]',
+        dockClassName: 'w-full h-[74px] px-5 border-t',
         dockStyle: {
-          background: '#0a0b0f',
+          borderColor: 'var(--border-subtle)',
+          background: 'var(--bg-elevated)',
         },
         isUltraSlim: false,
         isEdgeProgress: false,
@@ -116,11 +132,14 @@ export function getPlayerDockAppearance(
     default:
       return {
         outerClassName: '',
-        dockClassName: 'w-full h-[78px] px-5 border-t border-white/[0.08]',
+        dockClassName: 'w-full h-[78px] px-5 border-t',
         dockStyle: {
-          background: fullscreen ? 'rgba(9, 10, 14, 0.68)' : 'rgba(9, 10, 14, 0.7)',
-          backdropFilter: 'blur(28px) saturate(1.38)',
-          WebkitBackdropFilter: 'blur(28px) saturate(1.38)',
+          borderColor: 'var(--border-subtle)',
+          background: fullscreen
+            ? 'color-mix(in srgb, var(--bg-elevated) 76%, transparent)'
+            : 'color-mix(in srgb, var(--bg-elevated) 78%, transparent)',
+          backdropFilter: 'blur(calc(var(--glass-blur, 24px) + 4px)) saturate(1.35)',
+          WebkitBackdropFilter: 'blur(calc(var(--glass-blur, 24px) + 4px)) saturate(1.35)',
         },
         isUltraSlim: false,
         isEdgeProgress: false,

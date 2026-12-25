@@ -23,15 +23,15 @@ import { useUIStore } from '../stores/useUIStore';
 import type { StemPerformanceMode, StemPlaybackMode, VocalCleanerLevel } from '../types';
 
 const QUALITY_MODES: Array<{ id: StemPerformanceMode; shortLabel: string; hint: string }> = [
-  { id: 'fast', shortLabel: 'Szybki', hint: 'FP16 · Overlap 2 (najszybszy)' },
-  { id: 'balanced', shortLabel: 'Balanced', hint: 'FP16 · Overlap 4 (zbalansowany)' },
-  { id: 'studio', shortLabel: 'Studio Max', hint: 'FP32 · Overlap 8 (najwyższa jakość)' },
+  { id: 'fast', shortLabel: 'Fast', hint: 'FP16 · Overlap 2 (fastest)' },
+  { id: 'balanced', shortLabel: 'Balanced', hint: 'FP16 · Overlap 4 (balanced)' },
+  { id: 'studio', shortLabel: 'Studio Max', hint: 'FP32 · Overlap 8 (highest fidelity)' },
 ];
 
 const CLEANER_TIERS: Array<{ id: VocalCleanerLevel; label: string; hint: string }> = [
-  { id: 'light', label: 'Lekki', hint: 'Delikatny HPF 90 Hz, redukcja brumu i łagodna bramka' },
-  { id: 'studio', label: 'Studio', hint: 'Czysty wokal: HPF 110 Hz, bleed notch, de-esser, gate i limiter' },
-  { id: 'ultra', label: 'Ultra Dry', hint: 'Maksymalnie sterylny wokal: ciasna bramka szumów, mocniejszy de-esser i limiter' },
+  { id: 'light', label: 'Light', hint: 'Gentle 90 Hz HPF, low rumble trim, and soft noise gate' },
+  { id: 'studio', label: 'Studio', hint: 'Clean vocals: 110 Hz HPF, bleed notch, de-esser, gate & limiter' },
+  { id: 'ultra', label: 'Ultra Dry', hint: 'Maximum dry isolation: tight noise gate, stronger de-esser & limiter' },
 ];
 
 interface VocalIsolatorControlProps {
@@ -212,13 +212,13 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
           />
         </div>
         <div className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-muted)]">
-          <span className="truncate">Przełączy się płynnie po zakończeniu.</span>
+          <span className="truncate">Switches seamlessly once complete.</span>
           <button
             type="button"
             onClick={() => void cancelSeparation(track.id)}
             className="text-rose-300 hover:text-rose-200 font-medium shrink-0"
           >
-            Anuluj
+            Cancel
           </button>
         </div>
       </div>
@@ -229,7 +229,7 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
     if (!track) {
       return (
         <div className="text-xs text-[var(--text-muted)] py-2">
-          Odtwórz lokalny utwór, aby uruchomić AI Vocal Isolator (BS-RoFormer / Mel-Band RoFormer).
+          Play a local track to launch AI Vocal Isolator (BS-RoFormer / Mel-Band RoFormer).
         </div>
       );
     }
@@ -238,7 +238,7 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
       return (
         <div className="space-y-3">
           <div className="text-xs text-[var(--text-secondary)] leading-relaxed">
-            Lokalny silnik <span className="text-white font-medium">BS-RoFormer / Mel-Band RoFormer</span> nie jest jeszcze zainstalowany. Instalacja jednym kliknięciem utworzy izolowane środowisko Python venv.
+            The local <span className="text-white font-medium">BS-RoFormer / Mel-Band RoFormer</span> engine is not installed yet. One-click setup creates an isolated Python venv.
           </div>
           <button
             type="button"
@@ -247,7 +247,7 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
             style={{ background: 'var(--accent)' }}
           >
             <Settings size={13.5} />
-            <span>Otwórz Settings → AI Stems</span>
+            <span>Open Settings → AI Stems</span>
           </button>
         </div>
       );
@@ -260,13 +260,13 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
       return (
         <div className="space-y-3">
           <div className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
-            Rozdziel utwór na 2 zsynchronizowane ścieżki (<span className="text-white">Wokal</span> +{' '}
-            <span className="text-white">Instrumental</span>). Możesz zapisać osobne wersje w różnych trybach jakości.
+            Split this track into 2 synchronized stems (<span className="text-white">Vocals</span> +{' '}
+            <span className="text-white">Instrumental</span>). You can keep separate cached versions across quality modes.
           </div>
 
           {/* Initial Quality Picker */}
           <div className="space-y-1">
-            <div className="text-[10.5px] text-[var(--text-muted)]">Tryb jakości separacji</div>
+            <div className="text-[10.5px] text-[var(--text-muted)]">Separation Quality Mode</div>
             <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.07]">
               {QUALITY_MODES.map((q) => {
                 const picked = selectedInitialPerf === q.id;
@@ -305,7 +305,7 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
               onClick={handleOpenSettings}
               className="text-white/65 hover:text-white transition shrink-0"
             >
-              Ustawienia
+              Settings
             </button>
           </div>
         </div>
@@ -348,7 +348,7 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
           <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)] tabular-nums">
             <span className="flex items-center gap-1.5">
               {vocalPct === 0 ? <MicOff size={12} /> : <Mic2 size={12} />}
-              <span>Głośność wokalu</span>
+              <span>Vocal Volume</span>
             </span>
             <span className="font-mono font-semibold text-white">{vocalPct}%</span>
           </div>
@@ -373,10 +373,10 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
                   size={12}
                   style={{ color: vocalCleaner.enabled ? 'var(--accent)' : 'var(--text-muted)' }}
                 />
-                <span>Oczyść wokal</span>
+                <span>Clean Vocals</span>
               </div>
               <div className="text-[10px] text-[var(--text-muted)] truncate">
-                HPF · De-Esser · Bramka · Limiter
+                HPF · De-Esser · Gate · Limiter
               </div>
             </div>
             <button
@@ -388,9 +388,9 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
                   : 'bg-white/[0.07] text-white/70 hover:text-white hover:bg-white/[0.12]'
               }`}
               style={vocalCleaner.enabled ? { background: 'var(--accent)' } : undefined}
-              title="Włącz lub wyłącz natychmiastowe oczyszczanie wokalu (DSP tylko na ścieżce wokalu)"
+              title="Toggle instant vocal cleanup (DSP applied only to the vocal stem)"
             >
-              {vocalCleaner.enabled ? 'Wł.' : 'Wył.'}
+              {vocalCleaner.enabled ? 'On' : 'Off'}
             </button>
           </div>
 
@@ -428,8 +428,8 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
             }`}
             title={
               hasDryVocals
-                ? 'Przełącz natychmiast między surowym wokalem a sterylnym wokalem po AI De-Reverb'
-                : 'Uruchom lokalny model AI De-Reverb (Mel-Band RoFormer), aby usunąć pogłos studia z wokalu'
+                ? 'Switch instantly between raw vocals and AI De-Reverb dry vocals'
+                : 'Run local AI De-Reverb (Mel-Band RoFormer) to remove studio reverb from vocals'
             }
           >
             <span className="flex items-center gap-1.5 truncate">
@@ -445,11 +445,11 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
                 <Sparkles size={11} className="shrink-0 text-white/60" />
               )}
               <span className="truncate">
-                {hasDryVocals ? 'AI De-Reverb (Dry)' : 'Usuń pogłos (AI De-Reverb)'}
+                {hasDryVocals ? 'AI De-Reverb (Dry)' : 'Remove Reverb (AI De-Reverb)'}
               </span>
             </span>
             <span className="font-mono text-[10px] text-white/65 shrink-0">
-              {hasDryVocals ? (vocalCleaner.useAiDereverb ? 'WŁ.' : 'WYŁ.') : 'RoFormer'}
+              {hasDryVocals ? (vocalCleaner.useAiDereverb ? 'ON' : 'OFF') : 'RoFormer'}
             </span>
           </button>
         </div>
@@ -457,11 +457,11 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
         {/* Per-Song Multi-Mode Quality Switcher / Upgrade (Fast / Balanced / Studio Max) */}
         <div className="space-y-1.5 pt-2 border-t border-white/[0.07]">
           <div className="flex items-center justify-between text-[10.5px] text-[var(--text-muted)]">
-            <span>Wersja jakości utworu</span>
+            <span>Track Quality Variant</span>
             <span className="text-white/60">
               {Object.keys(trackVariants).length > 1
-                ? `${Object.keys(trackVariants).length} w cache`
-                : 'Kliknij, aby dodać lepszą'}
+                ? `${Object.keys(trackVariants).length} cached`
+                : 'Click to add higher'}
             </span>
           </div>
           <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.07]">
@@ -477,10 +477,10 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
                   onClick={() => void switchOrGenerateQuality(track, q.id)}
                   title={
                     isLoaded
-                      ? `Aktywna wersja: ${q.shortLabel} (${q.hint})`
+                      ? `Active variant: ${q.shortLabel} (${q.hint})`
                       : hasCached
-                        ? `Przełącz natychmiast z cache na ${q.shortLabel}`
-                        : `Wygeneruj dodatkową wersję w trybie ${q.shortLabel} (${q.hint}) — obecna zostanie w cache`
+                        ? `Switch instantly from cache to ${q.shortLabel}`
+                        : `Generate an additional ${q.shortLabel} variant (${q.hint}) — current version stays cached`
                   }
                   className={`flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg text-[10.5px] font-semibold transition whitespace-nowrap disabled:opacity-45 ${
                     isLoaded
@@ -519,12 +519,12 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
             className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.11] text-[11px] font-medium text-white/80 hover:text-white transition whitespace-nowrap"
             title={
               vocalCleaner.enabled
-                ? `Eksportuj oczyszczony wokal (${formatVocalCleanerLevelLabel(vocalCleaner.level)}) do FLAC/WAV`
-                : 'Eksportuj wyizolowany wokal'
+                ? `Export cleaned vocals (${formatVocalCleanerLevelLabel(vocalCleaner.level)}) to FLAC/WAV`
+                : 'Export isolated vocals'
             }
           >
             <Download size={11.5} />
-            <span>{vocalCleaner.enabled ? 'Wokal (Clean)' : 'Wokal'}</span>
+            <span>{vocalCleaner.enabled ? 'Vocals (Clean)' : 'Vocals'}</span>
           </button>
           <button
             type="button"
@@ -558,10 +558,10 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
                         ? `Acapella${vocalCleaner.enabled ? ` · Clean ${formatVocalCleanerLevelLabel(vocalCleaner.level)}` : ''}`
                         : mode === 'instrumental'
                           ? 'Instrumental 0%'
-                          : `Wokal ${vocalPct}%`
+                          : `Vocals ${vocalPct}%`
                     }`
                   : cachedEntry
-                    ? `Gotowe w cache (${formatPerformanceModeLabel(currentPerfMode)})`
+                    ? `Cached (${formatPerformanceModeLabel(currentPerfMode)})`
                     : 'Mel-Band RoFormer / BS-RoFormer (2 Stems)'}
               </div>
             </div>
@@ -644,7 +644,7 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
 
       {open && (
         <div
-          className={`animate-pop-in absolute ${placementClass} ${alignClass} z-[88] w-[316px] rounded-2xl border border-white/14 bg-[#0f111a]/96 backdrop-blur-2xl shadow-2xl p-4 space-y-3`}
+          className={`animate-pop-in absolute ${placementClass} ${alignClass} z-[88] w-[316px] vault-popover p-4 space-y-3`}
         >
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">

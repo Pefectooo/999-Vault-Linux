@@ -6,6 +6,11 @@ import { parseLrc } from '../utils/lrcParser';
 import { LRUCache } from '../utils/lruCache';
 import { registerCache, scheduleIdleGc } from '../utils/memoryManager';
 import { pickSmartShuffleIndex } from '../utils/smartShuffle';
+import {
+  moveQueueItemInArray,
+  moveQueueItemToNext,
+  shuffleRemainingQueueIds,
+} from '../utils/queueHelpers';
 import { getNormalizedBaseTitle } from '../utils/versionGrouping';
 import { useLibraryStore } from './useLibraryStore';
 import { useStatsStore } from './useStatsStore';
@@ -79,6 +84,8 @@ interface PlayerState {
   addToQueue: (trackId: string) => void;
   removeFromQueue: (index: number) => void;
   moveQueueItem: (from: number, to: number) => void;
+  moveToPlayNext: (from: number) => void;
+  shuffleRemainingQueue: () => void;
   clearQueue: () => void;
   setQueueOrder: (nextQueueIds: string[]) => void;
   setVolume: (vol: number) => void;
@@ -765,17 +772,17 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
   },
 
   moveQueueItem: (from, to) => {
-    set((state) => {
-      const next = [...state.queueIds];
-      const [moved] = next.splice(from, 1);
-      if (!moved) return state;
-      next.splice(to, 0, moved);
-      let idx = state.queueIndex;
-      if (state.queueIndex === from) idx = to;
-      else if (from < state.queueIndex && to >= state.queueIndex) idx--;
-      else if (from > state.queueIndex && to <= state.queueIndex) idx++;
-      return { queueIds: next, queueIndex: idx };
-    });
+    set((state) => moveQueueItemInArray(state.queueIds, state.queueIndex, from, to));
+  },
+
+  moveToPlayNext: (from) => {
+    set((state) => moveQueueItemToNext(state.queueIds, state.queueIndex, from));
+  },
+
+  shuffleRemainingQueue: () => {
+    set((state) => ({
+      queueIds: shuffleRemainingQueueIds(state.queueIds, state.queueIndex),
+    }));
   },
 
   clearQueue: () => {

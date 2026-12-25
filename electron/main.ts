@@ -471,7 +471,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('backup:pickFile', async () => {
     try {
       const res = await dialog.showOpenDialog({
-        title: 'Wybierz kopię zapasową 999 Vault (.json)',
+        title: 'Select 999 Vault Backup (.json)',
         properties: ['openFile'],
         filters: [{ name: 'JSON Backup', extensions: ['json'] }],
       });

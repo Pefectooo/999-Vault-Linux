@@ -125,12 +125,12 @@ export const SettingsView: React.FC = () => {
     const picked = await vaultApi.backup.pickFile();
     if (picked.cancelled) return;
     if (!picked.ok || !picked.data) {
-      pushToast('Nieprawidłowa kopia zapasowa', picked.error || 'Nie udało się odczytać pliku .json', 'error');
+      pushToast('Invalid Backup File', picked.error || 'Unable to read .json file', 'error');
       return;
     }
     const preview = inspectBackupBundle(picked.data);
     if (!preview.valid || !preview.bundle) {
-      pushToast('Nieprawidłowa kopia zapasowa', preview.error || 'Nieobsługiwany format pliku.', 'error');
+      pushToast('Invalid Backup File', preview.error || 'Unsupported file format.', 'error');
       return;
     }
     setPendingBackup({
@@ -170,14 +170,14 @@ export const SettingsView: React.FC = () => {
       }
       const res = await vaultApi.backup.applyBundle(bundleToApply as unknown as Record<string, unknown>);
       if (!res.ok) {
-        pushToast('Błąd przywracania', res.error || 'Nie udało się zapisać kopii.', 'error');
+        pushToast('Restore Failed', res.error || 'Unable to save backup.', 'error');
         return;
       }
       await hydrateAllVaultStores();
       setPendingBackup(null);
       pushToast(
-        mode === 'merge' ? 'Połączono kopię zapasową' : 'Przywrócono pełną kopię zapasową',
-        `${res.storesRestored ?? 0} baz i ${res.lyricsRestored ?? 0} plików tekstów zaktualizowano`,
+        mode === 'merge' ? 'Backup Merged' : 'Full Backup Restored',
+        `${res.storesRestored ?? 0} stores and ${res.lyricsRestored ?? 0} lyrics files updated`,
         'success'
       );
     } finally {
@@ -475,7 +475,7 @@ export const SettingsView: React.FC = () => {
                         theme.setLayoutConfig({ sidebarWidth: v as AppLayoutConfig['sidebarWidth'] });
                       }
                     }}
-                    className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white outline-none"
+                    className="vault-input w-full px-3 py-2 rounded-xl text-xs outline-none"
                   >
                     <option value="compact">Compact (Icons)</option>
                     <option value="standard">Standard</option>
@@ -490,7 +490,7 @@ export const SettingsView: React.FC = () => {
                   <select
                     value={theme.layout.topBarStyle}
                     onChange={(e) => theme.setLayoutConfig({ topBarStyle: e.target.value as AppLayoutConfig['topBarStyle'] })}
-                    className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white outline-none"
+                    className="vault-input w-full px-3 py-2 rounded-xl text-xs outline-none"
                   >
                     <option value="standard">Standard (58px)</option>
                     <option value="compact">Compact (48px)</option>
@@ -504,7 +504,7 @@ export const SettingsView: React.FC = () => {
                   <select
                     value={theme.layout.lyricsPanelPosition}
                     onChange={(e) => theme.setLayoutConfig({ lyricsPanelPosition: e.target.value as AppLayoutConfig['lyricsPanelPosition'] })}
-                    className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white outline-none"
+                    className="vault-input w-full px-3 py-2 rounded-xl text-xs outline-none"
                   >
                     <option value="right">Right</option>
                     <option value="left">Left</option>
@@ -517,7 +517,7 @@ export const SettingsView: React.FC = () => {
                   <select
                     value={theme.layout.rightPanelCoverSize ?? 'balanced'}
                     onChange={(e) => theme.setLayoutConfig({ rightPanelCoverSize: e.target.value as AppLayoutConfig['rightPanelCoverSize'] })}
-                    className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white outline-none"
+                    className="vault-input w-full px-3 py-2 rounded-xl text-xs outline-none"
                   >
                     <option value="compact">Compact (112px)</option>
                     <option value="balanced">Balanced (144px)</option>
@@ -531,7 +531,7 @@ export const SettingsView: React.FC = () => {
                   <select
                     value={theme.layout.playerDockStyle}
                     onChange={(e) => theme.setLayoutConfig({ playerDockStyle: e.target.value as AppLayoutConfig['playerDockStyle'] })}
-                    className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white outline-none"
+                    className="vault-input w-full px-3 py-2 rounded-xl text-xs outline-none"
                   >
                     <option value="docked">Full-Width Docked</option>
                     <option value="floating">Floating Capsule</option>
@@ -548,7 +548,7 @@ export const SettingsView: React.FC = () => {
                   <select
                     value={theme.layout.scrubberStyle}
                     onChange={(e) => theme.setLayoutConfig({ scrubberStyle: e.target.value as AppLayoutConfig['scrubberStyle'] })}
-                    className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white outline-none"
+                    className="vault-input w-full px-3 py-2 rounded-xl text-xs outline-none"
                   >
                     <option value="line">Minimal Hairline</option>
                     <option value="pill">Smooth Pill</option>
@@ -565,7 +565,7 @@ export const SettingsView: React.FC = () => {
                   <select
                     value={theme.layout.libraryViewMode}
                     onChange={(e) => theme.setLayoutConfig({ libraryViewMode: e.target.value as AppLayoutConfig['libraryViewMode'] })}
-                    className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white outline-none"
+                    className="vault-input w-full px-3 py-2 rounded-xl text-xs outline-none"
                   >
                     <option value="table">Table List</option>
                     <option value="compact-table">Compact Table (44px)</option>
@@ -578,7 +578,7 @@ export const SettingsView: React.FC = () => {
                   <select
                     value={theme.layout.rowDensity}
                     onChange={(e) => theme.setLayoutConfig({ rowDensity: e.target.value as AppLayoutConfig['rowDensity'] })}
-                    className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white outline-none"
+                    className="vault-input w-full px-3 py-2 rounded-xl text-xs outline-none"
                   >
                     <option value="compact">Compact (50px)</option>
                     <option value="comfortable">Comfortable (60px)</option>
@@ -591,7 +591,7 @@ export const SettingsView: React.FC = () => {
                   <select
                     value={theme.layout.contentDensity ?? 'balanced'}
                     onChange={(e) => theme.setLayoutConfig({ contentDensity: e.target.value as AppLayoutConfig['contentDensity'] })}
-                    className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white outline-none"
+                    className="vault-input w-full px-3 py-2 rounded-xl text-xs outline-none"
                   >
                     <option value="compact">Cozy (Compact)</option>
                     <option value="balanced">Balanced</option>
@@ -604,7 +604,7 @@ export const SettingsView: React.FC = () => {
                   <select
                     value={theme.layout.artworkShadow}
                     onChange={(e) => theme.setLayoutConfig({ artworkShadow: e.target.value as AppLayoutConfig['artworkShadow'] })}
-                    className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white outline-none"
+                    className="vault-input w-full px-3 py-2 rounded-xl text-xs outline-none"
                   >
                     <option value="flat">Flat</option>
                     <option value="soft">Soft</option>
@@ -617,7 +617,7 @@ export const SettingsView: React.FC = () => {
                   <select
                     value={theme.layout.animationSpeed}
                     onChange={(e) => theme.setLayoutConfig({ animationSpeed: e.target.value as AppLayoutConfig['animationSpeed'] })}
-                    className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white outline-none"
+                    className="vault-input w-full px-3 py-2 rounded-xl text-xs outline-none"
                   >
                     <option value="off">Off (Instant)</option>
                     <option value="fast">Fast</option>
@@ -631,7 +631,7 @@ export const SettingsView: React.FC = () => {
                   <select
                     value={theme.layout.accentButtonStyle}
                     onChange={(e) => theme.setLayoutConfig({ accentButtonStyle: e.target.value as AppLayoutConfig['accentButtonStyle'] })}
-                    className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white outline-none"
+                    className="vault-input w-full px-3 py-2 rounded-xl text-xs outline-none"
                   >
                     <option value="solid">Solid Fill</option>
                     <option value="gradient">Gradient</option>
@@ -644,7 +644,7 @@ export const SettingsView: React.FC = () => {
                   <select
                     value={theme.layout.cornerStyle}
                     onChange={(e) => theme.setLayoutConfig({ cornerStyle: e.target.value as AppLayoutConfig['cornerStyle'] })}
-                    className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white outline-none"
+                    className="vault-input w-full px-3 py-2 rounded-xl text-xs outline-none"
                   >
                     <option value="sharp">Sharp (4px)</option>
                     <option value="subtle">Subtle (8px)</option>
@@ -659,7 +659,7 @@ export const SettingsView: React.FC = () => {
                   <select
                     value={theme.layout.surfaceMaterial}
                     onChange={(e) => theme.setLayoutConfig({ surfaceMaterial: e.target.value as AppLayoutConfig['surfaceMaterial'] })}
-                    className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white outline-none"
+                    className="vault-input w-full px-3 py-2 rounded-xl text-xs outline-none"
                   >
                     <option value="liquid-glass">Liquid Glass</option>
                     <option value="frosted-glass">Frosted Glass</option>
@@ -731,7 +731,7 @@ export const SettingsView: React.FC = () => {
                   <select
                     value={effectiveTokens.fontFamily}
                     onChange={(e) => theme.setTokenOverride('fontFamily', e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white outline-none"
+                    className="vault-input w-full px-3 py-2 rounded-xl text-xs outline-none"
                   >
                     {FONT_OPTIONS.map((f) => (
                       <option key={f.id} value={f.value}>{f.label}</option>
@@ -1042,7 +1042,7 @@ export const SettingsView: React.FC = () => {
                   onClick={() => void handlePickBackupPreview()}
                   className="flex items-center gap-2 px-4 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/12 text-xs font-semibold text-white transition whitespace-nowrap shrink-0"
                 >
-                  <Upload size={13.5} /> Importuj z podglądem (.json)
+                  <Upload size={13.5} /> Import with Preview (.json)
                 </button>
                 <button
                   type="button"
@@ -1090,7 +1090,7 @@ export const SettingsView: React.FC = () => {
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="text-xs font-bold text-emerald-200">
-                        Podgląd kopii zapasowej przed importem
+                        Backup Preview Before Import
                       </div>
                       <div className="text-[11px] font-mono text-white/65 truncate mt-0.5">
                         {pendingBackup.filePath}
@@ -1103,7 +1103,7 @@ export const SettingsView: React.FC = () => {
                       type="button"
                       onClick={() => setPendingBackup(null)}
                       className="p-1 rounded-lg text-white/50 hover:text-white hover:bg-white/[0.08] transition"
-                      aria-label="Zamknij podgląd kopii"
+                      aria-label="Close backup preview"
                     >
                       <X size={14} />
                     </button>
@@ -1111,25 +1111,25 @@ export const SettingsView: React.FC = () => {
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                     <div className="rounded-lg bg-black/30 border border-white/[0.07] px-3 py-2">
-                      <div className="text-[10px] text-white/50 uppercase">Utwory / Ulubione</div>
+                      <div className="text-[10px] text-white/50 uppercase">Tracks / Favorites</div>
                       <div className="font-mono font-semibold text-white tabular-nums">
                         {pendingBackup.preview.trackCount} / {pendingBackup.preview.favoriteCount}
                       </div>
                     </div>
                     <div className="rounded-lg bg-black/30 border border-white/[0.07] px-3 py-2">
-                      <div className="text-[10px] text-white/50 uppercase">Playlisty / Stacje</div>
+                      <div className="text-[10px] text-white/50 uppercase">Playlists / Stations</div>
                       <div className="font-mono font-semibold text-white tabular-nums">
                         {pendingBackup.preview.playlistCount} / {pendingBackup.preview.radioCount}
                       </div>
                     </div>
                     <div className="rounded-lg bg-black/30 border border-white/[0.07] px-3 py-2">
-                      <div className="text-[10px] text-white/50 uppercase">Cue / Rozdziały</div>
+                      <div className="text-[10px] text-white/50 uppercase">Cues / Chapters</div>
                       <div className="font-mono font-semibold text-white tabular-nums">
                         {pendingBackup.preview.cuePointCount} / {pendingBackup.preview.chapterCount}
                       </div>
                     </div>
                     <div className="rounded-lg bg-black/30 border border-white/[0.07] px-3 py-2">
-                      <div className="text-[10px] text-white/50 uppercase">Teksty / Profile EQ</div>
+                      <div className="text-[10px] text-white/50 uppercase">Lyrics / EQ Profiles</div>
                       <div className="font-mono font-semibold text-white tabular-nums">
                         {pendingBackup.preview.lyricsCount} / {pendingBackup.preview.deviceProfileCount}
                       </div>
@@ -1145,7 +1145,7 @@ export const SettingsView: React.FC = () => {
                       style={{ background: 'var(--accent-btn-bg)', color: 'var(--accent-btn-color)' }}
                     >
                       <Check size={13.5} />
-                      {applyingBackup ? 'Zapisywanie...' : 'Połącz z obecną bazą (Merge)'}
+                      {applyingBackup ? 'Saving...' : 'Merge with Current Vault'}
                     </button>
                     <button
                       type="button"
@@ -1153,7 +1153,7 @@ export const SettingsView: React.FC = () => {
                       onClick={() => void handleApplyPendingBackup('replace')}
                       className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/35 text-xs font-semibold text-amber-200 transition whitespace-nowrap shrink-0 disabled:opacity-50"
                     >
-                      <Upload size={13.5} /> Zastąp wszystko (Replace)
+                      <Upload size={13.5} /> Replace All
                     </button>
                     <button
                       type="button"
@@ -1161,7 +1161,7 @@ export const SettingsView: React.FC = () => {
                       onClick={() => setPendingBackup(null)}
                       className="px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-xs text-white/75 transition whitespace-nowrap shrink-0"
                     >
-                      Anuluj
+                      Cancel
                     </button>
                   </div>
                 </div>
@@ -1330,7 +1330,7 @@ export const SettingsView: React.FC = () => {
                   <select
                     value={theme.layout.cardElevation}
                     onChange={(e) => theme.setLayoutConfig({ cardElevation: e.target.value as AppLayoutConfig['cardElevation'] })}
-                    className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white outline-none"
+                    className="vault-input w-full px-3 py-2 rounded-xl text-xs outline-none"
                   >
                     <option value="none">None</option>
                     <option value="soft">Soft</option>
@@ -1505,7 +1505,7 @@ export const SettingsView: React.FC = () => {
                       theme.setLayoutConfig({ sidebarWidth: v as AppLayoutConfig['sidebarWidth'] });
                     }
                   }}
-                  className="w-full px-3 py-2 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white outline-none"
+                  className="vault-input w-full px-3 py-2 rounded-xl text-xs outline-none"
                 >
                   <option value="standard">Expanded</option>
                   <option value="compact">Compact Icons</option>
@@ -1659,10 +1659,10 @@ export const SettingsView: React.FC = () => {
                     if (typeof matched.outputVolume === 'number') {
                       player.setVolume(matched.outputVolume);
                     }
-                    pushToast('Załadowano profil EQ', `${matched.deviceLabel} (${matched.presetId})`, 'info');
+                    pushToast('Loaded EQ Profile', `${matched.deviceLabel} (${matched.presetId})`, 'info');
                   }
                 }}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white outline-none"
+                className="vault-input w-full px-3.5 py-2.5 rounded-xl text-xs outline-none"
               >
                 <option value="">System Default Output</option>
                 {audioDevices.map((d) => (
@@ -1677,10 +1677,10 @@ export const SettingsView: React.FC = () => {
                 <div>
                   <h3 className="text-xs font-bold text-white flex items-center gap-1.5">
                     <Headphones size={14} style={{ color: 'var(--accent)' }} />
-                    <span>Profile EQ / Audio per urządzenie (Słuchawki / Głośniki)</span>
+                    <span>Per-Device EQ &amp; Audio Profiles (Headphones / Speakers)</span>
                   </h3>
                   <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                    Automatycznie przełącza 10-pasmowy EQ, Bass Boost, Preamp i głośność przy zmianie wyjścia audio.
+                    Automatically switches 10-band EQ, Bass Boost, Preamp, and volume when changing audio output.
                   </p>
                 </div>
                 <button
@@ -1694,24 +1694,24 @@ export const SettingsView: React.FC = () => {
                         ? `Audio Output (${settings.outputDeviceId.slice(0, 8)})`
                         : 'System Default Output');
                     eq.saveDeviceProfile(activeId, activeLabel, player.volume);
-                    pushToast('Zapisano profil urządzenia', activeLabel, 'success');
+                    pushToast('Saved Device Profile', activeLabel, 'success');
                   }}
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition whitespace-nowrap shrink-0"
                   style={{ background: 'var(--accent-btn-bg)', color: 'var(--accent-btn-color)' }}
                 >
-                  <Plus size={13} /> Zapisz bieżący EQ dla tego wyjścia
+                  <Plus size={13} /> Save Current EQ for This Output
                 </button>
               </div>
 
               {eq.activeDeviceProfileLabel && (
                 <div className="text-[11px] text-emerald-300 font-medium">
-                  Aktywny profil: <span className="font-semibold text-white">{eq.activeDeviceProfileLabel}</span>
+                  Active profile: <span className="font-semibold text-white">{eq.activeDeviceProfileLabel}</span>
                 </div>
               )}
 
               {eq.deviceProfiles.length === 0 ? (
                 <div className="text-[11px] text-[var(--text-muted)] py-1">
-                  Brak zapisanych profili urządzeń. Ustaw EQ oraz głośność dla swoich słuchawek lub głośników i kliknij przycisk powyżej.
+                  No saved device profiles yet. Configure EQ and volume for your headphones or speakers, then click the button above.
                 </div>
               ) : (
                 <div className="space-y-1.5">
@@ -1735,20 +1735,20 @@ export const SettingsView: React.FC = () => {
                             if (matched && typeof matched.outputVolume === 'number') {
                               player.setVolume(matched.outputVolume);
                             }
-                            pushToast('Zastosowano profil', prof.deviceLabel, 'success');
+                            pushToast('Applied Profile', prof.deviceLabel, 'success');
                           }}
                           className="px-2.5 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] text-[11px] font-medium text-white transition whitespace-nowrap shrink-0"
                         >
-                          Zastosuj
+                          Apply
                         </button>
                         <button
                           type="button"
                           onClick={() => {
                             eq.deleteDeviceProfile(prof.deviceId);
-                            pushToast('Usunięto profil', prof.deviceLabel, 'info');
+                            pushToast('Deleted Profile', prof.deviceLabel, 'info');
                           }}
                           className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-red-500/25 text-white/60 hover:text-red-300 transition"
-                          aria-label={`Usuń profil ${prof.deviceLabel}`}
+                          aria-label={`Delete profile ${prof.deviceLabel}`}
                         >
                           <Trash2 size={12.5} />
                         </button>
@@ -1765,7 +1765,7 @@ export const SettingsView: React.FC = () => {
                 <select
                   value={eq.transitionStyle}
                   onChange={(e) => eq.setConfig({ transitionStyle: e.target.value as TransitionStyle })}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#141720] border border-[var(--border-subtle)] text-xs text-white outline-none"
+                  className="vault-input w-full px-3.5 py-2.5 rounded-xl text-xs outline-none"
                 >
                   {TRANSITION_STYLES.map((ts) => (
                     <option key={ts.id} value={ts.id}>{ts.name}</option>
@@ -2197,7 +2197,7 @@ export const SettingsView: React.FC = () => {
                 <select
                   value={settings.gcIntervalMinutes}
                   onChange={(e) => settings.setGcIntervalMinutes(parseInt(e.target.value, 10))}
-                  className="ml-2 px-3 py-1.5 rounded-lg bg-[#141720] border border-white/10 text-white"
+                  className="vault-input ml-2 px-3 py-1.5 rounded-lg"
                 >
                   <option value={5}>Every 5 minutes</option>
                   <option value={10}>Every 10 minutes (Default)</option>

@@ -105,7 +105,7 @@ export const PlayerBar: React.FC = () => {
     if (opened) {
       setMiniPlayerOpen(true);
     } else if (!vaultApi.isElectron) {
-      pushToast('Mini-player', 'Pływający mini-player działa w natywnej aplikacji Linux Electron.', 'info');
+      pushToast('Mini-Player', 'The floating mini-player runs in the native Linux Electron app.', 'info');
     } else {
       setMiniPlayerOpen(false);
     }
@@ -132,7 +132,7 @@ export const PlayerBar: React.FC = () => {
 
         {/* Left Zone: Cover, title/artist, Heart & Song Info */}
         <div className="flex items-center gap-2.5 min-w-0 justify-self-start w-full">
-          <VaultTooltip label={track ? 'Zmień okładkę utworu' : 'Brak załadowanego utworu'}>
+          <VaultTooltip label={track ? 'Change Cover Art' : 'No track loaded'}>
             <button
               type="button"
               onClick={() => track && openCoverPicker(track.id)}
@@ -140,7 +140,7 @@ export const PlayerBar: React.FC = () => {
                 ultraSlim ? 'w-10 h-10' : 'w-12 h-12'
               }`}
               style={{ boxShadow: '0 8px 20px -10px rgba(0,0,0,0.72)' }}
-              aria-label="Zmień okładkę"
+              aria-label="Change Cover Art"
             >
               <TrackCover
                 track={track}
@@ -153,7 +153,7 @@ export const PlayerBar: React.FC = () => {
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate leading-tight">
-                {track ? track.title : 'Gotowy do odtwarzania'}
+                {track ? track.title : 'Ready to Play'}
               </span>
               {track?.eraCode && !ultraSlim && (
                 <span
@@ -167,17 +167,17 @@ export const PlayerBar: React.FC = () => {
             <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
               <span className="text-[11.5px] text-[var(--text-secondary)] truncate leading-tight">
                 {snippetPreviewActive
-                  ? 'Wstrzymano dla podglądu snippetu...'
+                  ? 'Paused for snippet preview...'
                   : track
                     ? `${track.artist}${track.projectName ? ` · ${track.projectName}` : ''}`
-                    : 'Dodaj folder z muzyką'}
+                    : 'Add a local music folder'}
               </span>
               {!ultraSlim && <VersionSwitcher track={track} placement="up" align="left" />}
             </div>
           </div>
 
           <div className="flex items-center gap-0.5 shrink-0">
-            <VaultTooltip label={track?.isFavorite ? 'Usuń z ulubionych' : 'Dodaj do ulubionych'}>
+            <VaultTooltip label={track?.isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}>
               <button
                 type="button"
                 disabled={!track}
@@ -185,19 +185,19 @@ export const PlayerBar: React.FC = () => {
                 className={`p-1.5 rounded-lg hover:bg-white/[0.08] disabled:opacity-30 transition ${
                   track?.isFavorite ? 'text-rose-400' : 'text-[var(--text-muted)] hover:text-rose-300'
                 }`}
-                aria-label="Ulubione"
+                aria-label={track?.isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}
               >
                 <Heart size={14} fill={track?.isFavorite ? 'currentColor' : 'none'} />
               </button>
             </VaultTooltip>
 
-            <VaultTooltip label="Informacje o utworze, notatki i snippety" shortcut="I">
+            <VaultTooltip label="Track Info, Notes & Snippets" shortcut="I">
               <button
                 type="button"
                 disabled={!track}
                 onClick={() => track && openSongInfo(track.id)}
                 className="hidden sm:flex p-1.5 rounded-lg hover:bg-white/[0.08] text-[var(--text-muted)] hover:text-white disabled:opacity-30 transition"
-                aria-label="Informacje o utworze"
+                aria-label="Track Info"
               >
                 <Info size={14} />
               </button>
@@ -208,7 +208,7 @@ export const PlayerBar: React.FC = () => {
         {/* Center Zone: Transport + Interactive Waveform Seekbar */}
         <div className="flex flex-col items-center justify-center gap-1 min-w-0 w-full max-w-[540px] mx-auto">
           <div className="flex items-center gap-3">
-            <VaultTooltip label={shuffle ? 'Smart Shuffle: WŁĄCZONY' : 'Smart Shuffle (anty-powtórzenia)'} shortcut="S">
+            <VaultTooltip label={shuffle ? 'Smart Shuffle: ON' : 'Smart Shuffle (anti-repeat)'} shortcut="S">
               <button
                 type="button"
                 onClick={() => {
@@ -224,18 +224,18 @@ export const PlayerBar: React.FC = () => {
               </button>
             </VaultTooltip>
 
-            <VaultTooltip label="Poprzedni utwór" shortcut="Shift+←">
+            <VaultTooltip label="Previous Track" shortcut="Shift+←">
               <button
                 type="button"
                 onClick={() => void previous()}
                 className="p-1 rounded-lg text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.07] transition"
-                aria-label="Poprzedni utwór"
+                aria-label="Previous Track"
               >
                 <SkipBack size={16} fill="currentColor" />
               </button>
             </VaultTooltip>
 
-            <VaultTooltip label={isPlaying ? 'Pauza' : 'Odtwarzaj'} shortcut="Spacja">
+            <VaultTooltip label={isPlaying ? 'Pause' : 'Play'} shortcut="Space">
               <button
                 type="button"
                 onClick={() => void togglePlayPause()}
@@ -245,7 +245,7 @@ export const PlayerBar: React.FC = () => {
                 style={{
                   boxShadow: '0 4px 18px -2px rgba(255,255,255,0.22), 0 0 14px -4px var(--accent-glow)',
                 }}
-                aria-label={isPlaying ? 'Pauza' : 'Odtwarzaj'}
+                aria-label={isPlaying ? 'Pause' : 'Play'}
               >
                 {isPlaying ? (
                   <Pause size={15} fill="currentColor" />
@@ -255,18 +255,18 @@ export const PlayerBar: React.FC = () => {
               </button>
             </VaultTooltip>
 
-            <VaultTooltip label="Następny utwór" shortcut="Shift+→">
+            <VaultTooltip label="Next Track" shortcut="Shift+→">
               <button
                 type="button"
                 onClick={() => void next()}
                 className="p-1 rounded-lg text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.07] transition"
-                aria-label="Następny utwór"
+                aria-label="Next Track"
               >
                 <SkipForward size={16} fill="currentColor" />
               </button>
             </VaultTooltip>
 
-            <VaultTooltip label={`Powtarzanie: ${repeat === 'one' ? 'Jeden' : repeat === 'all' ? 'Wszystkie' : 'Wył.'}`} shortcut="R">
+            <VaultTooltip label={`Repeat: ${repeat === 'one' ? 'One' : repeat === 'all' ? 'All' : 'Off'}`} shortcut="R">
               <button
                 type="button"
                 onClick={() => {
@@ -277,7 +277,7 @@ export const PlayerBar: React.FC = () => {
                 }}
                 className="p-1 rounded-lg hover:bg-white/[0.07] transition"
                 style={{ color: repeat !== 'off' ? 'var(--accent)' : 'var(--text-muted)' }}
-                aria-label="Powtarzanie"
+                aria-label="Repeat"
               >
                 {repeat === 'one' ? <Repeat1 size={13.5} /> : <Repeat size={13.5} />}
               </button>
@@ -296,7 +296,7 @@ export const PlayerBar: React.FC = () => {
           <div className="hidden 2xl:flex items-center gap-0.5 shrink-0">
             <SleepTimerControl popoverAlign="right" />
 
-            <VaultTooltip label="Wytnij fragment (Clip Maker)" shortcut="C">
+            <VaultTooltip label="Cut Audio Clip (Clip Maker)" shortcut="C">
               <button
                 type="button"
                 disabled={!track}
@@ -308,7 +308,7 @@ export const PlayerBar: React.FC = () => {
               </button>
             </VaultTooltip>
 
-            <VaultTooltip label="Studio FX Lab (8D, Lo-Fi, Nightcore, Eksport)" shortcut="X">
+            <VaultTooltip label="Studio FX Lab (8D, Lo-Fi, Nightcore, Export)" shortcut="X">
               <button
                 type="button"
                 onClick={() => setStudioFxOpen(true)}
@@ -320,7 +320,7 @@ export const PlayerBar: React.FC = () => {
               </button>
             </VaultTooltip>
 
-            <VaultTooltip label="Equalizer 10-pasmowy i DSP">
+            <VaultTooltip label="10-Band Equalizer & DSP">
               <button
                 type="button"
                 onClick={() => setEqModalOpen(true)}
@@ -332,7 +332,7 @@ export const PlayerBar: React.FC = () => {
               </button>
             </VaultTooltip>
 
-            <VaultTooltip label="Cinema Visualizer pełnoekranowy" shortcut="V">
+            <VaultTooltip label="Fullscreen Cinema Visualizer" shortcut="V">
               <button
                 type="button"
                 onClick={() => setCinemaOpen(!cinemaOpen)}
@@ -344,7 +344,7 @@ export const PlayerBar: React.FC = () => {
               </button>
             </VaultTooltip>
 
-            <VaultTooltip label="Pływający Mini-Player">
+            <VaultTooltip label="Floating Mini-Player">
               <button
                 type="button"
                 onClick={() => void handleToggleMini()}
@@ -358,7 +358,7 @@ export const PlayerBar: React.FC = () => {
 
           {/* Compact Studio Tools overflow menu on < 2xl widths to prevent crowding */}
           <div className="relative 2xl:hidden shrink-0" ref={toolsRef}>
-            <VaultTooltip label="Więcej narzędzi Studio (FX, EQ, Clip, Cinema)">
+            <VaultTooltip label="More Studio Tools (FX, EQ, Clip, Cinema)">
               <button
                 type="button"
                 onClick={() => setToolsOpen((v) => !v)}
@@ -368,16 +368,16 @@ export const PlayerBar: React.FC = () => {
                     : 'text-[var(--text-muted)] hover:text-white hover:bg-white/[0.08]'
                 }`}
                 style={studioFxActive || eqEnabled ? { color: 'var(--accent)' } : undefined}
-                aria-label="Więcej narzędzi Studio"
+                aria-label="More Studio Tools"
               >
                 <MoreHorizontal size={15} />
               </button>
             </VaultTooltip>
 
             {toolsOpen && (
-              <div className="absolute right-0 bottom-full mb-2.5 w-60 rounded-2xl border border-white/[0.12] bg-[#0b0d14]/96 p-2 shadow-2xl backdrop-blur-2xl z-50 space-y-1">
+              <div className="vault-popover absolute right-0 bottom-full mb-2.5 w-60 p-2 z-50 space-y-1">
                 <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-white/45">
-                  Narzędzia Studio
+                  Studio Tools
                 </div>
                 <button
                   type="button"
@@ -389,7 +389,7 @@ export const PlayerBar: React.FC = () => {
                   className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs text-white/85 hover:bg-white/[0.08] disabled:opacity-35 transition"
                 >
                   <span className="flex items-center gap-2">
-                    <Scissors size={14} /> Wytnij fragment (Clip)
+                    <Scissors size={14} /> Cut Audio Clip
                   </span>
                   <kbd className="text-[10px] font-mono text-white/45">C</kbd>
                 </button>
@@ -417,7 +417,7 @@ export const PlayerBar: React.FC = () => {
                 >
                   <span className="flex items-center gap-2">
                     <Sliders size={14} style={eqEnabled ? { color: 'var(--accent)' } : undefined} />
-                    Equalizer 10-Band
+                    10-Band Equalizer
                   </span>
                   {eqEnabled && <span className="text-[10px] text-emerald-400 font-semibold">ON</span>}
                 </button>
@@ -445,32 +445,32 @@ export const PlayerBar: React.FC = () => {
                   </span>
                 </button>
                 <div className="pt-1 border-t border-white/[0.08] flex items-center justify-between px-2.5 py-1.5">
-                  <span className="text-[11px] text-white/60">Wyłącznik czasowy</span>
+                  <span className="text-[11px] text-white/60">Sleep Timer</span>
                   <SleepTimerControl popoverAlign="right" />
                 </div>
               </div>
             )}
           </div>
 
-          <VaultTooltip label="Kolejka odtwarzania" shortcut="Q">
+          <VaultTooltip label="Playback Queue" shortcut="Q">
             <button
               type="button"
               onClick={() => setQueueOpen(!queueOpen)}
               className="p-1.5 rounded-lg hover:bg-white/[0.08] transition shrink-0"
               style={{ color: queueOpen ? 'var(--accent)' : 'var(--text-muted)' }}
-              aria-label="Kolejka odtwarzania"
+              aria-label="Playback Queue"
             >
               <ListMusic size={14.5} />
             </button>
           </VaultTooltip>
 
-          <VaultTooltip label="Pełnoekranowy tryb Karaoke" shortcut="F">
+          <VaultTooltip label="Fullscreen Karaoke Mode" shortcut="F">
             <button
               type="button"
               onClick={() => setKaraokeOpen(!karaokeOpen)}
               className="p-1.5 rounded-lg hover:bg-white/[0.08] transition shrink-0"
               style={{ color: karaokeOpen ? 'var(--accent)' : 'var(--text-muted)' }}
-              aria-label="Tryb Karaoke"
+              aria-label="Fullscreen Karaoke"
             >
               <Maximize2 size={14} />
             </button>
@@ -478,12 +478,12 @@ export const PlayerBar: React.FC = () => {
 
           {/* Volume stays visible from md+ widths */}
           <div className="hidden md:flex items-center gap-1.5 ml-1 pl-1.5 border-l border-white/[0.07] shrink-0">
-            <VaultTooltip label={muted ? 'Wyłącz wyciszenie' : 'Wycisz'} shortcut="M">
+            <VaultTooltip label={muted ? 'Unmute' : 'Mute'} shortcut="M">
               <button
                 type="button"
                 onClick={toggleMute}
                 className="p-1 rounded-lg text-[var(--text-muted)] hover:text-white transition"
-                aria-label="Wycisz"
+                aria-label={muted ? 'Unmute' : 'Mute'}
               >
                 {muted || volume === 0 ? <VolumeX size={14} /> : <Volume2 size={14} />}
               </button>
@@ -496,7 +496,7 @@ export const PlayerBar: React.FC = () => {
               value={muted ? 0 : volume}
               onChange={(e) => setVolume(parseFloat(e.target.value))}
               className="vault-slider w-16 xl:w-20"
-              aria-label="Głośność"
+              aria-label="Volume"
             />
           </div>
         </div>
