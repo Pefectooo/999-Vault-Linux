@@ -23,6 +23,7 @@ import {
   writeLyricsFile,
   deleteLyricsFile,
   listLyricsEntries,
+  searchLocalLyricsFiles,
 } from './storage.js';
 import { scanLibraryFolders, cancelActiveScan } from './scanner.js';
 import { saveCoverBuffer, resolveCoverFilePath } from './diskCache.js';
@@ -32,6 +33,7 @@ import { DiscordRpcClient } from './discordRpc.js';
 import { collectMemoryStats, performMemorySweep } from './memorySweeper.js';
 import { getWaveformSample, saveComputedWaveformPeaks } from './waveformHelper.js';
 import { aiStemsManager, getAiStemsPaths, measureTrackLoudness } from './aiStems.js';
+import { LibraryFolderWatcher } from './folderWatcher.js';
 import type {
   AudioExportFormat,
   AudioTrack,
@@ -59,6 +61,11 @@ let latestMiniState: unknown = null;
 let isQuitting = false;
 
 const discordRpc = new DiscordRpcClient();
+const folderWatcher = new LibraryFolderWatcher((delta) => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('library:watcherDelta', delta);
+  }
+});
 const mprisService = new MprisService((cmd) => {
   if (cmd.type === 'raise') {
     if (mainWindow) {
@@ -223,6 +230,32 @@ function registerIpcHandlers(): void {
     const savedPath = (await resolveCoverFilePath(cacheKey)) ?? srcPath;
     return { cacheKey, mediaUrl: `vault-media://art/${cacheKey}`, filePath: savedPath };
   });
+
+  ipcMain.handle(
+    'dialog:saveDroppedCoverImage',
+    async (_e, payload: { bytes: Uint8Array; mimeType?: string; fileName?: string }) => {
+      if (!payload?.bytes || payload.bytes.byteLength === 0) {
+        return null;
+      }
+      // Enforce a safe 15 MB image ceiling
+      if (payload.bytes.byteLength > 15 * 1024 * 1024) {
+        throw new Error('Image is larger than 15 MB.');
+      }
+      const mime = (payload.mimeType ?? '').toLowerCase();
+      const rawExt = path.extname(payload.fileName ?? '').replace('.', '').toLowerCase();
+      let ext = 'jpg';
+      if (mime.includes('png') || rawExt === 'png') ext = 'png';
+      else if (mime.includes('webp') || rawExt === 'webp') ext = 'webp';
+      else if (mime.includes('gif') || rawExt === 'gif') ext = 'gif';
+      else if (mime.includes('jpeg') || mime.includes('jpg') || rawExt === 'jpg' || rawExt === 'jpeg') ext = 'jpg';
+      else throw new Error('Unsupported image format. Drop a PNG, JPG, WebP, or GIF image.');
+
+      const buf = Buffer.from(payload.bytes);
+      const cacheKey = await saveCoverBuffer(buf, ext);
+      const savedPath = (await resolveCoverFilePath(cacheKey)) ?? '';
+      return { cacheKey, mediaUrl: `vault-media://art/${cacheKey}`, filePath: savedPath };
+    }
+  );
 
   ipcMain.handle('dialog:pickAudioFile', async () => {
     const res = await dialog.showOpenDialog({
@@ -542,7 +575,16 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('library:setFolders', async (_e, folders: string[]) => {
     setAllowedLibraryRoots(folders);
+    folderWatcher.setFolders(folders);
     return true;
+  });
+
+  ipcMain.handle('library:setWatcherEnabled', async (_e, enabled: boolean) => {
+    return folderWatcher.setEnabled(Boolean(enabled));
+  });
+
+  ipcMain.handle('library:watcherStatus', () => {
+    return folderWatcher.getStatus();
   });
 
   ipcMain.handle('library:allowExtraAudio', async (_e, filePath: string) => {
@@ -552,6 +594,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('scanner:scan', async (event, roots: string[], existingTracks: AudioTrack[]) => {
     setAllowedLibraryRoots(roots);
+    folderWatcher.setFolders(roots);
     return scanLibraryFolders(roots, existingTracks, event.sender);
   });
 
@@ -579,6 +622,18 @@ function registerIpcHandlers(): void {
   ipcMain.handle('lyrics:list', async () => {
     return listLyricsEntries();
   });
+
+  ipcMain.handle(
+    'lyrics:searchLocal',
+    async (
+      _e,
+      query: string,
+      sidecarEntries?: Array<{ trackId: string; lrcPath: string }>,
+      limit?: number
+    ) => {
+      return searchLocalLyricsFiles(query, sidecarEntries ?? [], limit ?? 40);
+    }
+  );
 
   // Shell helpers
   ipcMain.handle('shell:showInFolder', (_e, filePath: string) => {
@@ -795,7 +850,13 @@ if (!gotLock) {
 
     // Hydrate allowed library folders from persisted store before protocol requests
     const lib = await readJsonStore<{ folders?: string[]; tracks?: AudioTrack[] }>('library', {});
-    if (Array.isArray(lib.folders)) setAllowedLibraryRoots(lib.folders);
+    const savedSettings = await readJsonStore<{ general?: { folderWatcherEnabled?: boolean } }>('settings', {});
+    const watcherOn = savedSettings.general?.folderWatcherEnabled !== false;
+    folderWatcher.setEnabled(watcherOn);
+    if (Array.isArray(lib.folders)) {
+      setAllowedLibraryRoots(lib.folders);
+      folderWatcher.setFolders(lib.folders);
+    }
     if (Array.isArray(lib.tracks)) {
       for (const t of lib.tracks) {
         if (Array.isArray(t.customSnippets)) {
@@ -818,6 +879,7 @@ if (!gotLock) {
 
   app.on('before-quit', () => {
     isQuitting = true;
+    folderWatcher.stop();
     aiStemsManager.stopAllWorkers();
     mprisService.stop();
     discordRpc.disconnect();

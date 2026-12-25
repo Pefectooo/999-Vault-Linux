@@ -1,6 +1,7 @@
 import { vaultApi } from '../utils/vaultBridge';
 import { LRUCache } from '../utils/lruCache';
 import { registerCache } from '../utils/memoryManager';
+import { searchLyricsContent, type RemoteLyricSearchHit } from '../utils/lyricSearch';
 import { parseJuiceWrldLyrics, parseLrc, type JuiceWrldLyricsPayload } from '../utils/lrcParser';
 import {
   buildSearchQueryFromTrack,
@@ -716,6 +717,95 @@ export async function fetchJuiceWrldPersonCredits(
   // Fallback query against /songs?q=
   const fallback = await fetchTrackerSongsPage({ q: targetName, limit: 200, offset: 0 });
   return fallback.songs;
+}
+
+interface RawLyricSearchSong {
+  id: string;
+  title: string;
+  url: string;
+  status: string;
+  era?: string | null;
+  project?: string | null;
+  versionLabel?: string | null;
+  cover?: string | null;
+  hasLyrics?: boolean;
+  duration?: { seconds?: number | null } | null;
+  lyricsMatch?: { line?: number | null; time?: number | null } | null;
+}
+
+/**
+ * Full-text lyric & verse search directly against the juicewrld.io database
+ * using GET /api/v1/songs?lyrics=<query>.
+ */
+export async function searchJuiceWrldByLyrics(
+  query: string,
+  limit = 28
+): Promise<RemoteLyricSearchHit[]> {
+  const clean = query.trim();
+  if (clean.length < 2) return [];
+
+  const safeLimit = Math.max(1, Math.min(60, limit));
+  const res = await fetchJson<{ data?: RawLyricSearchSong[] }>(
+    `/songs?lyrics=${encodeURIComponent(clean)}&limit=${safeLimit}`,
+    10 * 60 * 1000
+  );
+
+  const items = res?.data;
+  if (!Array.isArray(items) || items.length === 0) return [];
+
+  return items.map((s) => ({
+    id: s.id,
+    title: s.title,
+    url: s.url || `https://juicewrld.io/song/${s.id}`,
+    status: s.status || 'leaked',
+    era: s.era ?? null,
+    project: s.project ?? null,
+    versionLabel: s.versionLabel ?? null,
+    cover: s.cover ?? null,
+    hasLyrics: Boolean(s.hasLyrics ?? true),
+    durationSeconds: typeof s.duration?.seconds === 'number' ? s.duration.seconds : null,
+    matchLineNumber: typeof s.lyricsMatch?.line === 'number' ? s.lyricsMatch.line : null,
+    matchTimeSec: typeof s.lyricsMatch?.time === 'number' ? s.lyricsMatch.time : null,
+    matchedLine: null,
+  }));
+}
+
+/**
+ * Hydrates the exact matched verse line text for a juicewrld.io lyric search result.
+ */
+export async function hydrateRemoteLyricSnippet(
+  songId: string,
+  matchLineNumber: number | null,
+  query: string
+): Promise<{ matchedLine: string | null; startMs: number | null }> {
+  const lyrics = await fetchJuiceWrldLyrics(songId);
+  if (!lyrics || lyrics.lines.length === 0) {
+    return { matchedLine: null, startMs: null };
+  }
+
+  // First try exact query search across fetched lines for highest accuracy
+  if (lyrics.rawLrc) {
+    const exact = searchLyricsContent(lyrics.rawLrc, query);
+    if (exact) {
+      return { matchedLine: exact.matchedLine, startMs: exact.startMs };
+    }
+  }
+
+  const needle = query.trim().toLowerCase();
+  const byText = lyrics.lines.find((l) => l.text.toLowerCase().includes(needle));
+  if (byText) {
+    return { matchedLine: byText.text, startMs: byText.startMs };
+  }
+
+  // Fallback to the 1-indexed (or 0-indexed) line number reported by juicewrld.io
+  if (matchLineNumber !== null && matchLineNumber >= 0) {
+    const candidate = lyrics.lines[matchLineNumber - 1] ?? lyrics.lines[matchLineNumber];
+    if (candidate) {
+      return { matchedLine: candidate.text, startMs: candidate.startMs };
+    }
+  }
+
+  return { matchedLine: lyrics.lines[0]?.text ?? null, startMs: lyrics.lines[0]?.startMs ?? null };
 }
 
 export function filterCatalogByDate(

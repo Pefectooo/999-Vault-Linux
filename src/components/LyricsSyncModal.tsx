@@ -21,6 +21,7 @@ import { useUIStore } from '../stores/useUIStore';
 import { vaultApi } from '../utils/vaultBridge';
 import { cleanTrackTitle } from '../utils/fuzzyMatch';
 import { serializeLrc } from '../utils/lrcParser';
+import { isSessionEditTrack } from '../utils/sessionEdits';
 import { getEraAccent } from '../constants/eras';
 import { formatDuration } from '../utils/format';
 import type { ParsedLyrics } from '../types';
@@ -106,6 +107,7 @@ export const LyricsSyncModal: React.FC = () => {
     await vaultApi.lyrics.write(track.id, lrcContent, null);
     updateTrack(track.id, {
       hasSyncedLyrics: parsed.synced,
+      ...(isSessionEditTrack(track) ? { customSessionLyrics: true } : {}),
       ...(track.juicewrldId ? {} : { juicewrldId: songId }),
     });
     if (currentTrackId === track.id) {

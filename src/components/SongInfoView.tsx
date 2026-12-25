@@ -27,19 +27,26 @@ import {
   Users,
   Bookmark,
   GitCompareArrows,
+  Pencil,
+  Activity,
+  X,
 } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useRadioStore } from '../stores/useRadioStore';
+import { useAnalyzerStore } from '../stores/useAnalyzerStore';
 import { useTrackEnrichment } from '../hooks/useTrackEnrichment';
 import { autoTagSingleTrack } from '../api/autoTagger';
 import { fetchAllCatalogSongsCached } from '../api/juicewrldApi';
 import { vaultApi } from '../utils/vaultBridge';
 import { formatBytes, formatDuration, formatSampleRate } from '../utils/format';
 import { findSameSessionSongs } from '../utils/vaultExplorer';
+import { SUGGESTED_USER_TAGS } from '../utils/libraryFilters';
 import { ERA_STATIONS, getEraAccent } from '../constants/eras';
 import { TrackCover } from './TrackCover';
+import { CoverDropZone } from './CoverDropZone';
+import { StarRating } from './StarRating';
 import { SnippetPlayer } from './SnippetPlayer';
 import { ManualMatchModal } from './ManualMatchModal';
 import { VersionSwitcher } from './VersionSwitcher';
@@ -53,6 +60,7 @@ export const SongInfoView: React.FC = () => {
   const openTrackerWithFilter = useUIStore((s) => s.openTrackerWithFilter);
   const setActiveView = useUIStore((s) => s.setActiveView);
   const openCoverPicker = useUIStore((s) => s.openCoverPicker);
+  const openQuickMetadata = useUIStore((s) => s.openQuickMetadata);
   const openLyricsSync = useUIStore((s) => s.openLyricsSync);
   const openGeniusDrawer = useUIStore((s) => s.openGeniusDrawer);
   const openAbCompare = useUIStore((s) => s.openAbCompare);
@@ -62,11 +70,17 @@ export const SongInfoView: React.FC = () => {
 
   const tracks = useLibraryStore((s) => s.tracks);
   const updateTrack = useLibraryStore((s) => s.updateTrack);
+  const setTrackRating = useLibraryStore((s) => s.setTrackRating);
+  const addUserTag = useLibraryStore((s) => s.addUserTag);
+  const removeUserTag = useLibraryStore((s) => s.removeUserTag);
   const addCustomSnippet = useLibraryStore((s) => s.addCustomSnippet);
   const addTimestampNote = useLibraryStore((s) => s.addTimestampNote);
   const deleteTimestampNote = useLibraryStore((s) => s.deleteTimestampNote);
   const addChapter = useLibraryStore((s) => s.addChapter);
   const deleteChapter = useLibraryStore((s) => s.deleteChapter);
+
+  const analyzerRunning = useAnalyzerStore((s) => s.running);
+  const analyzeTrack = useAnalyzerStore((s) => s.analyzeTrack);
 
   const directTrack = tracks.find((t) => t.id === songInfoTrackId);
   const matchedLocalByCatalog =
@@ -102,6 +116,7 @@ export const SongInfoView: React.FC = () => {
   const [manualMatchOpen, setManualMatchOpen] = useState(false);
   const [noteInput, setNoteInput] = useState('');
   const [chapterInput, setChapterInput] = useState('');
+  const [tagDraft, setTagDraft] = useState('');
   const [catalogSongs, setCatalogSongs] = useState<TrackerCatalogSong[]>([]);
 
   useEffect(() => {
@@ -311,30 +326,33 @@ export const SongInfoView: React.FC = () => {
           background: `linear-gradient(135deg, ${eraAccent}22 0%, rgba(16,18,24,0.88) 55%, rgba(8,9,12,0.94) 100%)`,
         }}
       >
-        <button
-          type="button"
-          disabled={!track}
-          onClick={() => track && openCoverPicker(track.id)}
-          className="group relative w-52 h-52 rounded-2xl overflow-hidden bg-black/40 border border-white/12 shrink-0 disabled:cursor-default"
-          style={{ boxShadow: 'var(--artwork-shadow)' }}
-          title={track ? 'Click to browse alternate covers' : 'Catalog cover art'}
-        >
-          <TrackCover
-            track={track}
-            src={detail?.cover}
-            eraCode={eraCode}
-            title={titleText}
-            iconSize={48}
-            loading="eager"
-            className="w-full h-full object-cover transition group-hover:scale-105"
-          />
-          {track && (
-            <div className="absolute inset-0 bg-black/55 opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center gap-1 text-white text-xs transition">
-              <ImageIcon size={20} />
-              <span>Alternate Covers</span>
-            </div>
-          )}
-        </button>
+        <CoverDropZone track={track} className="w-52 h-52 shrink-0">
+          <button
+            type="button"
+            disabled={!track}
+            onClick={() => track && openCoverPicker(track.id)}
+            className="group relative w-52 h-52 rounded-2xl overflow-hidden bg-black/40 border border-white/12 disabled:cursor-default"
+            style={{ boxShadow: 'var(--artwork-shadow)' }}
+            title={track ? 'Click to browse alternate covers or drop an image file here' : 'Catalog cover art'}
+          >
+            <TrackCover
+              track={track}
+              src={detail?.cover}
+              eraCode={eraCode}
+              title={titleText}
+              iconSize={48}
+              loading="eager"
+              className="w-full h-full object-cover transition group-hover:scale-105"
+            />
+            {track && (
+              <div className="absolute inset-0 bg-black/55 opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center gap-1 text-white text-xs transition px-3 text-center">
+                <ImageIcon size={20} />
+                <span className="font-semibold">Alternate Covers</span>
+                <span className="text-[10px] text-white/75">or drop image file</span>
+              </div>
+            )}
+          </button>
+        </CoverDropZone>
 
         <div className="flex-1 min-w-0">
           <div className="flex flex-wrap items-center gap-2 mb-2.5">
@@ -436,6 +454,23 @@ export const SongInfoView: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  onClick={() => openQuickMetadata(track.id)}
+                  className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/10 text-xs font-medium text-white transition"
+                >
+                  <Pencil size={14} style={{ color: 'var(--accent)' }} />
+                  <span>Edit Metadata</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={analyzerRunning}
+                  onClick={() => void analyzeTrack(track)}
+                  className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.13] border border-white/10 text-xs font-medium text-white transition disabled:opacity-45"
+                >
+                  <Activity size={14} className={analyzerRunning ? 'animate-pulse text-[var(--accent)]' : ''} />
+                  <span>Analyze BPM &amp; Key</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => void handleAutoTag()}
                   disabled={tagging}
                   className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/10 text-xs font-medium text-white transition"
@@ -510,6 +545,72 @@ export const SongInfoView: React.FC = () => {
               </button>
             )}
           </div>
+
+          {/* Inline 5-Star Rating & Custom Collector Tags */}
+          {track && (
+            <div className="mt-5 pt-4 border-t border-white/[0.08] flex flex-wrap items-center gap-4">
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  Rating
+                </span>
+                <StarRating
+                  value={track.rating}
+                  size={15}
+                  onChange={(next) => {
+                    setTrackRating(track.id, next);
+                    pushToast(next ? `Rated ${next} ★` : 'Rating Cleared', track.title, 'success');
+                  }}
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 flex-1 min-w-[220px]">
+                <Tag size={12} className="text-[var(--text-muted)] shrink-0" />
+                {(track.userTags ?? []).map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => removeUserTag(track.id, tag)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-[var(--accent)]/15 border border-[var(--accent)]/40 text-white hover:bg-rose-500/20 hover:border-rose-400/50 transition"
+                    title="Click to remove tag"
+                  >
+                    <span>#{tag}</span>
+                    <X size={10} />
+                  </button>
+                ))}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!tagDraft.trim()) return;
+                    addUserTag(track.id, tagDraft);
+                    setTagDraft('');
+                  }}
+                  className="inline-flex items-center gap-1"
+                >
+                  <input
+                    type="text"
+                    value={tagDraft}
+                    onChange={(e) => setTagDraft(e.target.value)}
+                    placeholder="+ Add tag..."
+                    className="w-28 px-2 py-0.5 rounded-md bg-white/[0.06] border border-white/[0.1] text-[11px] text-white placeholder:text-white/40 outline-none focus:border-[var(--accent)]"
+                  />
+                </form>
+                {(track.userTags ?? []).length === 0 && (
+                  <div className="hidden md:flex items-center gap-1">
+                    {SUGGESTED_USER_TAGS.slice(0, 4).map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => addUserTag(track.id, preset)}
+                        className="px-1.5 py-0.5 rounded text-[10px] bg-white/[0.04] hover:bg-white/[0.1] text-white/55 hover:text-white transition"
+                      >
+                        +{preset}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

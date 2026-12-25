@@ -139,6 +139,8 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
     setSettingsTab('ai-stems');
   };
 
+  const activatingRef = useRef(false);
+
   const handleModeSelect = async (nextMode: StemPlaybackMode) => {
     if (!track) return;
     if (!isCurrentActive) {
@@ -152,10 +154,16 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
     setMode(nextMode);
   };
 
-  const handleSliderChange = async (value: number) => {
+  const handleSliderChange = (value: number) => {
     if (!track) return;
     if (!isCurrentActive && cachedEntry) {
-      await activateCachedForTrack(track.id, cachedEntry, 'custom', value);
+      setVocalLevel(value);
+      if (!activatingRef.current) {
+        activatingRef.current = true;
+        void activateCachedForTrack(track.id, cachedEntry, 'custom', value).finally(() => {
+          activatingRef.current = false;
+        });
+      }
       return;
     }
     setVocalLevel(value);
@@ -179,7 +187,8 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
   const handleAiDereverbClick = async () => {
     if (!track) return;
     if (hasDryVocals) {
-      await setVocalCleaner({ useAiDereverb: !vocalCleaner.useAiDereverb });
+      const nextUseDry = !vocalCleaner.useAiDereverb;
+      await setVocalCleaner({ useAiDereverb: nextUseDry });
       if (!isCurrentActive && activeEntry) {
         await activateCachedForTrack(track.id, activeEntry, 'acapella');
       }

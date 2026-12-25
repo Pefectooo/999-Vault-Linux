@@ -142,6 +142,13 @@ function mergeTrackUserMetadata(local: AudioTrack, incoming: AudioTrack): AudioT
     ...(incoming.customSnippets ?? []).filter((s) => !snippetIds.has(s.id)),
   ];
 
+  const tagMap = new Map<string, string>();
+  for (const tag of [...(incoming.userTags ?? []), ...(local.userTags ?? [])]) {
+    const clean = tag.trim();
+    if (clean) tagMap.set(clean.toLowerCase(), clean);
+  }
+  const mergedRating = Math.max(local.rating ?? 0, incoming.rating ?? 0) || null;
+
   return {
     ...local,
     isFavorite: Boolean(local.isFavorite || incoming.isFavorite),
@@ -150,6 +157,9 @@ function mergeTrackUserMetadata(local: AudioTrack, incoming: AudioTrack): AudioT
     syncOffsetMs: local.syncOffsetMs ?? incoming.syncOffsetMs,
     bpm: local.bpm ?? incoming.bpm,
     musicalKey: local.musicalKey ?? incoming.musicalKey,
+    analyzedAt: Math.max(local.analyzedAt ?? 0, incoming.analyzedAt ?? 0) || null,
+    rating: mergedRating,
+    userTags: Array.from(tagMap.values()),
     eraName: local.eraName ?? incoming.eraName,
     eraCode: local.eraCode ?? incoming.eraCode,
     status: local.status ?? incoming.status,

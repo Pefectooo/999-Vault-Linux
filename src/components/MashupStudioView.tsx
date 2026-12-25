@@ -20,10 +20,12 @@ import {
   Search,
   X,
   Check,
+  Activity,
 } from 'lucide-react';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useStemsStore } from '../stores/useStemsStore';
+import { useAnalyzerStore } from '../stores/useAnalyzerStore';
 import { useUIStore } from '../stores/useUIStore';
 import { vaultApi } from '../utils/vaultBridge';
 import { formatDuration } from '../utils/format';
@@ -708,7 +710,7 @@ export const MashupStudioView: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl vault-panel text-xs shrink-0 self-start lg:self-auto">
+        <div className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl vault-panel text-xs shrink-0 self-start lg:self-auto">
           {keyCompat.status === 'perfect' || keyCompat.status === 'compatible' ? (
             <CheckCircle2 size={15} className="text-emerald-400 shrink-0" />
           ) : keyCompat.status === 'clash' ? (
@@ -724,6 +726,25 @@ export const MashupStudioView: React.FC = () => {
               {keyCompat.camelotB ? ` (${keyCompat.camelotB})` : ''}
             </div>
           </div>
+          {((vocalTrack && (!vocalTrack.bpm || !vocalTrack.musicalKey)) ||
+            (instTrack && (!instTrack.bpm || !instTrack.musicalKey))) && (
+            <button
+              type="button"
+              onClick={() => {
+                const toAnalyze = [vocalTrack, instTrack].filter(
+                  (t): t is AudioTrack => Boolean(t && (!t.bpm || !t.musicalKey))
+                );
+                if (toAnalyze.length > 0) {
+                  void useAnalyzerStore.getState().analyzeBatch(toAnalyze, { onlyMissing: true });
+                }
+              }}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] border border-[var(--border-subtle)] text-[11px] font-semibold text-[var(--text-primary)] transition whitespace-nowrap shrink-0"
+              title="Analyze missing BPM and Musical Key locally for loaded decks"
+            >
+              <Activity size={12} style={{ color: 'var(--accent)' }} />
+              <span>Analyze</span>
+            </button>
+          )}
         </div>
       </div>
 

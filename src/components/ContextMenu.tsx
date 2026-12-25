@@ -23,6 +23,8 @@ import {
   Download,
   Scissors,
   Layers,
+  Pencil,
+  Activity,
 } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
@@ -30,6 +32,8 @@ import { usePlaylistStore } from '../stores/usePlaylistStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { useRadioStore } from '../stores/useRadioStore';
 import { useStemsStore } from '../stores/useStemsStore';
+import { useAnalyzerStore } from '../stores/useAnalyzerStore';
+import { StarRating } from './StarRating';
 import { ERA_STATIONS } from '../constants/eras';
 import { autoTagSingleTrack } from '../api/autoTagger';
 import { parseLrc, serializeLrc } from '../utils/lrcParser';
@@ -66,6 +70,7 @@ export const ContextMenu: React.FC = () => {
   const openTrackerWithFilter = useUIStore((s) => s.openTrackerWithFilter);
   const openCoverPicker = useUIStore((s) => s.openCoverPicker);
   const openLyricsSync = useUIStore((s) => s.openLyricsSync);
+  const openQuickMetadata = useUIStore((s) => s.openQuickMetadata);
   const openPlaylist = useUIStore((s) => s.openPlaylist);
   const openClipMaker = useUIStore((s) => s.openClipMaker);
   const openMashupWithTrack = useUIStore((s) => s.openMashupWithTrack);
@@ -92,6 +97,7 @@ export const ContextMenu: React.FC = () => {
 
   const tracks = useLibraryStore((s) => s.tracks);
   const updateTrack = useLibraryStore((s) => s.updateTrack);
+  const setTrackRating = useLibraryStore((s) => s.setTrackRating);
   const removeTrack = useLibraryStore((s) => s.removeTrack);
 
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -649,9 +655,23 @@ export const ContextMenu: React.FC = () => {
       style={{ left, top }}
       onClick={(e) => e.stopPropagation()}
     >
-      <div className="px-3 py-2 border-b border-white/[0.08] mb-1">
-        <div className="font-semibold text-white truncate">{track.title}</div>
-        <div className="text-[10.5px] text-[var(--text-muted)] truncate">{track.artist}</div>
+      <div className="px-3 py-2 border-b border-white/[0.08] mb-1 space-y-1.5">
+        <div>
+          <div className="font-semibold text-white truncate">{track.title}</div>
+          <div className="text-[10.5px] text-[var(--text-muted)] truncate">{track.artist}</div>
+        </div>
+        <div className="flex items-center justify-between pt-0.5">
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">Rating</span>
+          <StarRating
+            value={track.rating}
+            size={13}
+            onChange={(next) => {
+              setTrackRating(track.id, next);
+              pushHudToast(next ? `Rated ${next} ★` : 'Rating cleared', track.title, 'success');
+              close();
+            }}
+          />
+        </div>
       </div>
 
       <button type="button" onClick={() => { close(); void playOrToggleTrack(track, tracks); }} className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[var(--text-primary)] hover:bg-white/[0.09] transition">
@@ -752,8 +772,23 @@ export const ContextMenu: React.FC = () => {
         <Info size={14} /> <span>Song Info &amp; Snippets</span>
       </button>
 
+      <button type="button" onClick={() => { close(); openQuickMetadata(track.id); }} className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[var(--text-primary)] hover:bg-white/[0.09] transition">
+        <Pencil size={14} /> <span>Edit Metadata...</span>
+      </button>
+
       <button type="button" onClick={() => { close(); openCoverPicker(track.id); }} className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[var(--text-primary)] hover:bg-white/[0.09] transition">
         <ImageIcon size={14} /> <span>Change Cover Art</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => {
+          close();
+          void useAnalyzerStore.getState().analyzeTrack(track);
+        }}
+        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[var(--text-primary)] hover:bg-white/[0.09] transition"
+      >
+        <Activity size={14} style={{ color: 'var(--accent)' }} /> <span>Analyze BPM &amp; Key</span>
       </button>
 
       <button type="button" onClick={() => void handleAutoTag()} className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[var(--text-primary)] hover:bg-white/[0.09] transition">

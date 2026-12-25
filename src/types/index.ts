@@ -65,6 +65,7 @@ export interface AudioTrack {
   coverCandidates: AlternateCover[];
   lrcPath: string | null;
   hasSyncedLyrics: boolean;
+  customSessionLyrics?: boolean;
   isFavorite?: boolean;
   timestampNotes?: TrackTimestampNote[];
   juicewrldId: string | null;
@@ -102,6 +103,9 @@ export interface AudioTrack {
   lastPlayedAt: number | null;
   loudnessLufs?: number | null;
   loudnessGainDb?: number | null;
+  rating?: number | null;
+  userTags?: string[];
+  analyzedAt?: number | null;
 }
 
 export interface TrackChapter {
@@ -123,9 +127,21 @@ export interface TrackCuePoint {
 export type LibraryAuditFilter =
   | 'missing-cover'
   | 'missing-lyrics'
+  | 'missing-bpm-key'
   | 'untagged'
   | 'has-stems'
   | 'has-cues';
+
+export interface PlaybackSessionSnapshot {
+  trackId: string | null;
+  positionSeconds: number;
+  queueIds: string[];
+  queueIndex: number;
+  shuffle: boolean;
+  repeat: 'off' | 'all' | 'one';
+  activeStationId: string | null;
+  savedAt: number;
+}
 
 export interface AudioDeviceProfile {
   deviceId: string;
@@ -189,7 +205,9 @@ export interface SmartPlaylistRules {
   favoritesOnly?: boolean;
   hasLyricsOnly?: boolean;
   minPlays?: number | null;
-  sortBy?: 'title' | 'bpm' | 'playCount' | 'recordedDate' | 'addedAt' | 'harmonic';
+  minRating?: number | null;
+  userTags?: string[];
+  sortBy?: 'title' | 'bpm' | 'playCount' | 'recordedDate' | 'addedAt' | 'harmonic' | 'rating';
   sortDir?: 'asc' | 'desc';
   limit?: number | null;
 }

@@ -62,9 +62,12 @@ interface UIState {
   queueOpen: boolean;
   eqModalOpen: boolean;
   commandSearchOpen: boolean;
+  commandSearchMode: 'all' | 'lyrics';
   lyricCardModalOpen: boolean;
   coverPickerTrackId: string | null;
   lyricsSyncTrackId: string | null;
+  lrcCreatorTrackId: string | null;
+  quickMetadataTrackId: string | null;
   customRadioModal: { open: boolean; editing: RadioStation | null };
   contextMenu: ContextMenuState | null;
   geniusDrawer: { open: boolean; data: GeniusSongData | null; activeAnnotationId: number | null };
@@ -105,10 +108,12 @@ interface UIState {
   closeSmartPlaylistModal: () => void;
   setQueueOpen: (open: boolean) => void;
   setEqModalOpen: (open: boolean) => void;
-  setCommandSearchOpen: (open: boolean) => void;
+  setCommandSearchOpen: (open: boolean, mode?: 'all' | 'lyrics') => void;
   setLyricCardModalOpen: (open: boolean) => void;
   openCoverPicker: (trackId: string | null) => void;
   openLyricsSync: (trackId: string | null) => void;
+  openLrcCreator: (trackId: string | null) => void;
+  openQuickMetadata: (trackId: string | null) => void;
   openCustomRadioModal: (editing?: RadioStation | null) => void;
   closeCustomRadioModal: () => void;
   openContextMenu: (menu: ContextMenuState) => void;
@@ -146,9 +151,12 @@ export const useUIStore = create<UIState>((set, get) => ({
   queueOpen: false,
   eqModalOpen: false,
   commandSearchOpen: false,
+  commandSearchMode: 'all',
   lyricCardModalOpen: false,
   coverPickerTrackId: null,
   lyricsSyncTrackId: null,
+  lrcCreatorTrackId: null,
+  quickMetadataTrackId: null,
   customRadioModal: { open: false, editing: null },
   contextMenu: null,
   geniusDrawer: { open: false, data: null, activeAnnotationId: null },
@@ -212,10 +220,16 @@ export const useUIStore = create<UIState>((set, get) => ({
   closeSmartPlaylistModal: () => set({ smartPlaylistModal: { open: false, editing: null } }),
   setQueueOpen: (queueOpen) => set({ queueOpen }),
   setEqModalOpen: (eqModalOpen) => set({ eqModalOpen }),
-  setCommandSearchOpen: (commandSearchOpen) => set({ commandSearchOpen }),
+  setCommandSearchOpen: (commandSearchOpen, mode) =>
+    set((s) => ({
+      commandSearchOpen,
+      commandSearchMode: mode ?? (commandSearchOpen ? s.commandSearchMode : 'all'),
+    })),
   setLyricCardModalOpen: (lyricCardModalOpen) => set({ lyricCardModalOpen }),
   openCoverPicker: (coverPickerTrackId) => set({ coverPickerTrackId, contextMenu: null }),
   openLyricsSync: (lyricsSyncTrackId) => set({ lyricsSyncTrackId, contextMenu: null }),
+  openLrcCreator: (lrcCreatorTrackId) => set({ lrcCreatorTrackId, contextMenu: null }),
+  openQuickMetadata: (quickMetadataTrackId) => set({ quickMetadataTrackId, contextMenu: null }),
   openCustomRadioModal: (editing = null) => set({ customRadioModal: { open: true, editing } }),
   closeCustomRadioModal: () => set({ customRadioModal: { open: false, editing: null } }),
   openContextMenu: (contextMenu) => set({ contextMenu }),

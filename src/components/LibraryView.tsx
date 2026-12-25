@@ -20,16 +20,27 @@ import {
   Upload,
   SlidersHorizontal,
   Sparkles,
+  CheckSquare,
+  Check,
+  Activity,
+  Star,
+  ListMusic,
+  Mic2,
+  Tags,
+  Plus,
 } from 'lucide-react';
 import { useLibraryStore, type LibrarySortKey } from '../stores/useLibraryStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { usePlaylistStore } from '../stores/usePlaylistStore';
 import { useStemsStore } from '../stores/useStemsStore';
+import { useAnalyzerStore } from '../stores/useAnalyzerStore';
 import { useThemeStore } from '../stores/useThemeStore';
 import { useUIStore } from '../stores/useUIStore';
 import { ERA_STATIONS, getEraAccent } from '../constants/eras';
 import { TrackRow } from './TrackRow';
 import { TrackCover } from './TrackCover';
+import { BatchTagEditorModal } from './BatchTagEditorModal';
+import { StarRating } from './StarRating';
 import { formatDuration } from '../utils/format';
 import { computeResponsiveGridMetrics } from '../utils/gridLayout';
 import {
@@ -37,6 +48,7 @@ import {
   countActiveSmartFilters,
   DEFAULT_SMART_FILTER,
   extractUniqueMusicalKeys,
+  extractUniqueUserTags,
   filterTracksSmart,
   type LibrarySmartFilterState,
 } from '../utils/libraryFilters';
@@ -68,6 +80,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
   const setStatusFilter = useLibraryStore((s) => s.setStatusFilter);
   const setSort = useLibraryStore((s) => s.setSort);
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite);
+  const setFavoriteBulk = useLibraryStore((s) => s.setFavoriteBulk);
+  const batchUpdateTracks = useLibraryStore((s) => s.batchUpdateTracks);
   const addFoldersAndScan = useLibraryStore((s) => s.addFoldersAndScan);
   const rescanLibrary = useLibraryStore((s) => s.rescanLibrary);
   const cancelScan = useLibraryStore((s) => s.cancelScan);
@@ -78,11 +92,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
   const playOrToggleTrack = usePlayerStore((s) => s.playOrToggleTrack);
   const setShuffle = usePlayerStore((s) => s.setShuffle);
 
+  const playlists = usePlaylistStore((s) => s.playlists);
+  const createPlaylist = usePlaylistStore((s) => s.createPlaylist);
+  const addTrackToPlaylist = usePlaylistStore((s) => s.addTrackToPlaylist);
   const exportTracksAsM3u8 = usePlaylistStore((s) => s.exportTracksAsM3u8);
   const importPlaylistM3u8 = usePlaylistStore((s) => s.importPlaylistM3u8);
   const createSmartPlaylist = usePlaylistStore((s) => s.createSmartPlaylist);
   const cacheEntries = useStemsStore((s) => s.cacheEntries);
   const refreshCacheEntries = useStemsStore((s) => s.refreshCacheEntries);
+  const enqueueBatchSeparation = useStemsStore((s) => s.enqueueBatchSeparation);
+
+  const analyzerRunning = useAnalyzerStore((s) => s.running);
+  const analyzeBatch = useAnalyzerStore((s) => s.analyzeBatch);
 
   const libraryViewMode = useThemeStore((s) => s.layout.libraryViewMode);
   const rowDensity = useThemeStore((s) => s.layout.rowDensity);
@@ -98,6 +119,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
   const [smartFilterOpen, setSmartFilterOpen] = useState(false);
   const [smartFilter, setSmartFilter] = useState<LibrarySmartFilterState>(DEFAULT_SMART_FILTER);
 
+  // Multi-select & bulk tools state
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const lastSelectedIndexRef = useRef<number | null>(null);
+  const [batchEditorOpen, setBatchEditorOpen] = useState(false);
+  const [bulkPopover, setBulkPopover] = useState<'none' | 'playlist' | 'rating'>('none');
+
   useEffect(() => {
     if (smartFilterOpen && cacheEntries.length === 0) {
       void refreshCacheEntries();
@@ -110,6 +138,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
   );
 
   const musicalKeyOptions = useMemo(() => extractUniqueMusicalKeys(tracks), [tracks]);
+  const userTagOptions = useMemo(() => extractUniqueUserTags(tracks), [tracks]);
   const activeSmartFilterCount = useMemo(() => countActiveSmartFilters(smartFilter), [smartFilter]);
 
   const toggleAuditFlag = (flag: LibraryAuditFilter) => {
@@ -152,7 +181,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
         t.fileName.toLowerCase().includes(q) ||
         (t.eraName ?? '').toLowerCase().includes(q) ||
         t.altTitles.some((a) => a.toLowerCase().includes(q)) ||
-        t.producers.some((p) => p.name.toLowerCase().includes(q))
+        t.producers.some((p) => p.name.toLowerCase().includes(q)) ||
+        (t.userTags ?? []).some((tag) => tag.toLowerCase().includes(q))
       );
     });
 
@@ -169,6 +199,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
         case 'bitrate': return ((a.bitrate ?? 0) - (b.bitrate ?? 0)) * mult;
         case 'addedAt': return (a.addedAt - b.addedAt) * mult;
         case 'playCount': return (a.playCount - b.playCount) * mult;
+        case 'rating': return ((a.rating ?? 0) - (b.rating ?? 0)) * mult;
         default: return a.title.localeCompare(b.title) * mult;
       }
     });
@@ -184,6 +215,79 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
     activeSmartFilterCount,
     stemsTrackPaths,
   ]);
+
+  const selectedTracks = useMemo(
+    () => filteredTracks.filter((t) => selectedIds.has(t.id)),
+    [filteredTracks, selectedIds]
+  );
+
+  const missingBpmKeyCount = useMemo(
+    () => filteredTracks.filter((t) => !t.bpm || !t.musicalKey).length,
+    [filteredTracks]
+  );
+
+  const clearSelection = () => {
+    setSelectedIds(new Set());
+    setSelectionMode(false);
+    setBulkPopover('none');
+    lastSelectedIndexRef.current = null;
+  };
+
+  const toggleSelectTrackAt = (index: number, e?: React.MouseEvent) => {
+    const track = filteredTracks[index];
+    if (!track) return;
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (e?.shiftKey && lastSelectedIndexRef.current !== null) {
+        const start = Math.min(lastSelectedIndexRef.current, index);
+        const end = Math.max(lastSelectedIndexRef.current, index);
+        for (let i = start; i <= end; i++) {
+          const id = filteredTracks[i]?.id;
+          if (id) next.add(id);
+        }
+      } else if (next.has(track.id)) {
+        next.delete(track.id);
+      } else {
+        next.add(track.id);
+      }
+      return next;
+    });
+    lastSelectedIndexRef.current = index;
+  };
+
+  const toggleSelectAllVisible = () => {
+    if (selectedTracks.length === filteredTracks.length && filteredTracks.length > 0) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(filteredTracks.map((t) => t.id)));
+      setSelectionMode(true);
+    }
+  };
+
+  // Keyboard shortcuts: Ctrl/Cmd+A selects visible tracks when in selection mode; Escape clears
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if (inInput) return;
+
+      if (e.key === 'Escape' && (selectedIds.size > 0 || selectionMode)) {
+        e.preventDefault();
+        clearSelection();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && filteredTracks.length > 0) {
+        e.preventDefault();
+        setSelectionMode(true);
+        setSelectedIds(new Set(filteredTracks.map((t) => t.id)));
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [filteredTracks, selectedIds.size, selectionMode]);
 
   const totalDuration = useMemo(
     () => filteredTracks.reduce((sum, t) => sum + (t.duration || 0), 0),
@@ -315,6 +419,41 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
                 <span>Shuffle</span>
               </button>
             </>
+          )}
+          {filteredTracks.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                if (selectionMode) {
+                  clearSelection();
+                } else {
+                  setSelectionMode(true);
+                }
+              }}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-medium transition whitespace-nowrap ${
+                selectionMode || selectedIds.size > 0
+                  ? 'border-[var(--accent)]/60 bg-[var(--accent)]/18 text-white'
+                  : 'bg-white/[0.05] hover:bg-white/[0.1] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+              title="Toggle multi-select mode (Shift+Click range, Ctrl+A all)"
+            >
+              <CheckSquare size={13.5} style={selectionMode ? { color: 'var(--accent)' } : undefined} />
+              <span>{selectionMode ? 'Done' : 'Select'}</span>
+            </button>
+          )}
+          {filteredTracks.length > 0 && (
+            <button
+              type="button"
+              disabled={analyzerRunning || missingBpmKeyCount === 0}
+              onClick={() => void analyzeBatch(filteredTracks, { onlyMissing: true })}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition disabled:opacity-40 whitespace-nowrap"
+              title="Analyze missing BPM and Musical Key locally for visible tracks"
+            >
+              <Activity size={13.5} className={analyzerRunning ? 'animate-pulse text-[var(--accent)]' : ''} />
+              <span className="hidden lg:inline">
+                {missingBpmKeyCount > 0 ? `Analyze BPM/Key (${missingBpmKeyCount})` : 'BPM/Key Ready'}
+              </span>
+            </button>
           )}
           {filteredTracks.length > 0 && (
             <button
@@ -585,6 +724,62 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
                 <option value="low">Standard / Low (&lt;300k)</option>
               </select>
             </div>
+
+            {/* Min Star Rating */}
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50">Rating</span>
+              <select
+                value={smartFilter.minRating ?? ''}
+                onChange={(e) =>
+                  setSmartFilter((p) => ({ ...p, minRating: e.target.value ? Number(e.target.value) : null }))
+                }
+                className="px-2.5 py-1 vault-input text-xs"
+              >
+                <option value="">Any Rating</option>
+                <option value="5">5 ★ Only</option>
+                <option value="4">4 ★ &amp; up</option>
+                <option value="3">3 ★ &amp; up</option>
+                <option value="2">2 ★ &amp; up</option>
+                <option value="1">1 ★ &amp; up</option>
+              </select>
+            </div>
+
+            {/* Custom User Tag */}
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50">Tag</span>
+              <select
+                value={smartFilter.userTag}
+                onChange={(e) => setSmartFilter((p) => ({ ...p, userTag: e.target.value }))}
+                className="px-2.5 py-1 vault-input text-xs"
+              >
+                <option value="ALL">All Tags</option>
+                {userTagOptions.map((t) => (
+                  <option key={t.tag} value={t.tag}>
+                    #{t.tag} ({t.count})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Sort By (including Rating) */}
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50">Sort</span>
+              <select
+                value={sortKey}
+                onChange={(e) => setSort(e.target.value as LibrarySortKey)}
+                className="px-2.5 py-1 vault-input text-xs"
+              >
+                <option value="title">Title</option>
+                <option value="artist">Artist</option>
+                <option value="album">Album / Project</option>
+                <option value="era">Era</option>
+                <option value="rating">Star Rating</option>
+                <option value="playCount">Play Count</option>
+                <option value="addedAt">Date Added</option>
+                <option value="duration">Duration</option>
+                <option value="bitrate">Bitrate</option>
+              </select>
+            </div>
           </div>
 
           {/* Audit Toggles + Actions */}
@@ -594,6 +789,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
                 [
                   { id: 'missing-cover', label: 'Missing Cover' },
                   { id: 'missing-lyrics', label: 'Missing .LRC' },
+                  { id: 'missing-bpm-key', label: 'Missing BPM / Key' },
                   { id: 'untagged', label: 'Untagged' },
                   { id: 'has-stems', label: 'Has AI Stems' },
                   { id: 'has-cues', label: 'Has Cues' },
@@ -693,7 +889,31 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
                 ? 'grid-cols-[36px_minmax(0,1fr)_90px_68px_112px]'
                 : 'grid-cols-[40px_minmax(180px,2.4fr)_minmax(110px,1.25fr)_90px_62px_116px]'
             }`}>
-              <span className="text-[11px] text-[var(--text-muted)] text-center font-mono">#</span>
+              <div className="flex items-center justify-center">
+                {selectionMode || selectedIds.size > 0 ? (
+                  <button
+                    type="button"
+                    onClick={toggleSelectAllVisible}
+                    className={`w-4.5 h-4.5 rounded border flex items-center justify-center transition ${
+                      selectedTracks.length > 0 && selectedTracks.length === filteredTracks.length
+                        ? 'border-[var(--accent)] text-[var(--accent-contrast)]'
+                        : 'border-white/35 hover:border-white/70'
+                    }`}
+                    style={
+                      selectedTracks.length > 0 && selectedTracks.length === filteredTracks.length
+                        ? { background: 'var(--accent)' }
+                        : undefined
+                    }
+                    title="Select or deselect all visible tracks"
+                  >
+                    {selectedTracks.length > 0 && selectedTracks.length === filteredTracks.length && (
+                      <Check size={11} strokeWidth={3} />
+                    )}
+                  </button>
+                ) : (
+                  <span className="text-[11px] text-[var(--text-muted)] text-center font-mono">#</span>
+                )}
+              </div>
               {sortHeader('Title', 'title')}
               {libraryViewMode === 'table' && sortHeader('Project / Album', 'album')}
               {sortHeader('Era', 'era')}
@@ -742,6 +962,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
                         density={rowDensity}
                         isCurrent={currentTrackId === track.id}
                         isPlaying={isPlaying}
+                        selected={selectedIds.has(track.id)}
+                        selectionMode={selectionMode || selectedIds.size > 0}
+                        onToggleSelect={(e) => toggleSelectTrackAt(row.index, e)}
                         onPlay={() => void playOrToggleTrack(track, filteredTracks)}
                         onInfo={() => openSongInfo(track.id)}
                         onCoverPicker={() => openCoverPicker(track.id)}
@@ -783,21 +1006,33 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
                         transform: `translate3d(0, ${vRow.start}px, 0)`,
                       }}
                     >
-                      {rowTracks.map((track) => {
+                      {rowTracks.map((track, offsetIdx) => {
+                        const globalIdx = startIdx + offsetIdx;
                         const isCurrent = currentTrackId === track.id;
+                        const isSelected = selectedIds.has(track.id);
                         const eraAccent = getEraAccent(track.eraCode);
                         return (
                           <div
                             key={track.id}
-                            onDoubleClick={() => void playOrToggleTrack(track, filteredTracks)}
+                            onClick={(e) => {
+                              if (selectionMode || selectedIds.size > 0 || e.shiftKey || e.ctrlKey || e.metaKey) {
+                                e.preventDefault();
+                                toggleSelectTrackAt(globalIdx, e);
+                              }
+                            }}
+                            onDoubleClick={() => {
+                              if (!selectionMode) void playOrToggleTrack(track, filteredTracks);
+                            }}
                             onContextMenu={(e) => {
                               e.preventDefault();
                               openContextMenu({ track, x: e.clientX, y: e.clientY });
                             }}
                             className={`group min-w-0 rounded-2xl p-3 border transition cursor-pointer ${
-                              isCurrent
-                                ? 'bg-white/[0.09] border-[var(--accent)]/60'
-                                : 'bg-white/[0.03] hover:bg-white/[0.07] border-[var(--border-subtle)]'
+                              isSelected
+                                ? 'bg-[var(--accent)]/15 border-[var(--accent)]/70'
+                                : isCurrent
+                                  ? 'bg-white/[0.09] border-[var(--accent)]/60'
+                                  : 'bg-white/[0.03] hover:bg-white/[0.07] border-[var(--border-subtle)]'
                             }`}
                           >
                             <div
@@ -809,6 +1044,24 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
                                 iconSize={34}
                                 className="w-full h-full object-cover transition group-hover:scale-105"
                               />
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleSelectTrackAt(globalIdx, e);
+                                }}
+                                className={`absolute top-2 left-2 w-6 h-6 rounded-lg border flex items-center justify-center backdrop-blur-md transition ${
+                                  isSelected
+                                    ? 'opacity-100 border-[var(--accent)] text-[var(--accent-contrast)]'
+                                    : selectionMode || selectedIds.size > 0
+                                      ? 'opacity-100 bg-black/55 border-white/40 text-white'
+                                      : 'opacity-0 group-hover:opacity-100 bg-black/55 border-white/30 text-white'
+                                }`}
+                                style={isSelected ? { background: 'var(--accent)' } : undefined}
+                                aria-label={isSelected ? 'Deselect track' : 'Select track'}
+                              >
+                                {isSelected && <Check size={13} strokeWidth={3} />}
+                              </button>
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -857,7 +1110,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
                                 </span>
                               )}
                             </div>
-                            <div className="flex items-center justify-end mt-2 text-[10.5px] font-mono text-[var(--text-muted)] gap-1">
+                            <div className="flex items-center justify-between mt-2 text-[10.5px] font-mono text-[var(--text-muted)] gap-1">
+                              <div>
+                                {typeof track.rating === 'number' && track.rating > 0 && (
+                                  <span className="inline-flex items-center gap-0.5 text-amber-400 tabular-nums">
+                                    <Star size={10} fill="currentColor" />
+                                    {track.rating}
+                                  </span>
+                                )}
+                              </div>
                               <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition shrink-0">
                                 <button
                                   type="button"
@@ -888,6 +1149,196 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
           )}
           </div>
         </div>
+      )}
+
+      {/* Floating Multi-Select Bulk Action Bar */}
+      {selectedTracks.length > 0 && (
+        <div
+          className="vault-popover animate-pop-in fixed left-1/2 -translate-x-1/2 z-[78] flex flex-wrap items-center gap-1.5 px-3 py-2 rounded-2xl shadow-2xl max-w-[94vw]"
+          style={{ bottom: 'calc(var(--dock-offset-bottom, 96px) + 14px)' }}
+        >
+          <span className="px-2 py-1 text-xs font-bold text-[var(--text-primary)] tabular-nums whitespace-nowrap">
+            {selectedTracks.length} selected
+          </span>
+
+          <button
+            type="button"
+            onClick={toggleSelectAllVisible}
+            className="px-2.5 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition whitespace-nowrap"
+          >
+            {selectedTracks.length === filteredTracks.length ? 'Deselect All' : 'Select All'}
+          </button>
+
+          <div className="w-px h-5 bg-[var(--border-subtle)] mx-0.5" />
+
+          <button
+            type="button"
+            onClick={() => {
+              setBulkPopover('none');
+              setBatchEditorOpen(true);
+            }}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition whitespace-nowrap"
+            style={{ background: 'var(--accent-btn-bg)', color: 'var(--accent-btn-color)' }}
+          >
+            <Tags size={13} />
+            <span>Batch Edit</span>
+          </button>
+
+          {/* Add to Playlist Popover */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setBulkPopover((p) => (p === 'playlist' ? 'none' : 'playlist'))}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] text-xs font-medium text-[var(--text-primary)] transition whitespace-nowrap"
+            >
+              <ListMusic size={13} />
+              <span>Playlist</span>
+            </button>
+            {bulkPopover === 'playlist' && (
+              <div className="vault-popover animate-pop-in absolute bottom-full left-0 mb-2 w-56 p-1.5 max-h-60 overflow-y-auto z-10">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const pl = createPlaylist(
+                      `Selection (${selectedTracks.length})`,
+                      '',
+                      selectedTracks.map((t) => t.id)
+                    );
+                    setBulkPopover('none');
+                    openPlaylist(pl.id);
+                    pushToast('Playlist Created', `${pl.name} · ${selectedTracks.length} tracks`, 'success');
+                  }}
+                  className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold text-[var(--accent)] hover:bg-white/[0.09]"
+                >
+                  <Plus size={13} /> New Playlist from Selection
+                </button>
+                <div className="my-1 border-t border-[var(--border-subtle)]" />
+                {playlists.length === 0 ? (
+                  <div className="px-3 py-2 text-[11px] text-[var(--text-muted)]">No playlists yet</div>
+                ) : (
+                  playlists.map((pl) => (
+                    <button
+                      key={pl.id}
+                      type="button"
+                      onClick={() => {
+                        for (const t of selectedTracks) addTrackToPlaylist(pl.id, t.id);
+                        setBulkPopover('none');
+                        pushToast(`Added to ${pl.name}`, `${selectedTracks.length} track(s)`, 'success');
+                      }}
+                      className="w-full text-left px-3 py-2 rounded-xl text-xs text-[var(--text-primary)] hover:bg-white/[0.09] truncate"
+                    >
+                      {pl.name}
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Bulk Rate Popover */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setBulkPopover((p) => (p === 'rating' ? 'none' : 'rating'))}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] text-xs font-medium text-[var(--text-primary)] transition whitespace-nowrap"
+            >
+              <Star size={13} className="text-amber-400" />
+              <span>Rate</span>
+            </button>
+            {bulkPopover === 'rating' && (
+              <div className="vault-popover animate-pop-in absolute bottom-full left-0 mb-2 p-3 z-10 flex items-center gap-2">
+                <StarRating
+                  value={0}
+                  size={17}
+                  onChange={(next) => {
+                    batchUpdateTracks(selectedTracks.map((t) => ({ trackId: t.id, patch: { rating: next } })));
+                    setBulkPopover('none');
+                    pushToast(
+                      next ? `Rated ${next} ★` : 'Ratings Cleared',
+                      `${selectedTracks.length} track(s) updated`,
+                      'success'
+                    );
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    batchUpdateTracks(selectedTracks.map((t) => ({ trackId: t.id, patch: { rating: null } })));
+                    setBulkPopover('none');
+                    pushToast('Ratings Cleared', `${selectedTracks.length} track(s) updated`, 'info');
+                  }}
+                  className="px-2 py-1 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] text-[10.5px] text-[var(--text-secondary)]"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              const allFav = selectedTracks.every((t) => t.isFavorite);
+              setFavoriteBulk(
+                selectedTracks.map((t) => t.id),
+                !allFav
+              );
+              pushToast(
+                allFav ? 'Removed from Favorites' : 'Added to Favorites',
+                `${selectedTracks.length} track(s)`,
+                'success'
+              );
+            }}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] text-xs font-medium text-[var(--text-primary)] transition whitespace-nowrap"
+            title="Toggle Favorite for selected tracks"
+          >
+            <Heart size={13} className="text-rose-400" />
+            <span className="hidden sm:inline">Favorite</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={analyzerRunning}
+            onClick={() => {
+              void analyzeBatch(selectedTracks, { onlyMissing: false });
+            }}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] text-xs font-medium text-[var(--text-primary)] transition disabled:opacity-40 whitespace-nowrap"
+            title="Analyze BPM & Musical Key for selected tracks"
+          >
+            <Activity size={13} style={{ color: 'var(--accent)' }} />
+            <span className="hidden md:inline">Analyze BPM/Key</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              enqueueBatchSeparation(selectedTracks);
+              pushToast('Queued for AI Stems', `${selectedTracks.length} track(s) added`, 'info');
+            }}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] text-xs font-medium text-[var(--text-primary)] transition whitespace-nowrap"
+            title="Add selected tracks to AI Stems Queue"
+          >
+            <Mic2 size={13} className="text-sky-300" />
+            <span className="hidden lg:inline">AI Stems</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={clearSelection}
+            className="p-1.5 rounded-xl hover:bg-white/[0.12] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+            title="Clear selection (Esc)"
+            aria-label="Clear selection"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
+      {batchEditorOpen && selectedTracks.length > 0 && (
+        <BatchTagEditorModal
+          tracks={selectedTracks}
+          onClose={() => setBatchEditorOpen(false)}
+        />
       )}
     </div>
   );

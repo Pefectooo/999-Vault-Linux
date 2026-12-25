@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
   Music,
@@ -26,6 +26,13 @@ import {
   Headphones,
   Database,
   Layers,
+  Activity,
+  Pencil,
+  Globe,
+  Play,
+  Loader2,
+  FileText,
+  ExternalLink,
 } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
@@ -34,6 +41,7 @@ import { usePlaylistStore } from '../stores/usePlaylistStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useThemeStore } from '../stores/useThemeStore';
 import { useEqStore } from '../stores/useEqStore';
+import { useAnalyzerStore } from '../stores/useAnalyzerStore';
 import {
   useStemsStore,
   formatVocalCleanerLevelLabel,
@@ -41,6 +49,10 @@ import {
 import { THEME_PRESETS } from '../constants/themes';
 import { fuzzySubsequenceScore } from '../utils/fuzzyMatch';
 import { formatDuration } from '../utils/format';
+import { vaultApi } from '../utils/vaultBridge';
+import { searchJuiceWrldByLyrics, hydrateRemoteLyricSnippet } from '../api/juicewrldApi';
+import type { LocalLyricSearchHit, RemoteLyricSearchHit } from '../utils/lyricSearch';
+import type { AudioTrack } from '../types';
 
 interface SearchEntry {
   id: string;
@@ -51,9 +63,79 @@ interface SearchEntry {
   run: () => void;
 }
 
+interface LyricViewEntry {
+  id: string;
+  section: 'local' | 'remote';
+  title: string;
+  meta: string;
+  matchedLine: string | null;
+  prevLine?: string | null;
+  nextLine?: string | null;
+  timeSec: number | null;
+  sourceLabel: string;
+  matchCount?: number;
+  ownedTrack?: AudioTrack | null;
+  run: () => void;
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function renderHighlightedVerse(text: string, query: string): React.ReactNode {
+  const clean = query.trim();
+  if (!clean) return text;
+
+  // Try full phrase highlight first, then individual words (>= 2 chars)
+  const phraseRe = new RegExp(`(${escapeRegExp(clean)})`, 'ig');
+  if (phraseRe.test(text)) {
+    const parts = text.split(new RegExp(`(${escapeRegExp(clean)})`, 'ig'));
+    return parts.map((part, i) =>
+      part.toLowerCase() === clean.toLowerCase() ? (
+        <mark
+          key={i}
+          className="bg-amber-400/25 text-amber-100 rounded px-0.5 font-semibold"
+        >
+          {part}
+        </mark>
+      ) : (
+        <React.Fragment key={i}>{part}</React.Fragment>
+      )
+    );
+  }
+
+  const words = Array.from(
+    new Set(
+      clean
+        .split(/\s+/)
+        .map((w) => w.replace(/[^a-zA-Z0-9']/g, ''))
+        .filter((w) => w.length >= 2)
+    )
+  );
+  if (words.length === 0) return text;
+
+  const wordRe = new RegExp(`(${words.map(escapeRegExp).join('|')})`, 'ig');
+  const parts = text.split(wordRe);
+  const wordSet = new Set(words.map((w) => w.toLowerCase()));
+  return parts.map((part, i) =>
+    wordSet.has(part.toLowerCase()) ? (
+      <mark
+        key={i}
+        className="bg-amber-400/25 text-amber-100 rounded px-0.5 font-semibold"
+      >
+        {part}
+      </mark>
+    ) : (
+      <React.Fragment key={i}>{part}</React.Fragment>
+    )
+  );
+}
+
 export const CommandSearchModal: React.FC = () => {
   const open = useUIStore((s) => s.commandSearchOpen);
-  const close = () => useUIStore.getState().setCommandSearchOpen(false);
+  const mode = useUIStore((s) => s.commandSearchMode);
+  const setCommandSearchOpen = useUIStore((s) => s.setCommandSearchOpen);
+  const close = useCallback(() => setCommandSearchOpen(false), [setCommandSearchOpen]);
   const setKaraokeOpen = useUIStore((s) => s.setKaraokeOpen);
   const setCinemaOpen = useUIStore((s) => s.setCinemaOpen);
   const setStudioFxOpen = useUIStore((s) => s.setStudioFxOpen);
@@ -63,8 +145,10 @@ export const CommandSearchModal: React.FC = () => {
   const setLyricCardModalOpen = useUIStore((s) => s.setLyricCardModalOpen);
   const setShortcutsModalOpen = useUIStore((s) => s.setShortcutsModalOpen);
   const openClipMaker = useUIStore((s) => s.openClipMaker);
+  const openQuickMetadata = useUIStore((s) => s.openQuickMetadata);
   const openPlaylist = useUIStore((s) => s.openPlaylist);
   const openSongInfo = useUIStore((s) => s.openSongInfo);
+  const openCatalogSongInfo = useUIStore((s) => s.openCatalogSongInfo);
   const pushToast = useUIStore((s) => s.pushToast);
   const pushHudToast = useUIStore((s) => s.pushHudToast);
 
@@ -95,14 +179,190 @@ export const CommandSearchModal: React.FC = () => {
 
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [localLyricHits, setLocalLyricHits] = useState<LocalLyricSearchHit[]>([]);
+  const [remoteLyricHits, setRemoteLyricHits] = useState<RemoteLyricSearchHit[]>([]);
+  const [localSearching, setLocalSearching] = useState(false);
+  const [remoteSearching, setRemoteSearching] = useState(false);
+  const [remoteError, setRemoteError] = useState<string | null>(null);
+
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const lyricReqTokenRef = useRef(0);
 
   const currentTrack = useMemo(
     () => tracks.find((t) => t.id === currentTrackId) ?? null,
     [tracks, currentTrackId]
   );
 
-  const results = useMemo(() => {
+  const trackById = useMemo(() => {
+    const map = new Map<string, AudioTrack>();
+    for (const t of tracks) map.set(t.id, t);
+    return map;
+  }, [tracks]);
+
+  const trackByJuiceWrldId = useMemo(() => {
+    const map = new Map<string, AudioTrack>();
+    for (const t of tracks) {
+      if (t.juicewrldId && !map.has(t.juicewrldId)) {
+        map.set(t.juicewrldId, t);
+      }
+    }
+    return map;
+  }, [tracks]);
+
+  const sidecarEntries = useMemo(
+    () =>
+      tracks
+        .filter((t) => Boolean(t.lrcPath))
+        .map((t) => ({ trackId: t.id, lrcPath: t.lrcPath! })),
+    [tracks]
+  );
+
+  const rawTrimmed = query.trim();
+  const quotePrefixMode = mode === 'all' && rawTrimmed.startsWith('"');
+  const isLyricsView = mode === 'lyrics' || quotePrefixMode;
+  const cleanLyricQuery = useMemo(() => {
+    if (quotePrefixMode) return rawTrimmed.replace(/^"+|"+$/g, '').trim();
+    return rawTrimmed;
+  }, [quotePrefixMode, rawTrimmed]);
+
+  const playLocalTrackAt = useCallback(
+    (track: AudioTrack, timeSec: number | null) => {
+      const targetSec = timeSec != null && Number.isFinite(timeSec) && timeSec > 0 ? timeSec : null;
+      if (usePlayerStore.getState().currentTrackId === track.id) {
+        if (targetSec !== null) {
+          seek(targetSec);
+        }
+        if (!usePlayerStore.getState().isPlaying) {
+          void usePlayerStore.getState().togglePlayPause();
+        }
+        return;
+      }
+      void playTrack(track, tracks).then(() => {
+        if (targetSec !== null) {
+          seek(targetSec);
+        }
+      });
+    },
+    [playTrack, seek, tracks]
+  );
+
+  // Debounced dual-source lyric search (Local .LRC files + juicewrld.io database)
+  useEffect(() => {
+    if (!open) return;
+
+    const searchText = isLyricsView ? cleanLyricQuery : rawTrimmed;
+    const isCommandOrTag = !isLyricsView && (rawTrimmed.startsWith('>') || rawTrimmed.startsWith('#'));
+
+    if (isCommandOrTag || searchText.length < (isLyricsView ? 2 : 3)) {
+      lyricReqTokenRef.current += 1;
+      setLocalLyricHits([]);
+      setRemoteLyricHits([]);
+      setLocalSearching(false);
+      setRemoteSearching(false);
+      setRemoteError(null);
+      return;
+    }
+
+    const token = ++lyricReqTokenRef.current;
+    setLocalSearching(true);
+    if (isLyricsView) {
+      setRemoteSearching(true);
+      setRemoteError(null);
+    } else {
+      setRemoteLyricHits([]);
+      setRemoteSearching(false);
+      setRemoteError(null);
+    }
+
+    const timer = window.setTimeout(() => {
+      // 1. Local .LRC search (sidecars + vault cache)
+      void vaultApi.lyrics
+        .searchLocal(searchText, sidecarEntries, isLyricsView ? 30 : 8)
+        .then((hits) => {
+          if (lyricReqTokenRef.current !== token) return;
+          setLocalLyricHits(hits);
+          setLocalSearching(false);
+        })
+        .catch(() => {
+          if (lyricReqTokenRef.current !== token) return;
+          setLocalLyricHits([]);
+          setLocalSearching(false);
+        });
+
+      // 2. juicewrld.io full-text lyric search (in Lyrics mode or "quote" mode)
+      if (isLyricsView) {
+        void searchJuiceWrldByLyrics(searchText, 28)
+          .then((hits) => {
+            if (lyricReqTokenRef.current !== token) return;
+            setRemoteLyricHits(hits);
+            setRemoteSearching(false);
+
+            // Lazily hydrate exact matched verse text for top 8 hits
+            const topToHydrate = hits.slice(0, 8);
+            if (topToHydrate.length === 0) return;
+
+            void (async () => {
+              for (let i = 0; i < topToHydrate.length; i += 2) {
+                if (lyricReqTokenRef.current !== token) return;
+                const batch = topToHydrate.slice(i, i + 2);
+                const resolved = await Promise.all(
+                  batch.map(async (item) => {
+                    try {
+                      const snippet = await hydrateRemoteLyricSnippet(
+                        item.id,
+                        item.matchLineNumber,
+                        searchText
+                      );
+                      return { id: item.id, snippet };
+                    } catch {
+                      return { id: item.id, snippet: { matchedLine: null, startMs: null } };
+                    }
+                  })
+                );
+                if (lyricReqTokenRef.current !== token) return;
+                setRemoteLyricHits((prev) =>
+                  prev.map((entry) => {
+                    const found = resolved.find((r) => r.id === entry.id);
+                    if (!found) return entry;
+                    return {
+                      ...entry,
+                      matchedLine: found.snippet.matchedLine ?? entry.matchedLine ?? null,
+                      matchTimeSec:
+                        entry.matchTimeSec ??
+                        (found.snippet.startMs != null ? found.snippet.startMs / 1000 : null),
+                    };
+                  })
+                );
+              }
+            })();
+          })
+          .catch(() => {
+            if (lyricReqTokenRef.current !== token) return;
+            setRemoteLyricHits([]);
+            setRemoteSearching(false);
+            setRemoteError('Could not reach juicewrld.io lyric index right now.');
+          });
+      }
+    }, 240);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [open, isLyricsView, cleanLyricQuery, rawTrimmed, sidecarEntries]);
+
+  const switchMode = useCallback(
+    (nextMode: 'all' | 'lyrics') => {
+      setCommandSearchOpen(true, nextMode);
+      setSelectedIndex(0);
+      window.setTimeout(() => inputRef.current?.focus(), 10);
+    },
+    [setCommandSearchOpen]
+  );
+
+  // Build All-Mode entries
+  const allResults = useMemo(() => {
+    if (isLyricsView) return [];
     const raw = query.trim();
     const actionsOnly = raw.startsWith('>');
     const tagFilterMode = raw.startsWith('#');
@@ -113,6 +373,19 @@ export const CommandSearchModal: React.FC = () => {
 
     if (!tagFilterMode) {
       const studioActions: SearchEntry[] = [
+        {
+          id: 'act-search-lyrics',
+          kind: 'action',
+          title: 'Search Songs by Lyrics / Verses (Local .LRC + juicewrld.io)',
+          subtitle: 'Find any track by a lyric fragment or bar across your vault and the juicewrld.io database',
+          score: q
+            ? fuzzySubsequenceScore(q, 'search songs by lyrics verses line bar quote text lrc juicewrld')
+            : 84,
+          run: () => {
+            setQuery('');
+            switchMode('lyrics');
+          },
+        },
         {
           id: 'act-stems-acapella',
           kind: 'action',
@@ -406,7 +679,7 @@ export const CommandSearchModal: React.FC = () => {
           title: 'Open Cinema Visualizer',
           subtitle: 'Fullscreen audio-reactive visualizer (V)',
           score: q
-            ? fuzzySubsequenceScore(q, 'open cinema visualizer fullscreen wizualizer')
+            ? fuzzySubsequenceScore(q, 'open cinema visualizer fullscreen')
             : 67,
           run: () => {
             setCinemaOpen(true);
@@ -487,6 +760,34 @@ export const CommandSearchModal: React.FC = () => {
           },
         },
         {
+          id: 'act-edit-metadata',
+          kind: 'action',
+          title: 'Edit Current Track Metadata, Rating & Tags',
+          subtitle: currentTrack
+            ? `Quick inline metadata editor · ${currentTrack.title}`
+            : 'Select a track first',
+          score: q ? fuzzySubsequenceScore(q, 'edit metadata tags rating bpm key title artist era') : 73,
+          run: () => {
+            if (!currentTrack) {
+              pushToast('No Active Track', 'Play a song first.', 'warning');
+            } else {
+              openQuickMetadata(currentTrack.id);
+            }
+            close();
+          },
+        },
+        {
+          id: 'act-analyze-bpm-key',
+          kind: 'action',
+          title: 'Analyze Missing BPM & Musical Key (Local DSP)',
+          subtitle: `Run local tempo & key analyzer across ${tracks.filter((t) => !t.bpm || !t.musicalKey).length} tracks`,
+          score: q ? fuzzySubsequenceScore(q, 'analyze bpm key tempo camelot local dsp detector') : 75,
+          run: () => {
+            void useAnalyzerStore.getState().analyzeBatch(tracks, { onlyMissing: true });
+            close();
+          },
+        },
+        {
           id: 'act-info',
           kind: 'action',
           title: 'Open Current Song Info & Snippets',
@@ -541,10 +842,10 @@ export const CommandSearchModal: React.FC = () => {
       for (const line of currentLyrics.lines) {
         if (line.text.toLowerCase().includes(ql)) {
           entries.push({
-            id: `lyr-${line.index}`,
+            id: `lyr-active-${line.index}`,
             kind: 'lyric',
             title: `“${line.text}”`,
-            subtitle: `Seek active track to ${formatDuration(line.startMs / 1000)}`,
+            subtitle: `Active track · Seek to ${formatDuration(line.startMs / 1000)}`,
             score: 88 - Math.min(20, lyricHits),
             run: () => {
               seek(line.startMs / 1000);
@@ -553,8 +854,28 @@ export const CommandSearchModal: React.FC = () => {
             },
           });
           lyricHits++;
-          if (lyricHits >= 6) break;
+          if (lyricHits >= 5) break;
         }
+      }
+    }
+
+    // Cross-library local .LRC matches (surfaced automatically when query >= 3 chars)
+    if (!tagFilterMode && q.length >= 3 && localLyricHits.length > 0) {
+      for (const hit of localLyricHits.slice(0, 6)) {
+        const track = trackById.get(hit.trackId);
+        if (!track) continue;
+        const timeText = hit.startMs != null ? ` · ${formatDuration(hit.startMs / 1000)}` : '';
+        entries.push({
+          id: `lyr-vault-${hit.trackId}`,
+          kind: 'lyric',
+          title: `“${hit.matchedLine}”`,
+          subtitle: `${track.title}${timeText} · Local .LRC`,
+          score: Math.min(92, Math.round(hit.score * 0.78)),
+          run: () => {
+            playLocalTrackAt(track, hit.startMs != null ? hit.startMs / 1000 : null);
+            close();
+          },
+        });
       }
     }
 
@@ -630,11 +951,13 @@ export const CommandSearchModal: React.FC = () => {
       }
     }
 
-    // Local Tracks (in # mode, match eras / producers / project names)
+    // Local Tracks (in # mode, match eras / producers / project names / custom tags)
     for (const t of tracks) {
+      const tagStr = (t.userTags ?? []).join(' ');
+      const prodStr = t.producers.map((p) => p.name).join(' ');
       const hay = tagFilterMode
-        ? `${t.eraCode ?? ''} ${t.producers.join(' ')} ${t.projectName ?? ''} ${t.title}`
-        : `${t.title} ${t.artist} ${t.eraCode ?? ''} ${t.producers.join(' ')} ${t.fileName} ${t.altTitles.join(' ')}`;
+        ? `${t.eraCode ?? ''} ${prodStr} ${tagStr} ${t.projectName ?? ''} ${t.title}`
+        : `${t.title} ${t.artist} ${t.eraCode ?? ''} ${prodStr} ${tagStr} ${t.fileName} ${t.altTitles.join(' ')}`;
       const sc = q ? fuzzySubsequenceScore(q, hay) : tagFilterMode ? 24 : 22;
       if (sc > 0) {
         entries.push({
@@ -642,7 +965,7 @@ export const CommandSearchModal: React.FC = () => {
           kind: 'track',
           title: t.title,
           subtitle: `${t.artist}${t.eraCode ? ` · ${t.eraCode}` : ''}${
-            t.producers.length > 0 ? ` · prod. ${t.producers.slice(0, 2).join(', ')}` : ''
+            t.producers.length > 0 ? ` · prod. ${t.producers.slice(0, 2).map((p) => p.name).join(', ')}` : ''
           }`,
           score: sc + (q ? 14 : 0),
           run: () => {
@@ -656,12 +979,15 @@ export const CommandSearchModal: React.FC = () => {
     entries.sort((a, b) => b.score - a.score);
     return entries.slice(0, 48);
   }, [
+    isLyricsView,
     query,
     tracks,
     playlists,
     currentLyrics,
     currentTrackId,
     currentTrack,
+    localLyricHits,
+    trackById,
     loopA,
     loopB,
     stemsActive,
@@ -674,6 +1000,7 @@ export const CommandSearchModal: React.FC = () => {
     selectStation,
     playTrack,
     playOrToggleTrack,
+    playLocalTrackAt,
     seek,
     toggleSlowedReverb,
     addFoldersAndScan,
@@ -685,6 +1012,7 @@ export const CommandSearchModal: React.FC = () => {
     setLyricCardModalOpen,
     setShortcutsModalOpen,
     openClipMaker,
+    openQuickMetadata,
     setActiveView,
     setSettingsTab,
     openPlaylist,
@@ -692,11 +1020,84 @@ export const CommandSearchModal: React.FC = () => {
     selectThemePreset,
     pushToast,
     pushHudToast,
+    switchMode,
+    close,
   ]);
+
+  // Build Lyrics-Mode entries (Section 1: Local .LRC, Section 2: juicewrld.io DB)
+  const lyricEntries = useMemo<LyricViewEntry[]>(() => {
+    if (!isLyricsView) return [];
+    const list: LyricViewEntry[] = [];
+
+    for (const hit of localLyricHits) {
+      const track = trackById.get(hit.trackId);
+      if (!track) continue;
+      const metaParts = [track.artist, track.eraCode, track.versionLabel].filter(Boolean);
+      const timeSec = hit.startMs != null ? hit.startMs / 1000 : null;
+      list.push({
+        id: `local-lrc-${hit.trackId}`,
+        section: 'local',
+        title: track.title,
+        meta: metaParts.join(' · '),
+        matchedLine: hit.matchedLine,
+        prevLine: hit.prevLine,
+        nextLine: hit.nextLine,
+        timeSec,
+        sourceLabel: hit.source === 'sidecar' ? 'Sidecar .LRC' : 'Vault .LRC',
+        matchCount: hit.matchCount,
+        ownedTrack: track,
+        run: () => {
+          playLocalTrackAt(track, timeSec);
+          close();
+        },
+      });
+    }
+
+    for (const hit of remoteLyricHits) {
+      const owned = trackByJuiceWrldId.get(hit.id) ?? null;
+      const metaParts = [
+        hit.era,
+        hit.status ? hit.status.charAt(0).toUpperCase() + hit.status.slice(1) : null,
+        hit.versionLabel,
+        hit.project,
+      ].filter(Boolean);
+      list.push({
+        id: `remote-jw-${hit.id}`,
+        section: 'remote',
+        title: hit.title,
+        meta: metaParts.join(' · ') || 'juicewrld.io Catalog',
+        matchedLine:
+          hit.matchedLine ??
+          (hit.matchLineNumber != null
+            ? `Matched near lyric line #${hit.matchLineNumber}`
+            : 'Matched in juicewrld.io lyrics index'),
+        timeSec: hit.matchTimeSec,
+        sourceLabel: 'juicewrld.io',
+        ownedTrack: owned,
+        run: () => {
+          openCatalogSongInfo(hit.id);
+          close();
+        },
+      });
+    }
+
+    return list;
+  }, [
+    isLyricsView,
+    localLyricHits,
+    remoteLyricHits,
+    trackById,
+    trackByJuiceWrldId,
+    playLocalTrackAt,
+    openCatalogSongInfo,
+    close,
+  ]);
+
+  const activeListLength = isLyricsView ? lyricEntries.length : allResults.length;
 
   useEffect(() => {
     setSelectedIndex(0);
-  }, [query, open]);
+  }, [query, open, mode]);
 
   useEffect(() => {
     if (!open) return;
@@ -708,7 +1109,10 @@ export const CommandSearchModal: React.FC = () => {
 
   if (!open) return null;
 
-  const safeIndex = results.length > 0 ? Math.min(selectedIndex, results.length - 1) : -1;
+  const safeIndex = activeListLength > 0 ? Math.min(selectedIndex, activeListLength - 1) : -1;
+
+  const localLyricEntries = lyricEntries.filter((e) => e.section === 'local');
+  const remoteLyricEntries = lyricEntries.filter((e) => e.section === 'remote');
 
   const iconFor = (entry: SearchEntry) => {
     if (entry.kind === 'station') return <Radio size={15} style={{ color: 'var(--accent)' }} />;
@@ -716,6 +1120,7 @@ export const CommandSearchModal: React.FC = () => {
     if (entry.kind === 'track') return <Music size={15} className="text-[var(--text-secondary)]" />;
     if (entry.kind === 'lyric') return <Quote size={15} className="text-amber-300" />;
     if (entry.kind === 'theme') return <Palette size={15} className="text-violet-300" />;
+    if (entry.id === 'act-search-lyrics') return <Quote size={15} className="text-amber-300" />;
     if (entry.id === 'act-stems-acapella' || entry.id === 'act-karaoke')
       return <Mic2 size={15} style={{ color: 'var(--accent)' }} />;
     if (entry.id === 'act-stems-inst' || entry.id === 'act-stems-full')
@@ -741,6 +1146,8 @@ export const CommandSearchModal: React.FC = () => {
     if (entry.id === 'act-card') return <ImagePlus size={15} className="text-emerald-300" />;
     if (entry.id === 'act-eq') return <Sliders size={15} className="text-sky-300" />;
     if (entry.id === 'act-random') return <Shuffle size={15} className="text-orange-300" />;
+    if (entry.id === 'act-edit-metadata') return <Pencil size={15} style={{ color: 'var(--accent)' }} />;
+    if (entry.id === 'act-analyze-bpm-key') return <Activity size={15} className="text-emerald-300" />;
     if (entry.id === 'act-scan') return <FolderPlus size={15} className="text-amber-300" />;
     if (entry.id === 'act-settings' || entry.id === 'act-ai-stems-settings')
       return <Settings size={15} className="text-zinc-300" />;
@@ -749,16 +1156,22 @@ export const CommandSearchModal: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-start justify-center pt-[10vh] bg-black/65 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-[70] flex items-start justify-center pt-[8vh] bg-black/65 backdrop-blur-sm p-4"
       onClick={close}
     >
       <div
         className="vault-modal animate-pop-in w-full max-w-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center gap-3 px-5 py-4 border-b border-[var(--border-subtle)]">
-          <Search size={18} className="text-[var(--text-muted)]" />
+        {/* Header Input + Mode Switcher */}
+        <div className="flex items-center gap-2.5 px-4 py-3.5 border-b border-[var(--border-subtle)]">
+          {isLyricsView ? (
+            <Quote size={17} className="text-amber-300 shrink-0" />
+          ) : (
+            <Search size={17} className="text-[var(--text-muted)] shrink-0" />
+          )}
           <input
+            ref={inputRef}
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -768,75 +1181,366 @@ export const CommandSearchModal: React.FC = () => {
                 close();
                 return;
               }
+              if (e.key === 'Tab' && !e.shiftKey) {
+                e.preventDefault();
+                switchMode(mode === 'lyrics' ? 'all' : 'lyrics');
+                return;
+              }
               if (e.key === 'ArrowDown') {
                 e.preventDefault();
-                if (results.length > 0) {
-                  setSelectedIndex((prev) => (prev + 1) % results.length);
+                if (activeListLength > 0) {
+                  setSelectedIndex((prev) => (prev + 1) % activeListLength);
                 }
                 return;
               }
               if (e.key === 'ArrowUp') {
                 e.preventDefault();
-                if (results.length > 0) {
-                  setSelectedIndex((prev) => (prev - 1 + results.length) % results.length);
+                if (activeListLength > 0) {
+                  setSelectedIndex((prev) => (prev - 1 + activeListLength) % activeListLength);
                 }
                 return;
               }
-              if (e.key === 'Enter' && safeIndex >= 0 && results[safeIndex]) {
+              if (e.key === 'Enter' && safeIndex >= 0) {
                 e.preventDefault();
-                results[safeIndex]!.run();
+                if (isLyricsView) {
+                  lyricEntries[safeIndex]?.run();
+                } else {
+                  allResults[safeIndex]?.run();
+                }
               }
             }}
-            placeholder="Search tracks, lyrics, or type > actions, # era / producer..."
-            className="flex-1 bg-transparent text-sm text-white placeholder:text-[var(--text-muted)] outline-none"
+            placeholder={
+              isLyricsView
+                ? 'Type any lyric line or verse fragment (searches local .LRC + juicewrld.io)...'
+                : 'Search tracks, > commands, # era/producer, or "verse snippet...'
+            }
+            className="flex-1 min-w-0 bg-transparent text-sm text-white placeholder:text-[var(--text-muted)] outline-none"
           />
-          <kbd className="px-2 py-0.5 rounded bg-white/[0.07] text-[10px] font-mono text-[var(--text-muted)]">
+
+          {/* Compact All / Lyrics Segmented Switcher */}
+          <div className="flex items-center p-0.5 rounded-lg bg-white/[0.06] border border-white/[0.08] shrink-0">
+            <button
+              type="button"
+              onClick={() => switchMode('all')}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition ${
+                mode === 'all' && !quotePrefixMode
+                  ? 'bg-white/[0.15] text-white'
+                  : 'text-white/55 hover:text-white'
+              }`}
+            >
+              All
+            </button>
+            <button
+              type="button"
+              onClick={() => switchMode('lyrics')}
+              className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition ${
+                isLyricsView
+                  ? 'bg-amber-400/20 text-amber-200 border border-amber-400/25'
+                  : 'text-white/55 hover:text-white'
+              }`}
+            >
+              <Quote size={11} />
+              Lyrics
+            </button>
+          </div>
+
+          <kbd className="hidden sm:inline px-2 py-0.5 rounded bg-white/[0.07] text-[10px] font-mono text-[var(--text-muted)] shrink-0">
             ESC
           </kbd>
         </div>
 
-        <div className="max-h-[440px] overflow-y-auto p-2">
-          {results.length === 0 ? (
-            <div className="py-12 text-center text-xs text-[var(--text-muted)]">
-              No matching tracks, lyrics, stations, or commands found.
+        {/* Results Body */}
+        <div className="max-h-[470px] overflow-y-auto p-2">
+          {isLyricsView ? (
+            cleanLyricQuery.length < 2 ? (
+              <div className="py-10 px-6 text-center space-y-3">
+                <div className="w-11 h-11 rounded-2xl mx-auto bg-amber-400/10 border border-amber-400/20 flex items-center justify-center text-amber-300">
+                  <Quote size={20} />
+                </div>
+                <div className="space-y-1">
+                  <div className="text-sm font-semibold text-white">
+                    Search Songs by Lyric Snippet or Verse
+                  </div>
+                  <p className="text-xs text-[var(--text-muted)] max-w-md mx-auto leading-relaxed">
+                    Type at least 2 characters of any lyric line. Matches are pulled simultaneously
+                    from your local <span className="font-mono text-white/75">.lrc</span> files and
+                    the <span className="font-mono text-white/75">juicewrld.io</span> database.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1 text-[11px] text-[var(--text-muted)]">
+                  <span>Try:</span>
+                  {['still see your shadows', 'codeine crazy', '999 to get in', 'percs and lean'].map(
+                    (example) => (
+                      <button
+                        key={example}
+                        type="button"
+                        onClick={() => {
+                          setQuery(example);
+                          inputRef.current?.focus();
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-white/80 hover:text-white transition"
+                      >
+                        “{example}”
+                      </button>
+                    )
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3 p-1">
+                {/* Section 1: Local .LRC Files */}
+                <div>
+                  <div className="flex items-center justify-between px-2.5 py-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    <span className="flex items-center gap-1.5">
+                      <FileText size={12} className="text-emerald-300" />
+                      Local .LRC Library ({localLyricEntries.length})
+                    </span>
+                    {localSearching && (
+                      <span className="flex items-center gap-1 text-[10px] font-mono text-white/60 normal-case">
+                        <Loader2 size={11} className="animate-spin" />
+                        Scanning .lrc files...
+                      </span>
+                    )}
+                  </div>
+
+                  {!localSearching && localLyricEntries.length === 0 ? (
+                    <div className="px-3 py-3 rounded-xl bg-white/[0.02] border border-white/[0.05] text-xs text-[var(--text-muted)]">
+                      No matches in your local <span className="font-mono">.lrc</span> files for “
+                      {cleanLyricQuery}”.
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      {localLyricEntries.map((entry, localIdx) => {
+                        const isSelected = localIdx === safeIndex;
+                        return (
+                          <button
+                            key={entry.id}
+                            ref={(el) => {
+                              itemRefs.current[localIdx] = el;
+                            }}
+                            type="button"
+                            onMouseEnter={() => setSelectedIndex(localIdx)}
+                            onClick={entry.run}
+                            className={`w-full flex items-start gap-3 px-3 py-2.5 rounded-xl text-left transition ${
+                              isSelected ? 'bg-white/[0.11]' : 'hover:bg-white/[0.06]'
+                            }`}
+                          >
+                            <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-400/20 flex items-center justify-center shrink-0 mt-0.5 text-emerald-300">
+                              <Play size={13} className="translate-x-[0.5px]" />
+                            </div>
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-sm font-semibold text-white truncate">
+                                  {entry.title}
+                                </span>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {entry.timeSec != null && (
+                                    <span className="px-1.5 py-0.5 rounded bg-white/[0.08] text-[10px] font-mono text-amber-200">
+                                      {formatDuration(entry.timeSec)}
+                                    </span>
+                                  )}
+                                  <span className="text-[10px] font-mono text-emerald-300/80">
+                                    {entry.sourceLabel}
+                                  </span>
+                                </div>
+                              </div>
+                              {entry.matchedLine && (
+                                <div className="text-xs text-white/85 leading-snug">
+                                  “{renderHighlightedVerse(entry.matchedLine, cleanLyricQuery)}”
+                                </div>
+                              )}
+                              <div className="text-[11px] text-[var(--text-muted)] truncate">
+                                {entry.meta}
+                                {entry.matchCount && entry.matchCount > 1
+                                  ? ` · ${entry.matchCount} matching lines`
+                                  : ''}
+                                {entry.timeSec != null
+                                  ? ` · Click to jump to ${formatDuration(entry.timeSec)}`
+                                  : ' · Click to play track'}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Section 2: juicewrld.io Database */}
+                <div>
+                  <div className="flex items-center justify-between px-2.5 py-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    <span className="flex items-center gap-1.5">
+                      <Globe size={12} className="text-sky-300" />
+                      juicewrld.io Database ({remoteLyricEntries.length})
+                    </span>
+                    {remoteSearching && (
+                      <span className="flex items-center gap-1 text-[10px] font-mono text-white/60 normal-case">
+                        <Loader2 size={11} className="animate-spin" />
+                        Querying juicewrld.io...
+                      </span>
+                    )}
+                  </div>
+
+                  {remoteError ? (
+                    <div className="px-3 py-3 rounded-xl bg-rose-500/10 border border-rose-400/20 text-xs text-rose-200">
+                      {remoteError}
+                    </div>
+                  ) : !remoteSearching && remoteLyricEntries.length === 0 ? (
+                    <div className="px-3 py-3 rounded-xl bg-white/[0.02] border border-white/[0.05] text-xs text-[var(--text-muted)]">
+                      No matching songs found in the juicewrld.io lyrics database for “
+                      {cleanLyricQuery}”.
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      {remoteLyricEntries.map((entry, remIdx) => {
+                        const flatIdx = localLyricEntries.length + remIdx;
+                        const isSelected = flatIdx === safeIndex;
+                        return (
+                          <div
+                            key={entry.id}
+                            className={`flex items-start gap-2 rounded-xl transition ${
+                              isSelected ? 'bg-white/[0.11]' : 'hover:bg-white/[0.06]'
+                            }`}
+                            onMouseEnter={() => setSelectedIndex(flatIdx)}
+                          >
+                            <button
+                              ref={(el) => {
+                                itemRefs.current[flatIdx] = el;
+                              }}
+                              type="button"
+                              onClick={entry.run}
+                              className="flex-1 min-w-0 flex items-start gap-3 px-3 py-2.5 text-left"
+                            >
+                              <div className="w-8 h-8 rounded-lg bg-sky-500/15 border border-sky-400/20 flex items-center justify-center shrink-0 mt-0.5 text-sky-300">
+                                <Globe size={14} />
+                              </div>
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-sm font-semibold text-white truncate">
+                                    {entry.title}
+                                  </span>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    {entry.timeSec != null && (
+                                      <span className="px-1.5 py-0.5 rounded bg-white/[0.08] text-[10px] font-mono text-sky-200">
+                                        {formatDuration(entry.timeSec)}
+                                      </span>
+                                    )}
+                                    <ExternalLink size={11} className="text-white/40" />
+                                  </div>
+                                </div>
+                                {entry.matchedLine && (
+                                  <div className="text-xs text-white/85 leading-snug">
+                                    “{renderHighlightedVerse(entry.matchedLine, cleanLyricQuery)}”
+                                  </div>
+                                )}
+                                <div className="text-[11px] text-[var(--text-muted)] truncate">
+                                  {entry.meta}
+                                </div>
+                              </div>
+                            </button>
+
+                            {entry.ownedTrack && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  playLocalTrackAt(entry.ownedTrack!, entry.timeSec);
+                                  close();
+                                }}
+                                title={
+                                  entry.timeSec != null
+                                    ? `Play local copy at ${formatDuration(entry.timeSec)}`
+                                    : 'Play local copy'
+                                }
+                                className="self-center mr-2.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/25 text-emerald-200 text-[11px] font-semibold flex items-center gap-1 shrink-0 transition"
+                              >
+                                <Play size={11} />
+                                In Vault
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )
+          ) : allResults.length === 0 ? (
+            <div className="py-12 text-center space-y-2">
+              <div className="text-xs text-[var(--text-muted)]">
+                No matching tracks, lyrics, stations, or commands found.
+              </div>
+              {rawTrimmed.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={() => switchMode('lyrics')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/25 text-xs font-medium text-amber-200 transition"
+                >
+                  <Quote size={12} />
+                  Search “{rawTrimmed}” in Local .LRC + juicewrld.io Lyrics
+                </button>
+              )}
             </div>
           ) : (
-            results.map((entry, idx) => {
-              const isSelected = idx === safeIndex;
-              return (
-                <button
-                  key={entry.id}
-                  ref={(el) => {
-                    itemRefs.current[idx] = el;
-                  }}
-                  type="button"
-                  onMouseEnter={() => setSelectedIndex(idx)}
-                  onClick={entry.run}
-                  className={`w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-xl text-left transition ${
-                    isSelected ? 'bg-white/[0.11]' : 'hover:bg-white/[0.06]'
-                  }`}
-                >
-                  <div className="w-8 h-8 rounded-lg bg-white/[0.06] flex items-center justify-center shrink-0">
-                    {iconFor(entry)}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-sm font-medium text-white truncate">{entry.title}</div>
-                    <div className="text-[11px] text-[var(--text-muted)] truncate">
-                      {entry.subtitle}
+            <>
+              {allResults.map((entry, idx) => {
+                const isSelected = idx === safeIndex;
+                return (
+                  <button
+                    key={entry.id}
+                    ref={(el) => {
+                      itemRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    onMouseEnter={() => setSelectedIndex(idx)}
+                    onClick={entry.run}
+                    className={`w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-xl text-left transition ${
+                      isSelected ? 'bg-white/[0.11]' : 'hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <div className="w-8 h-8 rounded-lg bg-white/[0.06] flex items-center justify-center shrink-0">
+                      {iconFor(entry)}
                     </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-medium text-white truncate">{entry.title}</div>
+                      <div className="text-[11px] text-[var(--text-muted)] truncate">
+                        {entry.subtitle}
+                      </div>
+                    </div>
+                    <span className="text-[10px] uppercase tracking-wider font-mono text-[var(--text-muted)]">
+                      {entry.kind}
+                    </span>
+                  </button>
+                );
+              })}
+
+              {rawTrimmed.length >= 2 &&
+                !rawTrimmed.startsWith('>') &&
+                !rawTrimmed.startsWith('#') && (
+                  <div className="mt-1 pt-1 border-t border-white/[0.06]">
+                    <button
+                      type="button"
+                      onClick={() => switchMode('lyrics')}
+                      className="w-full flex items-center justify-between gap-2 px-3.5 py-2 rounded-xl text-left text-xs text-amber-200/90 hover:bg-amber-400/10 transition"
+                    >
+                      <span className="flex items-center gap-2 truncate">
+                        <Quote size={13} className="shrink-0" />
+                        <span className="truncate">
+                          Search “{rawTrimmed}” across all local .LRC files & juicewrld.io lyrics
+                        </span>
+                      </span>
+                      <span className="text-[10px] font-mono text-white/50 shrink-0">TAB</span>
+                    </button>
                   </div>
-                  <span className="text-[10px] uppercase tracking-wider font-mono text-[var(--text-muted)]">
-                    {entry.kind}
-                  </span>
-                </button>
-              );
-            })
+                )}
+            </>
           )}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-t border-white/[0.07] bg-white/[0.02] text-[10.5px] font-mono text-[var(--text-muted)]">
-          <span>↑↓ Navigate · Enter Run · Esc Close</span>
-          <span>&gt; Commands Only · # Era / Producer</span>
+          <span>↑↓ Navigate · Enter Open/Play · Tab All/Lyrics · Esc Close</span>
+          <span>&gt; Commands · # Era/Tag · &quot;Lyrics</span>
         </div>
       </div>
     </div>

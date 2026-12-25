@@ -35,7 +35,7 @@ export function getCacheDir(): string {
   return path.join(getAppConfigDir(), 'cache');
 }
 
-const allowedStores = ['library', 'playlists', 'radios', 'settings', 'stats', 'games'] as const;
+const allowedStores = ['library', 'playlists', 'radios', 'settings', 'stats', 'games', 'session'] as const;
 type StoreName = (typeof allowedStores)[number];
 const allowedStoreSet = new Set<string>(allowedStores);
 
@@ -343,4 +343,188 @@ export async function listLyricsEntries(): Promise<
   }
   return out;
 }
+
+export interface LocalLyricsSearchMatch {
+  trackId: string;
+  matchedLine: string;
+  prevLine: string | null;
+  nextLine: string | null;
+  startMs: number | null;
+  source: 'sidecar' | 'vault';
+  matchCount: number;
+  score: number;
+}
+
+const SEARCH_META_RE = /^\[(ti|ar|al|au|by|re|ve|length|offset):.*\]$/i;
+const SEARCH_TS_RE = /^\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/;
+const SEARCH_ALL_TS_RE = /^(\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]\s*)+/;
+const SEARCH_INLINE_TS_RE = /<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>/g;
+
+function normalizeSearchLine(input: string): string {
+  return input
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/['’`]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function matchLrcText(
+  rawLrc: string,
+  normQuery: string,
+  queryWords: string[]
+): Omit<LocalLyricsSearchMatch, 'trackId' | 'source'> | null {
+  const rawLines = rawLrc.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const parsed: Array<{ text: string; norm: string; startMs: number | null }> = [];
+
+  for (const raw of rawLines) {
+    const trimmed = raw.trim();
+    if (!trimmed || SEARCH_META_RE.test(trimmed)) continue;
+    let startMs: number | null = null;
+    const ts = trimmed.match(SEARCH_TS_RE);
+    if (ts) {
+      const mins = Number(ts[1] ?? 0);
+      const secs = Number(ts[2] ?? 0);
+      const fracRaw = ts[3] ?? '0';
+      const fracMs =
+        fracRaw.length === 1
+          ? Number(fracRaw) * 100
+          : fracRaw.length === 2
+            ? Number(fracRaw) * 10
+            : Number(fracRaw.slice(0, 3));
+      startMs = Math.max(0, mins * 60_000 + secs * 1000 + fracMs);
+    }
+    const cleanText = trimmed
+      .replace(SEARCH_ALL_TS_RE, '')
+      .replace(SEARCH_INLINE_TS_RE, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleanText) continue;
+    const norm = normalizeSearchLine(cleanText);
+    if (!norm) continue;
+    parsed.push({ text: cleanText, norm, startMs });
+  }
+
+  let bestIdx = -1;
+  let bestScore = 0;
+  let matchCount = 0;
+  let combinedPair = false;
+
+  for (let i = 0; i < parsed.length; i++) {
+    const line = parsed[i]!;
+    let score = 0;
+    let isPair = false;
+
+    if (line.norm === normQuery) {
+      score = 120;
+    } else if (line.norm.includes(normQuery)) {
+      score = 96 + Math.min(18, Math.round((normQuery.length / Math.max(1, line.norm.length)) * 18));
+    } else if (queryWords.length >= 2 && queryWords.every((w) => line.norm.includes(w))) {
+      score = 78;
+    } else if (queryWords.length >= 2 && i + 1 < parsed.length) {
+      const pairNorm = `${line.norm} ${parsed[i + 1]!.norm}`;
+      if (pairNorm.includes(normQuery)) {
+        score = 84;
+        isPair = true;
+      }
+    }
+
+    if (score > 0) {
+      matchCount++;
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = i;
+        combinedPair = isPair;
+      }
+    }
+  }
+
+  if (bestIdx < 0) return null;
+  const best = parsed[bestIdx]!;
+  return {
+    matchedLine:
+      combinedPair && parsed[bestIdx + 1]
+        ? `${best.text} / ${parsed[bestIdx + 1]!.text}`
+        : best.text,
+    prevLine: bestIdx > 0 ? parsed[bestIdx - 1]!.text : null,
+    nextLine:
+      combinedPair && bestIdx + 2 < parsed.length
+        ? parsed[bestIdx + 2]!.text
+        : !combinedPair && bestIdx + 1 < parsed.length
+          ? parsed[bestIdx + 1]!.text
+          : null,
+    startMs: best.startMs,
+    matchCount,
+    score: bestScore + Math.min(10, matchCount),
+  };
+}
+
+export async function searchLocalLyricsFiles(
+  query: string,
+  sidecarEntries: Array<{ trackId: string; lrcPath: string }> = [],
+  limit = 40
+): Promise<LocalLyricsSearchMatch[]> {
+  const normQuery = normalizeSearchLine(query);
+  if (normQuery.length < 2) return [];
+  const queryWords = normQuery.split(' ').filter((w) => w.length > 0);
+  if (queryWords.length === 0) return [];
+
+  const results = new Map<string, LocalLyricsSearchMatch>();
+  const checkedTrackKeys = new Set<string>();
+
+  // 1. Scan track sidecar .lrc files first (highest priority)
+  for (const item of sidecarEntries) {
+    if (!item?.trackId || !item?.lrcPath) continue;
+    const safeKey = sanitizeFileKey(item.trackId);
+    try {
+      const content = await fs.readFile(item.lrcPath, 'utf8');
+      if (!content.trim()) continue;
+      checkedTrackKeys.add(safeKey);
+      const hit = matchLrcText(content, normQuery, queryWords);
+      if (hit) {
+        results.set(item.trackId, {
+          trackId: item.trackId,
+          source: 'sidecar',
+          ...hit,
+        });
+      }
+    } catch {
+      // fall through to vault lyrics cache if sidecar missing
+    }
+  }
+
+  // 2. Scan vault cached ~/.config/999-vault-linux/lyrics/*.lrc
+  const dir = getLyricsDir();
+  try {
+    const files = await fs.readdir(dir);
+    for (const fileName of files) {
+      if (!fileName.endsWith('.lrc')) continue;
+      const key = fileName.replace(/\.lrc$/i, '');
+      if (checkedTrackKeys.has(key)) continue;
+      try {
+        const content = await fs.readFile(path.join(dir, fileName), 'utf8');
+        if (!content.trim()) continue;
+        const hit = matchLrcText(content, normQuery, queryWords);
+        if (hit) {
+          results.set(key, {
+            trackId: key,
+            source: 'vault',
+            ...hit,
+          });
+        }
+      } catch {
+        // skip unreadable
+      }
+    }
+  } catch {
+    // lyrics directory not created yet
+  }
+
+  return Array.from(results.values())
+    .sort((a, b) => b.score - a.score)
+    .slice(0, Math.max(1, Math.min(100, limit)));
+}
+
 

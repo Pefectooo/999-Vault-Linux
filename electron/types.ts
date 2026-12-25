@@ -56,6 +56,7 @@ export interface AudioTrack {
   coverCandidates: AlternateCover[];
   lrcPath: string | null;
   hasSyncedLyrics: boolean;
+  customSessionLyrics?: boolean;
   // Enriched juicewrld.io metadata
   juicewrldId: string | null;
   juicewrldUrl: string | null;
@@ -92,6 +93,15 @@ export interface AudioTrack {
   lastPlayedAt: number | null;
   loudnessLufs?: number | null;
   loudnessGainDb?: number | null;
+  rating?: number | null;
+  userTags?: string[];
+  analyzedAt?: number | null;
+}
+
+export interface FolderWatcherDelta {
+  addedOrUpdated: AudioTrack[];
+  removedPaths: string[];
+  timestamp: number;
 }
 
 export interface TrackChapter {

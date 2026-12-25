@@ -10,12 +10,14 @@ import { useSettingsStore } from './stores/useSettingsStore';
 import { useStatsStore } from './stores/useStatsStore';
 import { useGamesStore } from './stores/useGamesStore';
 import { useStemsStore } from './stores/useStemsStore';
+import { useAnalyzerStore } from './stores/useAnalyzerStore';
 import { useUIStore } from './stores/useUIStore';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useAdaptiveTheme } from './hooks/useAdaptiveTheme';
 import { useMprisSync } from './hooks/useMprisSync';
 import { configurePeriodicGc } from './utils/memoryManager';
 import { getEffectiveCoverUrl } from './utils/format';
+import { vaultApi } from './utils/vaultBridge';
 import { SplashScreen } from './components/SplashScreen';
 import { AudioReactiveBackground } from './components/AudioReactiveBackground';
 import { TopBar } from './components/TopBar';
@@ -43,7 +45,9 @@ import { SmartPlaylistModal } from './components/SmartPlaylistModal';
 import { QueueDrawer } from './components/QueueDrawer';
 import { EqualizerModal } from './components/EqualizerModal';
 import { CoverPickerModal } from './components/CoverPickerModal';
+import { QuickMetadataModal } from './components/QuickMetadataModal';
 import { LyricsSyncModal } from './components/LyricsSyncModal';
+import { LrcCreatorModal } from './components/LrcCreatorModal';
 import { CustomRadioModal } from './components/CustomRadioModal';
 import { LyricCardModal } from './components/LyricCardModal';
 import { ClipMakerModal } from './components/ClipMakerModal';
@@ -199,7 +203,36 @@ const MainWorkspace: React.FC = () => {
       usePlayerStore.getState().hydrateAudioPrefs(),
       useEqStore.getState().hydrate(),
       useStemsStore.getState().hydrate(),
-    ]);
+    ]).then(() => {
+      const settingsState = useSettingsStore.getState();
+      if (settingsState.resumeSessionOnLaunch && !usePlayerStore.getState().currentTrackId) {
+        void usePlayerStore.getState().restorePlaybackSession(settingsState.autoPlayOnResume);
+      }
+    });
+
+    const unsubWatcher = vaultApi.library.onWatcherDelta((delta) => {
+      const summary = useLibraryStore
+        .getState()
+        .applyWatcherDelta(delta.addedOrUpdated, delta.removedPaths);
+      const parts: string[] = [];
+      if (summary.added > 0) parts.push(`+${summary.added} added`);
+      if (summary.updated > 0) parts.push(`${summary.updated} updated`);
+      if (summary.removed > 0) parts.push(`${summary.removed} removed`);
+      if (parts.length > 0) {
+        useUIStore.getState().pushToast('Library Synced', parts.join(' · '), 'info');
+      }
+      void useSettingsStore.getState().refreshWatcherStatus();
+    });
+
+    const handleBeforeUnload = () => {
+      void usePlayerStore.getState().persistPlaybackSession();
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+
+    return () => {
+      unsubWatcher();
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
   }, []);
 
   useEffect(() => {
@@ -292,7 +325,9 @@ const MainWorkspace: React.FC = () => {
       <QueueDrawer />
       <EqualizerModal />
       <CoverPickerModal />
+      <QuickMetadataModal />
       <LyricsSyncModal />
+      <LrcCreatorModal />
       <CustomRadioModal />
       <LyricCardModal />
       <ClipMakerModal />
@@ -300,10 +335,58 @@ const MainWorkspace: React.FC = () => {
       <CommandSearchModal />
       <GeniusDrawer />
       <ContextMenu />
+      <AnalyzerProgressPill />
       <HudToastPill />
       <ToastStack />
 
       {showSplash && <SplashScreen onFinish={dismissSplash} />}
+    </div>
+  );
+};
+
+const AnalyzerProgressPill: React.FC = () => {
+  const running = useAnalyzerStore((s) => s.running);
+  const currentTitle = useAnalyzerStore((s) => s.currentTitle);
+  const completed = useAnalyzerStore((s) => s.completed);
+  const total = useAnalyzerStore((s) => s.total);
+  const cancelBatch = useAnalyzerStore((s) => s.cancelBatch);
+
+  if (!running) return null;
+  const pct = total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0;
+
+  return (
+    <div
+      className="vault-popover fixed right-4 z-[85] w-72 rounded-2xl p-3 space-y-2 shadow-2xl"
+      style={{ bottom: 'calc(var(--dock-offset-bottom, 96px) + 14px)' }}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)]">
+            Analyzing BPM &amp; Key
+          </div>
+          <div className="text-xs font-medium text-[var(--text-primary)] truncate">
+            {currentTitle || 'Decoding audio...'}
+          </div>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
+            {completed}/{total}
+          </span>
+          <button
+            type="button"
+            onClick={cancelBatch}
+            className="px-2 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 text-rose-300 text-[10.5px] font-semibold transition"
+          >
+            Stop
+          </button>
+        </div>
+      </div>
+      <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+        <div
+          className="h-full rounded-full transition-all duration-200"
+          style={{ width: `${pct}%`, background: 'var(--accent)' }}
+        />
+      </div>
     </div>
   );
 };

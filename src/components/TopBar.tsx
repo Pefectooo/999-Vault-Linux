@@ -10,6 +10,7 @@ import {
   Mic2,
   Layers,
   HelpCircle,
+  Quote,
 } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
@@ -124,10 +125,21 @@ export const TopBar: React.FC = () => {
           </button>
         </VaultTooltip>
 
+        <VaultTooltip label="Search Songs by Lyrics (Local .LRC + juicewrld.io)" placement="bottom">
+          <button
+            type="button"
+            onClick={() => setCommandSearchOpen(true, 'lyrics')}
+            className="p-2 rounded-full bg-white/[0.05] hover:bg-white/[0.11] border border-white/[0.08] text-amber-200/80 hover:text-amber-200 transition shrink-0"
+            aria-label="Search Songs by Lyrics"
+          >
+            <Quote size={14} />
+          </button>
+        </VaultTooltip>
+
         <VaultTooltip label="Command Palette & Quick Search" shortcut="Ctrl+K" placement="bottom">
           <button
             type="button"
-            onClick={() => setCommandSearchOpen(true)}
+            onClick={() => setCommandSearchOpen(true, 'all')}
             className={`flex items-center gap-2 whitespace-nowrap shrink-0 ${
               isMinimal ? 'p-1.5' : 'px-3 py-1.5'
             } rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-white/70 hover:text-white text-xs transition`}

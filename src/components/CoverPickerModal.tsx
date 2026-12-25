@@ -9,6 +9,7 @@ import {
 } from '../api/juicewrldApi';
 import { vaultApi } from '../utils/vaultBridge';
 import { buildArtUrl, getEffectiveCoverUrl } from '../utils/format';
+import { CoverDropZone } from './CoverDropZone';
 import type { AlternateCover } from '../types';
 
 export const CoverPickerModal: React.FC = () => {
@@ -238,11 +239,22 @@ export const CoverPickerModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-      <div className="animate-pop-in w-full max-w-3xl max-h-[85vh] flex flex-col vault-panel bg-[#101218] border border-white/12 shadow-2xl overflow-hidden">
+    <div
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+      onClick={close}
+    >
+      <CoverDropZone
+        track={track}
+        onApplied={close}
+        className="animate-pop-in w-full max-w-3xl max-h-[85vh] flex flex-col vault-modal shadow-2xl overflow-hidden"
+      >
+        <div
+          className="flex flex-col flex-1 min-h-0"
+          onClick={(e) => e.stopPropagation()}
+        >
         <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--border-subtle)] gap-3">
           <div className="min-w-0">
-            <h2 className="text-lg font-bold text-white flex items-center gap-2">
+            <h2 className="text-lg font-bold text-[var(--text-primary)] flex items-center gap-2">
               <ImageIcon size={18} style={{ color: 'var(--accent)' }} />
               <span>Choose Cover Art</span>
             </h2>
@@ -256,7 +268,7 @@ export const CoverPickerModal: React.FC = () => {
               type="button"
               onClick={() => void loadStrictCovers()}
               disabled={loading}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] text-xs text-[var(--text-secondary)] hover:text-white"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
               <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
               <span>Refresh</span>
@@ -265,7 +277,7 @@ export const CoverPickerModal: React.FC = () => {
               type="button"
               onClick={() => void handleUploadLocal()}
               className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold"
-              style={{ background: 'var(--accent)', color: 'var(--accent-contrast)' }}
+              style={{ background: 'var(--accent-btn-bg)', color: 'var(--accent-btn-color)' }}
             >
               <Upload size={13} />
               <span>Upload Custom Local</span>
@@ -277,6 +289,15 @@ export const CoverPickerModal: React.FC = () => {
         </div>
 
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
+          <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-dashed border-[var(--border-subtle)] bg-white/[0.025] text-xs text-[var(--text-secondary)]">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Upload size={15} style={{ color: 'var(--accent)' }} className="shrink-0" />
+              <span className="truncate">
+                Drag and drop any <strong className="text-[var(--text-primary)]">PNG, JPG, WebP, or GIF</strong> anywhere onto this window to set custom cover art instantly.
+              </span>
+            </div>
+          </div>
+
           {/* Embedded */}
           {embeddedCovers.length > 0 && (
             <section>
@@ -322,7 +343,8 @@ export const CoverPickerModal: React.FC = () => {
             </section>
           )}
         </div>
-      </div>
+        </div>
+      </CoverDropZone>
     </div>
   );
 };

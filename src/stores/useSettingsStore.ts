@@ -15,6 +15,10 @@ interface SettingsState {
   writeSidecarLrc: boolean;
   desktopNotifications: boolean;
   silenceTrimmerEnabled: boolean;
+  folderWatcherEnabled: boolean;
+  watcherStatus: { enabled: boolean; watchingCount: number; folders: string[]; lastEventAt: number | null; error: string | null };
+  resumeSessionOnLaunch: boolean;
+  autoPlayOnResume: boolean;
   dbPath: string;
   gcIntervalMinutes: number;
   memoryStats: MemoryStats | null;
@@ -32,6 +36,10 @@ interface SettingsState {
   setWriteSidecarLrc: (write: boolean) => void;
   setDesktopNotifications: (enabled: boolean) => void;
   setSilenceTrimmerEnabled: (enabled: boolean) => void;
+  setFolderWatcherEnabled: (enabled: boolean) => Promise<void>;
+  setResumeSessionOnLaunch: (enabled: boolean) => void;
+  setAutoPlayOnResume: (enabled: boolean) => void;
+  refreshWatcherStatus: () => Promise<void>;
   setGcIntervalMinutes: (minutes: number) => void;
   refreshIntegrationStatuses: () => Promise<void>;
   refreshMemoryStats: () => Promise<void>;
@@ -66,6 +74,10 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   writeSidecarLrc: true,
   desktopNotifications: false,
   silenceTrimmerEnabled: false,
+  folderWatcherEnabled: true,
+  watcherStatus: { enabled: false, watchingCount: 0, folders: [], lastEventAt: null, error: null },
+  resumeSessionOnLaunch: true,
+  autoPlayOnResume: false,
   dbPath: '~/.config/999-vault-linux/vault-db.json',
   gcIntervalMinutes: 10,
   memoryStats: null,
@@ -83,6 +95,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         writeSidecarLrc?: boolean;
         desktopNotifications?: boolean;
         silenceTrimmerEnabled?: boolean;
+        folderWatcherEnabled?: boolean;
+        resumeSessionOnLaunch?: boolean;
+        autoPlayOnResume?: boolean;
         gcIntervalMinutes?: number;
       };
     }>('settings', {});
@@ -100,6 +115,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         writeSidecarLrc: g.writeSidecarLrc ?? true,
         desktopNotifications: Boolean(g.desktopNotifications),
         silenceTrimmerEnabled: trimmerOn,
+        folderWatcherEnabled: g.folderWatcherEnabled ?? true,
+        resumeSessionOnLaunch: g.resumeSessionOnLaunch ?? true,
+        autoPlayOnResume: Boolean(g.autoPlayOnResume),
         gcIntervalMinutes: typeof g.gcIntervalMinutes === 'number' ? g.gcIntervalMinutes : 10,
         dbPath,
       });
@@ -110,6 +128,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       set({ dbPath });
     }
     await get().refreshIntegrationStatuses();
+    await get().refreshWatcherStatus();
     await get().refreshMemoryStats();
   },
 
@@ -127,6 +146,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         writeSidecarLrc: s.writeSidecarLrc,
         desktopNotifications: s.desktopNotifications,
         silenceTrimmerEnabled: s.silenceTrimmerEnabled,
+        folderWatcherEnabled: s.folderWatcherEnabled,
+        resumeSessionOnLaunch: s.resumeSessionOnLaunch,
+        autoPlayOnResume: s.autoPlayOnResume,
         gcIntervalMinutes: s.gcIntervalMinutes,
       },
     });
@@ -218,6 +240,28 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     audioEngine.setSilenceTrimmerEnabled(silenceTrimmerEnabled);
     set({ silenceTrimmerEnabled });
     void get().persist();
+  },
+
+  setFolderWatcherEnabled: async (folderWatcherEnabled) => {
+    set({ folderWatcherEnabled });
+    const watcherStatus = await vaultApi.library.setWatcherEnabled(folderWatcherEnabled).catch(() => get().watcherStatus);
+    set({ watcherStatus });
+    void get().persist();
+  },
+
+  setResumeSessionOnLaunch: (resumeSessionOnLaunch) => {
+    set({ resumeSessionOnLaunch });
+    void get().persist();
+  },
+
+  setAutoPlayOnResume: (autoPlayOnResume) => {
+    set({ autoPlayOnResume });
+    void get().persist();
+  },
+
+  refreshWatcherStatus: async () => {
+    const watcherStatus = await vaultApi.library.getWatcherStatus().catch(() => get().watcherStatus);
+    set({ watcherStatus });
   },
 
   setGcIntervalMinutes: (gcIntervalMinutes) => {

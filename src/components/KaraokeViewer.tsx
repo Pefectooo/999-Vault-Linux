@@ -38,6 +38,8 @@ import {
   ListMusic,
   GripVertical,
   ListStart,
+  Wand2,
+  EyeOff,
 } from 'lucide-react';
 import { audioEngine } from '../audio/AudioEngine';
 import { karaokeClock } from '../audio/KaraokeClock';
@@ -51,6 +53,7 @@ import { getPlayerDockAppearance } from '../utils/dockStyles';
 import { useTrackEnrichment } from '../hooks/useTrackEnrichment';
 import { getEraAccent } from '../constants/eras';
 import { parseLrc, serializeLrc } from '../utils/lrcParser';
+import { isSessionEditTrack, shouldShowKaraokeLyrics } from '../utils/sessionEdits';
 import {
   CriticallyDampedSpring,
   computeCenteredScrollTop,
@@ -98,6 +101,7 @@ export const KaraokeViewer: React.FC = () => {
   const openGeniusDrawer = useUIStore((s) => s.openGeniusDrawer);
   const openSongInfo = useUIStore((s) => s.openSongInfo);
   const openTrackerWithFilter = useUIStore((s) => s.openTrackerWithFilter);
+  const openLrcCreator = useUIStore((s) => s.openLrcCreator);
   const setSettingsTab = useUIStore((s) => s.setSettingsTab);
   const pushToast = useUIStore((s) => s.pushToast);
   const pushHudToast = useUIStore((s) => s.pushHudToast);
@@ -507,15 +511,28 @@ export const KaraokeViewer: React.FC = () => {
 
   const trackSyncOffsetMs = track?.syncOffsetMs ?? 0;
 
+  const isSessionEdit = Boolean(track && isSessionEditTrack(track));
+  const sessionLyricsDisabled = Boolean(track && !shouldShowKaraokeLyrics(track));
+
   const handleImportLrc = async () => {
     if (!track) return;
     const picked = await vaultApi.dialogs.pickLrcFile();
     if (!picked) return;
     const parsed = parseLrc(picked.content, 'imported');
     await vaultApi.lyrics.write(track.id, picked.content, null);
-    updateTrack(track.id, { hasSyncedLyrics: parsed.synced });
+    updateTrack(track.id, {
+      hasSyncedLyrics: parsed.synced,
+      ...(isSessionEditTrack(track) ? { customSessionLyrics: true } : {}),
+    });
     setCurrentLyrics(parsed);
     pushToast('Imported .LRC', `${parsed.lines.length} lines loaded`, 'success');
+  };
+
+  const handleDisableSessionLyrics = () => {
+    if (!track) return;
+    updateTrack(track.id, { customSessionLyrics: false });
+    setCurrentLyrics(null);
+    pushToast('Session Karaoke Disabled', 'You can import or create a custom .LRC anytime.', 'info');
   };
 
   const handleExportLrc = async () => {
@@ -1084,13 +1101,23 @@ export const KaraokeViewer: React.FC = () => {
 
                 {track && (
                   <div className="hidden md:flex items-center gap-1">
+                    {!sessionLyricsDisabled && (
+                      <button
+                        type="button"
+                        onClick={() => openLyricsSync(track.id)}
+                        className="p-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-white/80"
+                        title="Sync Lyrics (Auto or Search)"
+                      >
+                        <RefreshCw size={13} className={lyricsLoading ? 'animate-spin' : ''} />
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => openLyricsSync(track.id)}
+                      onClick={() => openLrcCreator(track.id)}
                       className="p-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-white/80"
-                      title="Sync Lyrics (Auto or Search)"
+                      title="Create or Edit .LRC from Text"
                     >
-                      <RefreshCw size={13} className={lyricsLoading ? 'animate-spin' : ''} />
+                      <Wand2 size={13} />
                     </button>
                     <button
                       type="button"
@@ -1103,12 +1130,22 @@ export const KaraokeViewer: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => void handleExportLrc()}
-                      disabled={!currentLyrics}
+                      disabled={!currentLyrics || sessionLyricsDisabled}
                       className="p-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-white/80 disabled:opacity-35"
                       title="Export .LRC"
                     >
                       <Download size={13} />
                     </button>
+                    {isSessionEdit && track.customSessionLyrics && (
+                      <button
+                        type="button"
+                        onClick={handleDisableSessionLyrics}
+                        className="p-1.5 rounded-lg bg-white/[0.06] hover:bg-rose-500/25 text-white/75 hover:text-rose-200 transition"
+                        title="Disable custom karaoke lyrics for this session edit"
+                      >
+                        <EyeOff size={13} />
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -1150,15 +1187,48 @@ export const KaraokeViewer: React.FC = () => {
                   <RefreshCw size={24} className="animate-spin" style={{ color: 'var(--karaoke-accent)' }} />
                   <span className="text-sm">Syncing lyrics...</span>
                 </div>
+              ) : sessionLyricsDisabled && track ? (
+                <div className="flex flex-col items-center justify-center h-full text-center gap-4 max-w-md mx-auto">
+                  <div className="w-12 h-12 rounded-2xl bg-white/[0.06] border border-white/10 flex items-center justify-center text-white/70">
+                    <EyeOff size={20} />
+                  </div>
+                  <div className="space-y-1.5">
+                    <p className="text-xl font-semibold text-white">
+                      Karaoke disabled for Studio Session edits
+                    </p>
+                    <p className="text-xs text-white/60 leading-relaxed">
+                      Session edits contain extra takes and alternate arrangements that do not match standard lyrics. Import your own <span className="font-mono text-white/85">.lrc</span> file or paste plain lyrics to build one in-app.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void handleImportLrc()}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-semibold transition whitespace-nowrap"
+                      style={{ background: 'var(--karaoke-accent)', color: '#090a0d' }}
+                    >
+                      <Upload size={14} />
+                      <span>Import Local .LRC</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openLrcCreator(track.id)}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/12 text-xs font-semibold text-white transition whitespace-nowrap"
+                    >
+                      <Wand2 size={14} />
+                      <span>Create .LRC from Text</span>
+                    </button>
+                  </div>
+                </div>
               ) : !currentLyrics || timeline.lines.length === 0 ? (
                 <div className="flex flex-col items-center justify-center h-full text-center gap-4">
                   <p className="text-xl font-semibold text-white/75">No lyrics loaded for this track</p>
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center justify-center gap-2.5">
                     {track && (
                       <button
                         type="button"
                         onClick={() => openLyricsSync(track.id)}
-                        className="px-5 py-2.5 rounded-xl text-xs font-semibold"
+                        className="px-5 py-2.5 rounded-xl text-xs font-semibold whitespace-nowrap"
                         style={{ background: 'var(--karaoke-accent)', color: '#090a0d' }}
                       >
                         Fetch from juicewrld.io
@@ -1167,10 +1237,21 @@ export const KaraokeViewer: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => void handleImportLrc()}
-                      className="px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-medium text-white"
+                      className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-medium text-white whitespace-nowrap"
                     >
-                      Import Local .LRC
+                      <Upload size={13.5} />
+                      <span>Import Local .LRC</span>
                     </button>
+                    {track && (
+                      <button
+                        type="button"
+                        onClick={() => openLrcCreator(track.id)}
+                        className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-medium text-white whitespace-nowrap"
+                      >
+                        <Wand2 size={13.5} />
+                        <span>Create .LRC from Text</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               ) : (

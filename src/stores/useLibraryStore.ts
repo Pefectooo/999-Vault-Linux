@@ -1,8 +1,9 @@
 import { create } from 'zustand';
 import { vaultApi } from '../utils/vaultBridge';
+import { mergeUserTags, normalizeUserTag } from '../utils/libraryFilters';
 import type { AlternateCover, AudioTrack, QualityFilter, ScanProgress, TrackCuePoint, TrackSnippet } from '../types';
 
-export type LibrarySortKey = 'title' | 'artist' | 'album' | 'era' | 'duration' | 'bitrate' | 'addedAt' | 'playCount';
+export type LibrarySortKey = 'title' | 'artist' | 'album' | 'era' | 'duration' | 'bitrate' | 'addedAt' | 'playCount' | 'rating';
 
 export const CUE_SLOT_COLORS: Record<1 | 2 | 3 | 4 | 5 | 6 | 7 | 8, string> = {
   1: '#ef4444', // Red
@@ -44,6 +45,12 @@ interface LibraryState {
   setTrackCover: (trackId: string, cover: AlternateCover) => Promise<void>;
   addCustomSnippet: (trackId: string, snippet: TrackSnippet) => void;
   toggleFavorite: (trackId: string) => void;
+  setFavoriteBulk: (trackIds: string[], isFavorite: boolean) => void;
+  setTrackRating: (trackId: string, rating: number | null) => void;
+  addUserTag: (trackId: string, tag: string) => void;
+  removeUserTag: (trackId: string, tag: string) => void;
+  setUserTags: (trackId: string, tags: string[]) => void;
+  applyWatcherDelta: (addedOrUpdated: AudioTrack[], removedPaths: string[]) => { added: number; updated: number; removed: number };
   addTimestampNote: (trackId: string, timeSec: number, text: string) => void;
   deleteTimestampNote: (trackId: string, noteId: string) => void;
   setTrackSyncOffset: (trackId: string, offsetMs: number) => void;
@@ -170,7 +177,10 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     if (sortKey === key) {
       set({ sortDir: sortDir === 'asc' ? 'desc' : 'asc' });
     } else {
-      set({ sortKey: key, sortDir: key === 'playCount' || key === 'addedAt' || key === 'bitrate' ? 'desc' : 'asc' });
+      set({
+        sortKey: key,
+        sortDir: key === 'playCount' || key === 'addedAt' || key === 'bitrate' || key === 'rating' ? 'desc' : 'asc',
+      });
     }
   },
 
@@ -260,6 +270,122 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       ),
     }));
     schedulePersist(() => get().persist());
+  },
+
+  setFavoriteBulk: (trackIds, isFavorite) => {
+    if (trackIds.length === 0) return;
+    const idSet = new Set(trackIds);
+    set((state) => ({
+      tracks: state.tracks.map((t) => (idSet.has(t.id) ? { ...t, isFavorite } : t)),
+    }));
+    schedulePersist(() => get().persist());
+  },
+
+  setTrackRating: (trackId, rating) => {
+    const clean = rating && rating >= 1 && rating <= 5 ? Math.round(rating) : null;
+    set((state) => ({
+      tracks: state.tracks.map((t) => (t.id === trackId ? { ...t, rating: clean } : t)),
+    }));
+    schedulePersist(() => get().persist());
+  },
+
+  addUserTag: (trackId, tag) => {
+    const clean = normalizeUserTag(tag);
+    if (!clean) return;
+    set((state) => ({
+      tracks: state.tracks.map((t) =>
+        t.id === trackId ? { ...t, userTags: mergeUserTags(t.userTags, [clean]) } : t
+      ),
+    }));
+    schedulePersist(() => get().persist());
+  },
+
+  removeUserTag: (trackId, tag) => {
+    const needle = normalizeUserTag(tag).toLowerCase();
+    if (!needle) return;
+    set((state) => ({
+      tracks: state.tracks.map((t) =>
+        t.id === trackId
+          ? { ...t, userTags: (t.userTags ?? []).filter((x) => x.toLowerCase() !== needle) }
+          : t
+      ),
+    }));
+    schedulePersist(() => get().persist());
+  },
+
+  setUserTags: (trackId, tags) => {
+    const cleaned = mergeUserTags([], tags);
+    set((state) => ({
+      tracks: state.tracks.map((t) => (t.id === trackId ? { ...t, userTags: cleaned } : t)),
+    }));
+    schedulePersist(() => get().persist());
+  },
+
+  applyWatcherDelta: (addedOrUpdated, removedPaths) => {
+    const removedSet = new Set(removedPaths);
+    let added = 0;
+    let updated = 0;
+    let removed = 0;
+
+    set((state) => {
+      const byPath = new Map<string, AudioTrack>();
+      for (const t of state.tracks) {
+        if (removedSet.has(t.filePath)) {
+          removed++;
+          continue;
+        }
+        byPath.set(t.filePath, t);
+      }
+
+      for (const incoming of addedOrUpdated) {
+        const existing = byPath.get(incoming.filePath);
+        if (existing) {
+          updated++;
+          // Preserve all user-curated metadata when updating a modified file on disk
+          byPath.set(incoming.filePath, {
+            ...incoming,
+            id: existing.id,
+            title: existing.autoTaggedAt ? existing.title : incoming.title,
+            customCoverKey: existing.customCoverKey,
+            customCoverUrl: existing.customCoverUrl,
+            coverCandidates: existing.coverCandidates,
+            isFavorite: existing.isFavorite,
+            rating: existing.rating,
+            userTags: existing.userTags,
+            analyzedAt: existing.analyzedAt,
+            bpm: existing.bpm ?? incoming.bpm,
+            musicalKey: existing.musicalKey ?? incoming.musicalKey,
+            eraCode: existing.eraCode ?? incoming.eraCode,
+            eraName: existing.eraName ?? incoming.eraName,
+            status: existing.status ?? incoming.status,
+            statusLabel: existing.statusLabel ?? incoming.statusLabel,
+            juicewrldId: existing.juicewrldId,
+            juicewrldUrl: existing.juicewrldUrl,
+            producers: existing.producers.length > 0 ? existing.producers : incoming.producers,
+            engineers: existing.engineers.length > 0 ? existing.engineers : incoming.engineers,
+            cuePoints: existing.cuePoints,
+            chapters: existing.chapters,
+            timestampNotes: existing.timestampNotes,
+            customSnippets: existing.customSnippets,
+            syncOffsetMs: existing.syncOffsetMs,
+            notes: existing.notes,
+            playCount: existing.playCount,
+            lastPlayedAt: existing.lastPlayedAt,
+            addedAt: existing.addedAt,
+          });
+        } else {
+          added++;
+          byPath.set(incoming.filePath, incoming);
+        }
+      }
+
+      return { tracks: Array.from(byPath.values()) };
+    });
+
+    if (added > 0 || updated > 0 || removed > 0) {
+      schedulePersist(() => get().persist());
+    }
+    return { added, updated, removed };
   },
 
   addTimestampNote: (trackId, timeSec, text) => {

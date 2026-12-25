@@ -293,6 +293,16 @@ export const useStemsStore = create<StemsState>((set, get) => {
     }
   };
 
+  let stemActivationInFlight = false;
+  let pendingStemActivation: {
+    trackId: string;
+    entry: StemCacheEntry;
+    mode: StemPlaybackMode;
+    vocalLevel: number;
+    instLevel: number;
+    effectiveVocalsUrl: string;
+  } | null = null;
+
   return {
     status: null,
     loadingStatus: false,
@@ -808,32 +818,67 @@ export const useStemsStore = create<StemsState>((set, get) => {
       audioEngine.setVocalCleanerConfig(cleaner);
       const effectiveVocalsUrl = pickEffectiveVocalsUrl(entry, cleaner);
 
-      const ok = await audioEngine.enableStemsForCurrentTrack(
-        trackId,
-        effectiveVocalsUrl,
-        entry.instrumentalUrl,
-        vocalLevel,
-        instLevel
-      );
-      if (ok) {
-        set((s) => ({
-          activeTrackId: trackId,
-          activePerformanceMode: entry.performanceMode,
-          stemsActive: true,
-          mode,
-          vocalLevel,
-          instLevel,
-          readyByTrackId: { ...s.readyByTrackId, [trackId]: entry },
-          variantsByTrackId: {
-            ...s.variantsByTrackId,
-            [trackId]: {
-              ...(s.variantsByTrackId[trackId] ?? {}),
-              [entry.performanceMode]: entry,
-            },
-          },
-        }));
+      // Update desired mix immediately so UI sliders/buttons feel instantaneous
+      set({ mode, vocalLevel, instLevel });
+
+      // Coalesce rapid successive vocal toggles: only one swap runs at a time, always applying latest request
+      pendingStemActivation = { trackId, entry, mode, vocalLevel, instLevel, effectiveVocalsUrl };
+      if (stemActivationInFlight) {
+        audioEngine.setStemMix(vocalLevel, instLevel);
+        return true;
       }
-      return ok;
+
+      stemActivationInFlight = true;
+      let lastOk = false;
+      try {
+        while (pendingStemActivation) {
+          const req = pendingStemActivation;
+          pendingStemActivation = null;
+
+          // Skip if user already switched to a different track while queued
+          if (usePlayerStore.getState().currentTrackId !== req.trackId) {
+            lastOk = false;
+            continue;
+          }
+
+          const ok = await audioEngine.enableStemsForCurrentTrack(
+            req.trackId,
+            req.effectiveVocalsUrl,
+            req.entry.instrumentalUrl,
+            req.vocalLevel,
+            req.instLevel
+          );
+          lastOk = ok;
+
+          if (ok) {
+            set((s) => ({
+              activeTrackId: req.trackId,
+              activePerformanceMode: req.entry.performanceMode,
+              stemsActive: true,
+              mode: req.mode,
+              vocalLevel: req.vocalLevel,
+              instLevel: req.instLevel,
+              readyByTrackId: { ...s.readyByTrackId, [req.trackId]: req.entry },
+              variantsByTrackId: {
+                ...s.variantsByTrackId,
+                [req.trackId]: {
+                  ...(s.variantsByTrackId[req.trackId] ?? {}),
+                  [req.entry.performanceMode]: req.entry,
+                },
+              },
+            }));
+          } else if (!audioEngine.isStemsActive()) {
+            set({
+              activeTrackId: null,
+              activePerformanceMode: null,
+              stemsActive: false,
+            });
+          }
+        }
+      } finally {
+        stemActivationInFlight = false;
+      }
+      return lastOk;
     },
 
     separateAndActivateTrack: async (track, initialMode = 'instrumental', performanceModeOverride) => {
@@ -1023,6 +1068,9 @@ export const useStemsStore = create<StemsState>((set, get) => {
     },
 
     deactivateStemsForTrackChange: (nextTrackId) => {
+      if (pendingStemActivation && pendingStemActivation.trackId !== nextTrackId) {
+        pendingStemActivation = null;
+      }
       if (get().activeTrackId !== nextTrackId) {
         set({
           activeTrackId: null,

@@ -95,6 +95,156 @@ async function findSidecarLrc(audioPath: string): Promise<string | null> {
   }
 }
 
+export async function parseSingleAudioFile(
+  rawFilePath: string,
+  existing?: AudioTrack
+): Promise<AudioTrack | null> {
+  const resolvedPath = path.resolve(rawFilePath);
+  const fileName = path.basename(resolvedPath);
+  const folderPath = path.dirname(resolvedPath);
+  const ext = path.extname(fileName).toLowerCase();
+  if (!AUDIO_EXTENSIONS.has(ext)) return null;
+
+  let stat;
+  try {
+    stat = await fs.stat(resolvedPath);
+    if (!stat.isFile() || stat.size <= 0) return null;
+  } catch {
+    return null;
+  }
+
+  const sidecarLrc = await findSidecarLrc(resolvedPath);
+  if (existing && Math.abs(existing.mtimeMs - stat.mtimeMs) < 1 && existing.fileSize === stat.size) {
+    return {
+      ...existing,
+      lrcPath: sidecarLrc ?? existing.lrcPath,
+      hasSyncedLyrics: Boolean(sidecarLrc || existing.hasSyncedLyrics),
+    };
+  }
+
+  let title = cleanFileTitle(fileName) || fileName;
+  let artist = 'Juice WRLD';
+  let album = path.basename(folderPath) || 'Local Vault';
+  let year: number | null = null;
+  let duration = 0;
+  let codec = ext.replace('.', '').toUpperCase();
+  let bitrate: number | null = null;
+  let sampleRate: number | null = null;
+  let channels: number | null = null;
+  let lossless = ['.wav', '.flac'].includes(ext);
+  let embeddedCoverKey: string | null = null;
+
+  try {
+    const metadata = await parseFile(resolvedPath, { duration: true, skipCovers: false });
+    if (metadata.common.title?.trim()) title = metadata.common.title.trim();
+    if (metadata.common.artist?.trim()) artist = metadata.common.artist.trim();
+    if (metadata.common.album?.trim()) album = metadata.common.album.trim();
+    if (metadata.common.year) year = metadata.common.year;
+    if (metadata.format.duration) duration = metadata.format.duration;
+    if (metadata.format.codec) codec = metadata.format.codec;
+    if (metadata.format.bitrate) bitrate = Math.round(metadata.format.bitrate / 1000);
+    if (metadata.format.sampleRate) sampleRate = metadata.format.sampleRate;
+    if (metadata.format.numberOfChannels) channels = metadata.format.numberOfChannels;
+    if (typeof metadata.format.lossless === 'boolean') lossless = metadata.format.lossless;
+
+    const pic = metadata.common.picture?.[0];
+    if (pic && pic.data && pic.data.length > 0) {
+      const buf = Buffer.from(pic.data);
+      embeddedCoverKey = await saveCoverBuffer(buf, inferMimeExt(pic.format));
+    }
+  } catch {
+    // Keep filename fallback
+  }
+
+  const eraHint = inferEraHint(`${album} ${folderPath} ${fileName}`);
+  const id = existing?.id ?? crypto.createHash('sha1').update(resolvedPath).digest('hex').slice(0, 16);
+
+  if (existing) {
+    return {
+      ...existing,
+      filePath: resolvedPath,
+      fileName,
+      folderPath,
+      title: existing.autoTaggedAt ? existing.title : title,
+      artist: existing.autoTaggedAt ? existing.artist : artist,
+      album: existing.autoTaggedAt ? existing.album : album,
+      year: existing.year ?? year,
+      duration: duration || existing.duration,
+      codec,
+      bitrate,
+      sampleRate,
+      channels,
+      lossless,
+      fileSize: stat.size,
+      mtimeMs: stat.mtimeMs,
+      embeddedCoverKey: embeddedCoverKey ?? existing.embeddedCoverKey,
+      lrcPath: sidecarLrc ?? existing.lrcPath,
+      hasSyncedLyrics: Boolean(sidecarLrc || existing.hasSyncedLyrics),
+      eraCode: existing.eraCode ?? eraHint?.code ?? null,
+      eraName: existing.eraName ?? eraHint?.name ?? null,
+    };
+  }
+
+  return {
+    id,
+    filePath: resolvedPath,
+    fileName,
+    folderPath,
+    title,
+    artist,
+    album,
+    year,
+    duration,
+    codec,
+    bitrate,
+    sampleRate,
+    channels,
+    lossless,
+    fileSize: stat.size,
+    mtimeMs: stat.mtimeMs,
+    embeddedCoverKey,
+    customCoverKey: null,
+    customCoverUrl: null,
+    coverCandidates: embeddedCoverKey
+      ? [
+          {
+            id: `embedded-${embeddedCoverKey}`,
+            url: `vault-media://art/${encodeURIComponent(embeddedCoverKey)}`,
+            cacheKey: embeddedCoverKey,
+            source: 'embedded',
+            official: true,
+          },
+        ]
+      : [],
+    lrcPath: sidecarLrc,
+    hasSyncedLyrics: Boolean(sidecarLrc),
+    juicewrldId: null,
+    juicewrldUrl: null,
+    eraCode: eraHint?.code ?? null,
+    eraName: eraHint?.name ?? null,
+    projectName: null,
+    status: null,
+    statusLabel: null,
+    altTitles: [],
+    producers: [],
+    engineers: [],
+    recordedDate: null,
+    releasedDate: null,
+    surfacedDate: null,
+    bpm: null,
+    musicalKey: null,
+    quality: lossless ? 'lossless' : null,
+    location: null,
+    notes: [],
+    snippetCount: 0,
+    customSnippets: [],
+    autoTaggedAt: null,
+    addedAt: Date.now(),
+    playCount: 0,
+    lastPlayedAt: null,
+  };
+}
+
 export async function scanLibraryFolders(
   roots: string[],
   existingTracks: AudioTrack[],

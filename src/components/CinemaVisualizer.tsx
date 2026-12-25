@@ -24,6 +24,7 @@ import { useUIStore } from '../stores/useUIStore';
 import { getEraAccent } from '../constants/eras';
 import { formatDuration, getEffectiveCoverUrl } from '../utils/format';
 import { evaluateKaraokeFrame, prepareKaraokeTimeline } from '../utils/karaokeTiming';
+import { shouldShowKaraokeLyrics } from '../utils/sessionEdits';
 import { TrackCover } from './TrackCover';
 import { VaultTooltip } from './VaultTooltip';
 import type { CinemaSceneId } from '../types';
@@ -116,9 +117,10 @@ export const CinemaVisualizer: React.FC = () => {
 
   // Prepare synced lyrics timeline for Stage & subtitle bar
   const timeline = useMemo(() => {
+    if (!track || !shouldShowKaraokeLyrics(track)) return null;
     if (!currentLyrics?.synced || currentLyrics.lines.length === 0) return null;
     return prepareKaraokeTimeline(currentLyrics.lines, { bpm: track?.bpm ?? null });
-  }, [currentLyrics, track?.bpm]);
+  }, [currentLyrics, track]);
 
   // Preload cover image onto HTMLImageElement for crisp Canvas 2D drawing
   useEffect(() => {

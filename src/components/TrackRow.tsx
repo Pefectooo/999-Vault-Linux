@@ -1,5 +1,5 @@
 import React from 'react';
-import { Play, Pause, Heart, Info, Image, MoreHorizontal } from 'lucide-react';
+import { Play, Pause, Heart, Info, Image, MoreHorizontal, Check, Star } from 'lucide-react';
 import { formatDuration } from '../utils/format';
 import { getEraAccent } from '../constants/eras';
 import { TrackCover } from './TrackCover';
@@ -17,6 +17,9 @@ interface TrackRowProps {
   onCoverPicker: () => void;
   onToggleFavorite?: () => void;
   onContextMenu: (e: React.MouseEvent) => void;
+  selected?: boolean;
+  selectionMode?: boolean;
+  onToggleSelect?: (e: React.MouseEvent) => void;
   draggable?: boolean;
   onDragStart?: (e: React.DragEvent) => void;
   onDragOver?: (e: React.DragEvent) => void;
@@ -42,6 +45,9 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(
     onCoverPicker,
     onToggleFavorite,
     onContextMenu,
+    selected = false,
+    selectionMode = false,
+    onToggleSelect,
     draggable,
     onDragStart,
     onDragOver,
@@ -52,6 +58,7 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(
     const eraAccent = getEraAccent(track.eraCode);
     const heightClass = compact ? 'h-[44px]' : HEIGHT_CLASS[density];
     const artSize = compact ? 'w-7 h-7' : density === 'compact' ? 'w-9 h-9' : density === 'spacious' ? 'w-12 h-12' : 'w-10 h-10';
+    const showCheckbox = Boolean(onToggleSelect && (selectionMode || selected));
 
     return (
       <div
@@ -61,7 +68,15 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(
         onDragStart={onDragStart}
         onDragOver={onDragOver}
         onDrop={onDrop}
-        onDoubleClick={onPlay}
+        onClick={(e) => {
+          if (onToggleSelect && (selectionMode || e.shiftKey || e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            onToggleSelect(e);
+          }
+        }}
+        onDoubleClick={() => {
+          if (!selectionMode) onPlay();
+        }}
         onContextMenu={onContextMenu}
         onKeyDown={(e) => {
           if (e.key === 'Enter') onPlay();
@@ -71,32 +86,55 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(
             ? 'grid-cols-[36px_minmax(0,1fr)_90px_68px_112px]'
             : 'grid-cols-[40px_minmax(180px,2.4fr)_minmax(110px,1.25fr)_90px_62px_116px]'
         } ${
-          isCurrent
-            ? 'bg-white/[0.09] text-[var(--text-primary)]'
-            : 'hover:bg-white/[0.05] text-[var(--text-secondary)]'
+          selected
+            ? 'bg-[var(--accent)]/15 ring-1 ring-inset ring-[var(--accent)]/45 text-[var(--text-primary)]'
+            : isCurrent
+              ? 'bg-white/[0.09] text-[var(--text-primary)]'
+              : 'hover:bg-white/[0.05] text-[var(--text-secondary)]'
         }`}
       >
-        {/* Index / Play button */}
+        {/* Index / Play / Multi-Select Checkbox */}
         <div className="flex items-center justify-center w-8">
-          <span
-            className={`text-xs font-mono group-hover:hidden ${
-              isCurrent ? 'font-bold' : 'text-[var(--text-muted)]'
-            }`}
-            style={isCurrent ? { color: 'var(--accent)' } : undefined}
-          >
-            {isCurrent && isPlaying ? '♪' : index + 1}
-          </span>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onPlay();
-            }}
-            className="hidden group-hover:flex items-center justify-center w-7 h-7 rounded-full bg-white/[0.12] hover:bg-white/[0.2] text-white transition"
-            aria-label={isCurrent && isPlaying ? 'Pause' : 'Play'}
-          >
-            {isCurrent && isPlaying ? <Pause size={13} fill="currentColor" /> : <Play size={13} fill="currentColor" className="ml-0.5" />}
-          </button>
+          {showCheckbox ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleSelect?.(e);
+              }}
+              className={`w-5 h-5 rounded-md border flex items-center justify-center transition ${
+                selected
+                  ? 'border-[var(--accent)] text-[var(--accent-contrast)]'
+                  : 'border-white/30 bg-white/[0.04] hover:border-white/60'
+              }`}
+              style={selected ? { background: 'var(--accent)' } : undefined}
+              aria-label={selected ? 'Deselect track' : 'Select track'}
+            >
+              {selected && <Check size={12} strokeWidth={3} />}
+            </button>
+          ) : (
+            <>
+              <span
+                className={`text-xs font-mono group-hover:hidden ${
+                  isCurrent ? 'font-bold' : 'text-[var(--text-muted)]'
+                }`}
+                style={isCurrent ? { color: 'var(--accent)' } : undefined}
+              >
+                {isCurrent && isPlaying ? '♪' : index + 1}
+              </span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onPlay();
+                }}
+                className="hidden group-hover:flex items-center justify-center w-7 h-7 rounded-full bg-white/[0.12] hover:bg-white/[0.2] text-white transition"
+                aria-label={isCurrent && isPlaying ? 'Pause' : 'Play'}
+              >
+                {isCurrent && isPlaying ? <Pause size={13} fill="currentColor" /> : <Play size={13} fill="currentColor" className="ml-0.5" />}
+              </button>
+            </>
+          )}
         </div>
 
         {/* Cover + Title */}
@@ -108,21 +146,42 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(
             <TrackCover track={track} iconSize={16} />
           </div>
           <div className="min-w-0 flex-1">
-            <div
-              className={`text-[13.5px] font-medium truncate ${
-                isCurrent ? '' : 'text-[var(--text-primary)]'
-              }`}
-              style={isCurrent ? { color: 'var(--accent)' } : undefined}
-            >
-              {track.title}
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className={`text-[13.5px] font-medium truncate ${
+                  isCurrent ? '' : 'text-[var(--text-primary)]'
+                }`}
+                style={isCurrent ? { color: 'var(--accent)' } : undefined}
+              >
+                {track.title}
+              </span>
+              {typeof track.rating === 'number' && track.rating > 0 && (
+                <span
+                  className="inline-flex items-center gap-0.5 text-[10px] font-mono text-amber-400 shrink-0 tabular-nums"
+                  title={`Rated ${track.rating}/5`}
+                >
+                  <Star size={10} fill="currentColor" />
+                  {track.rating}
+                </span>
+              )}
             </div>
-            <div className="flex items-center gap-2 text-[11.5px] text-[var(--text-muted)] truncate">
+            <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--text-muted)] truncate">
               <span className="truncate">{track.artist}</span>
               {track.hasSyncedLyrics && (
-                <span className="px-1.5 py-[1px] rounded text-[9px] font-semibold uppercase tracking-wider bg-white/[0.07] text-[var(--text-secondary)]">
+                <span className="px-1.5 py-[1px] rounded text-[9px] font-semibold uppercase tracking-wider bg-white/[0.07] text-[var(--text-secondary)] shrink-0">
                   LRC
                 </span>
               )}
+              {!compact &&
+                track.userTags &&
+                track.userTags.slice(0, 2).map((tag) => (
+                  <span
+                    key={tag}
+                    className="hidden md:inline-flex px-1.5 py-[1px] rounded text-[9.5px] font-medium bg-[var(--accent)]/12 text-[var(--accent)] shrink-0"
+                  >
+                    #{tag}
+                  </span>
+                ))}
             </div>
           </div>
         </div>

@@ -10,6 +10,7 @@ import type {
   StemsSetupProgress,
   SweepResult,
 } from '../types';
+import { searchLyricsContent, type LocalLyricSearchHit } from './lyricSearch';
 
 interface ApiProxyRequest {
   url: string;
@@ -41,6 +42,11 @@ export interface VaultBridgeApi {
   dialogs: {
     pickFolders: () => Promise<string[]>;
     pickImageFile: () => Promise<{ cacheKey: string; mediaUrl: string; filePath: string } | null>;
+    saveDroppedCoverImage: (payload: {
+      bytes: Uint8Array;
+      mimeType?: string;
+      fileName?: string;
+    }) => Promise<{ cacheKey: string; mediaUrl: string; filePath: string } | null>;
     pickAudioFile: () => Promise<{ filePath: string; fileName: string; mediaUrl: string } | null>;
     pickLrcFile: () => Promise<{ filePath: string; content: string } | null>;
     saveLrcFile: (defaultName: string, content: string) => Promise<string | null>;
@@ -98,12 +104,34 @@ export interface VaultBridgeApi {
     scan: (roots: string[], existingTracks: AudioTrack[]) => Promise<AudioTrack[]>;
     cancelScan: () => Promise<void>;
     onScanProgress: (cb: (progress: ScanProgress) => void) => () => void;
+    setWatcherEnabled: (enabled: boolean) => Promise<{
+      enabled: boolean;
+      watchingCount: number;
+      folders: string[];
+      lastEventAt: number | null;
+      error: string | null;
+    }>;
+    getWatcherStatus: () => Promise<{
+      enabled: boolean;
+      watchingCount: number;
+      folders: string[];
+      lastEventAt: number | null;
+      error: string | null;
+    }>;
+    onWatcherDelta: (
+      cb: (delta: { addedOrUpdated: AudioTrack[]; removedPaths: string[]; timestamp: number }) => void
+    ) => () => void;
   };
   lyrics: {
     read: (trackId: string, sidecarPath?: string | null) => Promise<{ content: string; source: 'sidecar' | 'vault' } | null>;
     write: (trackId: string, content: string, sidecarTargetPath?: string | null) => Promise<string>;
     delete: (trackId: string) => Promise<boolean>;
     list: () => Promise<Array<{ key: string; fileName: string; sizeBytes: number; empty: boolean }>>;
+    searchLocal: (
+      query: string,
+      sidecarEntries?: Array<{ trackId: string; lrcPath: string }>,
+      limit?: number
+    ) => Promise<LocalLyricSearchHit[]>;
   };
   shell: {
     showInFolder: (filePath: string) => Promise<void>;
@@ -254,6 +282,19 @@ const browserFallbackApi: VaultBridgeApi = {
   dialogs: {
     pickFolders: async () => [],
     pickImageFile: async () => null,
+    saveDroppedCoverImage: async (payload) => {
+      if (!payload?.bytes || payload.bytes.byteLength === 0) return null;
+      const copy = new Uint8Array(payload.bytes.byteLength);
+      copy.set(payload.bytes);
+      const blob = new Blob([copy.buffer], { type: payload.mimeType || 'image/jpeg' });
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(new Error('Could not read dropped image'));
+        reader.readAsDataURL(blob);
+      });
+      return { cacheKey: dataUrl, mediaUrl: dataUrl, filePath: payload.fileName ?? 'dropped-cover' };
+    },
     pickAudioFile: async () => null,
     pickLrcFile: async () => null,
     saveLrcFile: async () => null,
@@ -418,6 +459,21 @@ const browserFallbackApi: VaultBridgeApi = {
     scan: async (_r, existing) => existing,
     cancelScan: async () => {},
     onScanProgress: () => () => {},
+    setWatcherEnabled: async (enabled) => ({
+      enabled,
+      watchingCount: 0,
+      folders: [],
+      lastEventAt: null,
+      error: null,
+    }),
+    getWatcherStatus: async () => ({
+      enabled: false,
+      watchingCount: 0,
+      folders: [],
+      lastEventAt: null,
+      error: null,
+    }),
+    onWatcherDelta: () => () => {},
   },
   lyrics: {
     read: async (id) => {
@@ -461,6 +517,34 @@ const browserFallbackApi: VaultBridgeApi = {
         // ignore
       }
       return Array.from(seen.values());
+    },
+    searchLocal: async (query, _sidecarEntries = [], limit = 40) => {
+      const seen = new Map<string, string>();
+      for (const [k, v] of memStore.entries()) {
+        if (!k.startsWith('lrc:')) continue;
+        seen.set(k.slice(4), v);
+      }
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const storageKey = localStorage.key(i);
+          if (!storageKey || !storageKey.startsWith('v999:lrc:')) continue;
+          const key = storageKey.slice('v999:lrc:'.length);
+          if (!seen.has(key)) {
+            const raw = localStorage.getItem(storageKey);
+            if (raw) seen.set(key, raw);
+          }
+        }
+      } catch {
+        // ignore
+      }
+      const hits: LocalLyricSearchHit[] = [];
+      for (const [trackId, raw] of seen.entries()) {
+        const hit = searchLyricsContent(raw, query);
+        if (hit) {
+          hits.push({ trackId, source: 'vault', ...hit });
+        }
+      }
+      return hits.sort((a, b) => b.score - a.score).slice(0, limit);
     },
   },
   shell: {

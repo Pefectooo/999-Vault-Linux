@@ -317,6 +317,16 @@ export function evaluateSmartPlaylist(tracks: AudioTrack[], rules: SmartPlaylist
       if ((t.playCount ?? 0) < rules.minPlays) return false;
     }
 
+    if (typeof rules.minRating === 'number' && rules.minRating > 0) {
+      if ((t.rating ?? 0) < rules.minRating) return false;
+    }
+
+    if (Array.isArray(rules.userTags) && rules.userTags.length > 0) {
+      const wanted = rules.userTags.map((x) => x.trim().toLowerCase()).filter(Boolean);
+      const trackTags = (t.userTags ?? []).map((x) => x.toLowerCase());
+      if (wanted.length > 0 && !wanted.some((w) => trackTags.includes(w))) return false;
+    }
+
     return true;
   });
 
@@ -329,6 +339,7 @@ export function evaluateSmartPlaylist(tracks: AudioTrack[], rules: SmartPlaylist
     filtered = [...filtered].sort((a, b) => {
       if (sortBy === 'bpm') return ((a.bpm ?? 0) - (b.bpm ?? 0)) * dir;
       if (sortBy === 'playCount') return ((a.playCount ?? 0) - (b.playCount ?? 0)) * dir;
+      if (sortBy === 'rating') return ((a.rating ?? 0) - (b.rating ?? 0)) * dir;
       if (sortBy === 'addedAt') return ((a.addedAt ?? 0) - (b.addedAt ?? 0)) * dir;
       if (sortBy === 'recordedDate') {
         return (a.recordedDate ?? String(a.year ?? '')).localeCompare(b.recordedDate ?? String(b.year ?? '')) * dir;

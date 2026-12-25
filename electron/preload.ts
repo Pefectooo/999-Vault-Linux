@@ -5,6 +5,7 @@ import type {
   ApiProxyRequest,
   CachedStemsResult,
   DiscordStatePayload,
+  FolderWatcherDelta,
   M3u8ExportInput,
   MprisStatePayload,
   ScanProgress,
@@ -26,6 +27,12 @@ const vaultApi = {
     pickFolders: (): Promise<string[]> => ipcRenderer.invoke('dialog:pickFolders'),
     pickImageFile: (): Promise<{ cacheKey: string; mediaUrl: string; filePath: string } | null> =>
       ipcRenderer.invoke('dialog:pickImageFile'),
+    saveDroppedCoverImage: (payload: {
+      bytes: Uint8Array;
+      mimeType?: string;
+      fileName?: string;
+    }): Promise<{ cacheKey: string; mediaUrl: string; filePath: string } | null> =>
+      ipcRenderer.invoke('dialog:saveDroppedCoverImage', payload),
     pickAudioFile: (): Promise<{ filePath: string; fileName: string; mediaUrl: string } | null> =>
       ipcRenderer.invoke('dialog:pickAudioFile'),
     pickLrcFile: (): Promise<{ filePath: string; content: string } | null> =>
@@ -98,6 +105,22 @@ const vaultApi = {
       ipcRenderer.on('scanner:progress', listener);
       return () => ipcRenderer.removeListener('scanner:progress', listener);
     },
+    setWatcherEnabled: (
+      enabled: boolean
+    ): Promise<{ enabled: boolean; watchingCount: number; folders: string[]; lastEventAt: number | null; error: string | null }> =>
+      ipcRenderer.invoke('library:setWatcherEnabled', enabled),
+    getWatcherStatus: (): Promise<{
+      enabled: boolean;
+      watchingCount: number;
+      folders: string[];
+      lastEventAt: number | null;
+      error: string | null;
+    }> => ipcRenderer.invoke('library:watcherStatus'),
+    onWatcherDelta: (cb: (delta: FolderWatcherDelta) => void): (() => void) => {
+      const listener = (_e: unknown, delta: FolderWatcherDelta) => cb(delta);
+      ipcRenderer.on('library:watcherDelta', listener);
+      return () => ipcRenderer.removeListener('library:watcherDelta', listener);
+    },
   },
 
   lyrics: {
@@ -108,6 +131,22 @@ const vaultApi = {
     delete: (trackId: string): Promise<boolean> => ipcRenderer.invoke('lyrics:delete', trackId),
     list: (): Promise<Array<{ key: string; fileName: string; sizeBytes: number; empty: boolean }>> =>
       ipcRenderer.invoke('lyrics:list'),
+    searchLocal: (
+      query: string,
+      sidecarEntries?: Array<{ trackId: string; lrcPath: string }>,
+      limit?: number
+    ): Promise<
+      Array<{
+        trackId: string;
+        matchedLine: string;
+        prevLine: string | null;
+        nextLine: string | null;
+        startMs: number | null;
+        source: 'sidecar' | 'vault';
+        matchCount: number;
+        score: number;
+      }>
+    > => ipcRenderer.invoke('lyrics:searchLocal', query, sidecarEntries ?? [], limit ?? 40),
   },
 
   shell: {

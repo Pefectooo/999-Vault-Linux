@@ -72,9 +72,13 @@ import {
   DEFAULT_SMART_FILTER,
   countActiveSmartFilters,
   extractUniqueMusicalKeys,
+  extractUniqueUserTags,
   filterTracksSmart,
   buildSmartPlaylistRulesFromFilter,
+  buildBatchTagPatch,
 } from '../utils/libraryFilters';
+import { detectBpmFromPcm, detectKeyFromPcm } from '../audio/bpmKeyAnalyzer';
+import { sanitizeSessionSnapshot } from '../utils/sessionResume';
 import {
   AI_DEREVERB_MODEL,
   AVAILABLE_STEM_MODELS,
@@ -100,6 +104,16 @@ import {
   moveQueueItemToNext,
   shuffleRemainingQueueIds,
 } from '../utils/queueHelpers';
+import {
+  isSessionEditTrack,
+  shouldShowKaraokeLyrics,
+  parseRawLyricsToDraftLines,
+  buildLrcFromTimedLines,
+} from '../utils/sessionEdits';
+import {
+  normalizeLyricSearchText,
+  searchLyricsContent,
+} from '../utils/lyricSearch';
 import type { AudioTrack, GameSongRecord, TrackerCatalogSong } from '../types';
 
 function makeTrack(overrides: Partial<AudioTrack>): AudioTrack {
@@ -2624,6 +2638,285 @@ describe('Interactive Up Next Queue Helpers', () => {
     expect(shuffleRemainingQueueIds(['a', 'b', 'c'], 1, () => 0)).toEqual(['a', 'b', 'c']);
   });
 });
+
+describe('Local BPM & Musical Key Analyzer (DSP)', () => {
+  const synthesizeBeatTrain = (bpm: number, durationSec: number, sampleRate: number): Float32Array => {
+    const len = Math.floor(durationSec * sampleRate);
+    const out = new Float32Array(len);
+    const beatPeriod = (60 / bpm) * sampleRate;
+    for (let beat = 0; beat * beatPeriod < len; beat++) {
+      const start = Math.floor(beat * beatPeriod);
+      const decaySamples = Math.floor(sampleRate * 0.08);
+      for (let i = 0; i < decaySamples && start + i < len; i++) {
+        const env = Math.exp(-i / (sampleRate * 0.018));
+        const freq = 140 * Math.exp(-i / (sampleRate * 0.03)) + 52;
+        out[start + i] = (out[start + i] ?? 0) + Math.sin((2 * Math.PI * freq * i) / sampleRate) * env;
+      }
+    }
+    return out;
+  };
+
+  const synthesizeChord = (freqs: number[], durationSec: number, sampleRate: number): Float32Array => {
+    const len = Math.floor(durationSec * sampleRate);
+    const out = new Float32Array(len);
+    for (let i = 0; i < len; i++) {
+      let s = 0;
+      for (const f of freqs) {
+        s += Math.sin((2 * Math.PI * f * i) / sampleRate);
+        s += 0.35 * Math.sin((2 * Math.PI * f * 2 * i) / sampleRate);
+      }
+      out[i] = s / (freqs.length * 1.4);
+    }
+    return out;
+  };
+
+  it('detects synthetic 120 BPM and 140 BPM pulse trains within tight tolerance', () => {
+    const sr = 11025;
+    const res120 = detectBpmFromPcm(synthesizeBeatTrain(120, 14, sr), sr);
+    expect(res120?.bpm).not.toBeNull();
+    expect(Math.abs((res120?.bpm ?? 0) - 120)).toBeLessThanOrEqual(2);
+
+    const res140 = detectBpmFromPcm(synthesizeBeatTrain(140, 14, sr), sr);
+    expect(res140?.bpm).not.toBeNull();
+    expect(Math.abs((res140?.bpm ?? 0) - 140)).toBeLessThanOrEqual(2);
+  });
+
+  it('detects synthetic C Major and A Minor harmonic chords accurately', () => {
+    const sr = 11025;
+    // C Major triad (C4, E4, G4, C5)
+    const cMaj = detectKeyFromPcm(synthesizeChord([261.63, 329.63, 392.0, 523.25], 6, sr), sr);
+    expect(cMaj?.musicalKey).toBe('C');
+    expect(cMaj?.camelot).toBe('8B');
+
+    // A Minor triad (A3, C4, E4, A4)
+    const aMin = detectKeyFromPcm(synthesizeChord([220.0, 261.63, 329.63, 440.0], 6, sr), sr);
+    expect(aMin?.musicalKey).toBe('Am');
+    expect(aMin?.camelot).toBe('8A');
+  });
+});
+
+describe('Batch Tag Editor, Ratings, Custom Tags & Session Resume', () => {
+  it('builds opt-in batch tag patches without overwriting unchecked fields and deduplicates tags/producers', () => {
+    const base = makeTrack({
+      id: 'bt-1',
+      title: 'Confide',
+      eraCode: 'DRFL',
+      eraName: 'Death Race for Love',
+      producers: [{ name: 'Seezyn' }],
+      rating: 4,
+      userTags: ['Grail', 'Late Night'],
+    });
+
+    const patch = buildBatchTagPatch(base, {
+      producerName: 'Nick Mira',
+      addUserTags: ['grail', 'Hype'],
+      removeUserTags: ['late night'],
+      rating: 5,
+    });
+
+    expect(patch.eraCode).toBeUndefined();
+    expect(patch.producers?.map((p) => p.name)).toEqual(['Seezyn', 'Nick Mira']);
+    expect(patch.userTags).toEqual(['Grail', 'Hype']);
+    expect(patch.rating).toBe(5);
+  });
+
+  it('filters tracks by minRating, custom userTag, and missing-bpm-key audit flag', () => {
+    const tracks = [
+      makeTrack({ id: 'rt-1', title: 'Track A', rating: 5, userTags: ['Grail', 'Sad'], bpm: 140, musicalKey: 'A Minor' }),
+      makeTrack({ id: 'rt-2', title: 'Track B', rating: 3, userTags: ['Hype'], bpm: null, musicalKey: null }),
+      makeTrack({ id: 'rt-3', title: 'Track C', rating: null, userTags: ['Grail'], bpm: 128, musicalKey: null }),
+    ];
+
+    expect(extractUniqueUserTags(tracks)).toEqual([
+      { tag: 'Grail', count: 2 },
+      { tag: 'Hype', count: 1 },
+      { tag: 'Sad', count: 1 },
+    ]);
+
+    const highRatedGrails = filterTracksSmart(tracks, {
+      ...DEFAULT_SMART_FILTER,
+      minRating: 4,
+      userTag: 'grail',
+    });
+    expect(highRatedGrails.map((t) => t.id)).toEqual(['rt-1']);
+
+    const missingBpmKey = filterTracksSmart(tracks, {
+      ...DEFAULT_SMART_FILTER,
+      audit: ['missing-bpm-key'],
+    });
+    expect(missingBpmKey.map((t) => t.id)).toEqual(['rt-2', 'rt-3']);
+  });
+
+  it('merges ratings (max) and custom userTags (case-insensitive union) in backup restore', () => {
+    const localTrack = makeTrack({
+      id: 'm-1',
+      title: 'Rental',
+      rating: 4,
+      userTags: ['Grail', 'Studio'],
+    });
+    const backupTrack = makeTrack({
+      id: 'm-1',
+      title: 'Rental',
+      rating: 5,
+      userTags: ['grail', 'Drive'],
+    });
+    const preview = inspectBackupBundle({
+      version: 1,
+      app: '999-vault-linux',
+      exportedAt: Date.now(),
+      stores: { library: { folders: [], tracks: [backupTrack] } },
+      lyrics: {},
+    });
+    const merged = mergeBackupBundle(
+      { library: { folders: [], tracks: [localTrack] } },
+      preview.bundle!
+    );
+    const mergedTrack = (merged.stores.library as { tracks: typeof localTrack[] }).tracks[0]!;
+    expect(mergedTrack.rating).toBe(5);
+    expect(mergedTrack.userTags).toHaveLength(3);
+    expect(new Set(mergedTrack.userTags)).toEqual(new Set(['Grail', 'Studio', 'Drive']));
+  });
+
+  it('sanitizes playback session snapshots against current library track IDs', () => {
+    const valid = new Set(['t1', 't2', 't3']);
+    const clean = sanitizeSessionSnapshot(
+      {
+        trackId: 't2',
+        positionSeconds: 84.5,
+        queueIds: ['t1', 'deleted-track', 't2', 't3'],
+        queueIndex: 2,
+        shuffle: true,
+        repeat: 'all',
+        activeStationId: 'gbgr',
+        savedAt: 1000,
+      },
+      valid
+    );
+    expect(clean).not.toBeNull();
+    expect(clean?.trackId).toBe('t2');
+    expect(clean?.queueIds).toEqual(['t1', 't2', 't3']);
+    expect(clean?.queueIndex).toBe(1);
+    expect(clean?.positionSeconds).toBe(84.5);
+
+    const invalid = sanitizeSessionSnapshot(
+      { trackId: 'gone', queueIds: ['also-gone'], positionSeconds: 12 },
+      valid
+    );
+    expect(invalid).toBeNull();
+  });
+});
+
+describe('Studio Session Edit Karaoke Opt-Out & In-App LRC Creator', () => {
+  it('detects all studio session edit variants and disables karaoke by default until user opts in', () => {
+    const byStatus = makeTrack({ id: 's1', title: '734', status: 'session' });
+    const byTitle = makeTrack({ id: 's2', title: '734 (15 Minute Session)', status: 'leaked' });
+    const byVersion = makeTrack({ id: 's3', title: 'Rental', versionLabel: 'Session Edit', status: 'leaked' });
+    const byFile = makeTrack({ id: 's4', title: 'Quitter', fileName: 'Quitter [Studio Session].flac' });
+    const normal = makeTrack({ id: 'n1', title: 'Lucid Dreams', status: 'released' });
+    const customSession = makeTrack({
+      id: 's5',
+      title: '734 (Studio Session)',
+      status: 'session',
+      customSessionLyrics: true,
+    });
+
+    expect(isSessionEditTrack(byStatus)).toBe(true);
+    expect(isSessionEditTrack(byTitle)).toBe(true);
+    expect(isSessionEditTrack(byVersion)).toBe(true);
+    expect(isSessionEditTrack(byFile)).toBe(true);
+    expect(isSessionEditTrack(normal)).toBe(false);
+
+    expect(shouldShowKaraokeLyrics(byStatus)).toBe(false);
+    expect(shouldShowKaraokeLyrics(byTitle)).toBe(false);
+    expect(shouldShowKaraokeLyrics(byVersion)).toBe(false);
+    expect(shouldShowKaraokeLyrics(byFile)).toBe(false);
+    expect(shouldShowKaraokeLyrics(normal)).toBe(true);
+    expect(shouldShowKaraokeLyrics(customSession)).toBe(true);
+  });
+
+  it('parses plain text and existing LRC into timed drafts and round-trips via buildLrcFromTimedLines + parseLrc', () => {
+    const rawInput = `[ti:734 Session]
+[Verse 1]
+[00:12.50]Off the percs I'm floating
+Next bar without timestamp
+[00:18.25]<00:18.25>Enhanced <00:18.80>word line`;
+
+    const keptBrackets = parseRawLyricsToDraftLines(rawInput, false);
+    expect(keptBrackets.map((l) => l.text)).toEqual([
+      '[Verse 1]',
+      "Off the percs I'm floating",
+      'Next bar without timestamp',
+      'Enhanced word line',
+    ]);
+    expect(keptBrackets[1]?.startMs).toBe(12500);
+    expect(keptBrackets[2]?.startMs).toBeNull();
+    expect(keptBrackets[3]?.startMs).toBe(18250);
+
+    const stripped = parseRawLyricsToDraftLines(rawInput, true);
+    expect(stripped.map((l) => l.text)).toEqual([
+      "Off the percs I'm floating",
+      'Next bar without timestamp',
+      'Enhanced word line',
+    ]);
+
+    const built = buildLrcFromTimedLines(
+      [
+        { text: 'Second line', startMs: 18250 },
+        { text: 'First line', startMs: 12500 },
+        { text: 'Untimed scratch', startMs: null },
+      ],
+      { title: '734 (Session Edit)', artist: 'Juice WRLD' }
+    );
+    expect(built.synced).toBe(true);
+    expect(built.timedCount).toBe(2);
+    expect(built.content).toContain('[ti:734 (Session Edit)]');
+    expect(built.content).toContain('[00:12.50]First line');
+    expect(built.content).toContain('[00:18.25]Second line');
+
+    const reparsed = parseLrc(built.content, 'vault');
+    expect(reparsed.synced).toBe(true);
+    expect(reparsed.lines.map((l) => l.text)).toEqual(['First line', 'Second line']);
+    expect(reparsed.lines[0]?.startMs).toBe(12500);
+    expect(reparsed.lines[1]?.startMs).toBe(18250);
+  });
+});
+
+describe('Lyric Snippet / Verse Search', () => {
+  const sampleLrc = `[ti:Lucid Dreams]
+[ar:Juice WRLD]
+[00:12.00]Enviyon on the mix
+[00:22.68]I still see your shadows in my room
+[00:26.10]Can't take back the love that I gave you
+[00:29.40]It's to the point where I love and I hate you
+[00:32.90]And I cannot change you, so I must replace you`;
+
+  it('normalizes punctuation and apostrophes and matches exact phrases with timestamps', () => {
+    expect(normalizeLyricSearchText("Can't take back, the LOVE!")).toBe('cant take back the love');
+
+    const exact = searchLyricsContent(sampleLrc, 'shadows in my room');
+    expect(exact).not.toBeNull();
+    expect(exact?.matchedLine).toBe('I still see your shadows in my room');
+    expect(exact?.startMs).toBe(22680);
+    expect(exact?.nextLine).toBe("Can't take back the love that I gave you");
+
+    const apostropheFree = searchLyricsContent(sampleLrc, 'cant take back the love');
+    expect(apostropheFree).not.toBeNull();
+    expect(apostropheFree?.startMs).toBe(26100);
+  });
+
+  it('matches verses spanning two consecutive LRC lines and rejects non-matching queries', () => {
+    const crossLine = searchLyricsContent(sampleLrc, 'shadows in my room cant take back');
+    expect(crossLine).not.toBeNull();
+    expect(crossLine?.matchedLine).toContain('I still see your shadows in my room');
+    expect(crossLine?.matchedLine).toContain("Can't take back the love that I gave you");
+    expect(crossLine?.startMs).toBe(22680);
+
+    expect(searchLyricsContent(sampleLrc, 'completely unrelated lyrics')).toBeNull();
+    expect(searchLyricsContent(sampleLrc, 'a')).toBeNull();
+  });
+});
+
+
 
 
 

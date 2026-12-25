@@ -3,6 +3,7 @@ import { audioEngine, EQ_PRESETS } from '../audio/AudioEngine';
 import { karaokeClock } from '../audio/KaraokeClock';
 import { vaultApi } from '../utils/vaultBridge';
 import { parseLrc } from '../utils/lrcParser';
+import { shouldShowKaraokeLyrics } from '../utils/sessionEdits';
 import { LRUCache } from '../utils/lruCache';
 import { registerCache, scheduleIdleGc } from '../utils/memoryManager';
 import { pickSmartShuffleIndex } from '../utils/smartShuffle';
@@ -16,7 +17,16 @@ import { useLibraryStore } from './useLibraryStore';
 import { useStatsStore } from './useStatsStore';
 import { fetchJuiceWrldLyrics, matchLocalTrackToJuiceWrld } from '../api/juicewrldApi';
 import { PlaySessionTracker } from '../utils/playTracker';
-import type { AudioTrack, EqualizerConfig, ParsedLyrics, SleepTimerMode, SlowedReverbConfig, StudioFxConfig } from '../types';
+import { sanitizeSessionSnapshot } from '../utils/sessionResume';
+import type {
+  AudioTrack,
+  EqualizerConfig,
+  ParsedLyrics,
+  PlaybackSessionSnapshot,
+  SleepTimerMode,
+  SlowedReverbConfig,
+  StudioFxConfig,
+} from '../types';
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
@@ -111,12 +121,15 @@ interface PlayerState {
   resumeAfterSnippet: () => void;
   persistAudioPrefs: () => Promise<void>;
   hydrateAudioPrefs: () => Promise<void>;
+  persistPlaybackSession: () => Promise<void>;
+  restorePlaybackSession: (autoPlay?: boolean) => Promise<boolean>;
 }
 
 const playTracker = new PlaySessionTracker();
 let activeTickInterval: number | null = null;
 let abLoopGuardInterval: number | null = null;
 let sleepTimerInterval: number | null = null;
+let lastSessionSaveAt = 0;
 
 function clearActiveTickInterval(): void {
   if (activeTickInterval !== null) {
@@ -247,6 +260,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         if (get().isPlaying) {
           checkAbLoopBoundary();
           processPlayTick();
+          const now = Date.now();
+          if (now - lastSessionSaveAt >= 5000) {
+            lastSessionSaveAt = now;
+            void get().persistPlaybackSession();
+          }
         }
       },
       onPlayStateChange: (isPlaying) => {
@@ -261,6 +279,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         } else {
           clearActiveTickInterval();
           clearAbLoopGuard();
+          lastSessionSaveAt = Date.now();
+          void get().persistPlaybackSession();
         }
         set({ isPlaying });
         scheduleIdleGc(isPlaying, onIdleSweep);
@@ -326,6 +346,71 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     });
   },
 
+  persistPlaybackSession: async () => {
+    const s = get();
+    if (!s.currentTrackId) return;
+    const precisePos = audioEngine.hasLoadedAudio()
+      ? audioEngine.getPreciseCurrentTime()
+      : s.currentTime;
+    const snapshot: PlaybackSessionSnapshot = {
+      trackId: s.currentTrackId,
+      positionSeconds: Math.max(0, Number.isFinite(precisePos) ? precisePos : 0),
+      queueIds: s.queueIds.slice(0, 2000),
+      queueIndex: s.queueIndex,
+      shuffle: s.shuffle,
+      repeat: s.repeat,
+      activeStationId: s.activeStationId,
+      savedAt: Date.now(),
+    };
+    await vaultApi.storage.write('session', snapshot).catch(() => {});
+  },
+
+  restorePlaybackSession: async (autoPlay = false) => {
+    const allTracks = useLibraryStore.getState().tracks;
+    if (allTracks.length === 0) return false;
+    const raw = await vaultApi.storage.read<PlaybackSessionSnapshot | null>('session', null).catch(() => null);
+    const validIds = new Set(allTracks.map((t) => t.id));
+    const snap = sanitizeSessionSnapshot(raw, validIds);
+    if (!snap || !snap.trackId) return false;
+
+    const track = useLibraryStore.getState().getTrackById(snap.trackId);
+    if (!track) return false;
+
+    const clampedPos =
+      track.duration && track.duration > 1
+        ? Math.min(snap.positionSeconds, Math.max(0, track.duration - 1))
+        : snap.positionSeconds;
+
+    karaokeClock.setTrackSyncOffsetMs(track.syncOffsetMs ?? 0);
+    karaokeClock.anchor(clampedPos, performance.now(), audioEngine.getPlaybackRate());
+    audioEngine.setFadeMultiplier(1);
+    audioEngine.setTrackLoudnessGainDb(typeof track.loudnessGainDb === 'number' ? track.loudnessGainDb : 0);
+
+    set({
+      currentTrackId: track.id,
+      queueIds: snap.queueIds,
+      queueIndex: snap.queueIndex,
+      shuffle: snap.shuffle,
+      repeat: snap.repeat,
+      activeStationId: snap.activeStationId,
+      currentTime: clampedPos,
+      duration: track.duration || 0,
+      isPlaying: false,
+      waveformPeaks: waveformMemCache.get(track.id) ?? null,
+      error: null,
+    });
+
+    const url = vaultApi.toAudioUrl(track.filePath);
+    if (autoPlay) {
+      playTracker.startSession(track.id, track.duration || 0, Date.now());
+      await audioEngine.loadAndPlay(url, clampedPos, false);
+    } else {
+      await audioEngine.loadPaused(url, clampedPos);
+    }
+    void get().loadLyricsForTrack(track, false);
+    return true;
+  },
+
   playTrack: async (track, queue, stationId = null, useCrossfade = false) => {
     const state = get();
     let nextQueueIds = state.queueIds;
@@ -385,6 +470,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     const hasTransition = useCrossfade || (audioEngine.getTransitionLengthSec() > 0 && state.isPlaying);
     await audioEngine.loadAndPlay(url, 0, hasTransition);
     void get().loadLyricsForTrack(track, false);
+    lastSessionSaveAt = Date.now();
+    void get().persistPlaybackSession();
 
     // Background EBU R128 loudness measurement & caching (target -14 LUFS)
     if (vaultApi.isElectron && track.loudnessLufs == null && track.filePath) {
@@ -911,6 +998,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
   setCurrentLyrics: (currentLyrics) => set({ currentLyrics }),
 
   loadLyricsForTrack: async (track, fetchRemoteIfMissing = false) => {
+    if (!shouldShowKaraokeLyrics(track)) {
+      if (get().currentTrackId === track.id) {
+        set({ currentLyrics: null, lyricsLoading: false });
+      }
+      return;
+    }
     set({ lyricsLoading: true, currentLyrics: null });
     try {
       const local = await vaultApi.lyrics.read(track.id, track.lrcPath);

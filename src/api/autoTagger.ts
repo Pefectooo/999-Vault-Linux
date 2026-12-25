@@ -11,6 +11,7 @@ import {
 import { vaultApi } from '../utils/vaultBridge';
 import { serializeLrc } from '../utils/lrcParser';
 import { extractAlternateTitles } from '../utils/fuzzyMatch';
+import { isSessionEditTrack } from '../utils/sessionEdits';
 import type { AlternateCover, AudioTrack, AutoTagDiffItem, JuiceWrldSongDetail } from '../types';
 
 export function buildTrackPatchFromDetail(
@@ -166,6 +167,9 @@ export async function syncSingleTrackLrc(
   writeSidecar: boolean,
   catalogIndex?: CatalogMatchIndex | null
 ): Promise<{ ok: boolean; lrcPath?: string; songId?: string; synced?: boolean; error?: string }> {
+  if (isSessionEditTrack(track) && !track.customSessionLyrics) {
+    return { ok: false, error: 'Skipped (Studio Session edit)' };
+  }
   let songId = track.juicewrldId;
   let metaTitle = track.title;
   let metaArtist = track.artist;

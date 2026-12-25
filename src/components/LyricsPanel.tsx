@@ -16,6 +16,9 @@ import {
   ArrowDown,
   Info,
   BarChart2,
+  Upload,
+  Wand2,
+  EyeOff,
 } from 'lucide-react';
 import { audioEngine } from '../audio/AudioEngine';
 import { karaokeClock } from '../audio/KaraokeClock';
@@ -34,6 +37,9 @@ import {
   prepareKaraokeTimeline,
 } from '../utils/karaokeTiming';
 import { formatDuration } from '../utils/format';
+import { vaultApi } from '../utils/vaultBridge';
+import { parseLrc } from '../utils/lrcParser';
+import { isSessionEditTrack, shouldShowKaraokeLyrics } from '../utils/sessionEdits';
 import { TrackCover } from './TrackCover';
 import { SnippetPlayer } from './SnippetPlayer';
 import {
@@ -63,6 +69,7 @@ export const LyricsPanel: React.FC = () => {
   const openSongInfo = useUIStore((s) => s.openSongInfo);
   const openCoverPicker = useUIStore((s) => s.openCoverPicker);
   const openLyricsSync = useUIStore((s) => s.openLyricsSync);
+  const openLrcCreator = useUIStore((s) => s.openLrcCreator);
   const openTrackerWithFilter = useUIStore((s) => s.openTrackerWithFilter);
   const openGeniusDrawer = useUIStore((s) => s.openGeniusDrawer);
   const openContextMenu = useUIStore((s) => s.openContextMenu);
@@ -75,10 +82,12 @@ export const LyricsPanel: React.FC = () => {
   const currentLyrics = usePlayerStore((s) => s.currentLyrics);
   const lyricsLoading = usePlayerStore((s) => s.lyricsLoading);
   const playQueueAtIndex = usePlayerStore((s) => s.playQueueAtIndex);
+  const setCurrentLyrics = usePlayerStore((s) => s.setCurrentLyrics);
   const seek = usePlayerStore((s) => s.seek);
 
   const tracks = useLibraryStore((s) => s.tracks);
   const track = tracks.find((t) => t.id === currentTrackId);
+  const updateTrack = useLibraryStore((s) => s.updateTrack);
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite);
 
   const playlists = usePlaylistStore((s) => s.playlists);
@@ -107,8 +116,25 @@ export const LyricsPanel: React.FC = () => {
   const prewarmIdxRef = useRef(-1);
   const springRef = useRef(new CriticallyDampedSpring());
 
+  const isSessionEdit = Boolean(track && isSessionEditTrack(track));
+  const sessionLyricsDisabled = Boolean(track && !shouldShowKaraokeLyrics(track));
+
+  const handleImportSidebarLrc = async () => {
+    if (!track) return;
+    const picked = await vaultApi.dialogs.pickLrcFile();
+    if (!picked) return;
+    const parsed = parseLrc(picked.content, 'imported');
+    await vaultApi.lyrics.write(track.id, picked.content, null);
+    updateTrack(track.id, {
+      hasSyncedLyrics: parsed.synced,
+      ...(isSessionEditTrack(track) ? { customSessionLyrics: true } : {}),
+    });
+    setCurrentLyrics(parsed);
+    pushToast('Imported .LRC', `${parsed.lines.length} lines loaded`, 'success');
+  };
+
   const timeline = useMemo(() => {
-    if (!currentLyrics || currentLyrics.lines.length === 0) {
+    if (sessionLyricsDisabled || !currentLyrics || currentLyrics.lines.length === 0) {
       return { lines: [], breaks: [] };
     }
     return prepareKaraokeTimeline(currentLyrics.lines, {
@@ -116,7 +142,7 @@ export const LyricsPanel: React.FC = () => {
       vocalPacingMultiplier: karaoke.vocalPacingMultiplier,
       hideAdlibs: karaoke.hideAdlibs,
     });
-  }, [currentLyrics, detail?.bpm, track?.bpm, karaoke.vocalPacingMultiplier, karaoke.hideAdlibs]);
+  }, [sessionLyricsDisabled, currentLyrics, detail?.bpm, track?.bpm, karaoke.vocalPacingMultiplier, karaoke.hideAdlibs]);
 
   useEffect(() => {
     karaokeClock.setTrackSyncOffsetMs(track?.syncOffsetMs ?? 0);
@@ -526,12 +552,36 @@ export const LyricsPanel: React.FC = () => {
                 <button
                   type="button"
                   disabled={!track}
-                  onClick={() => track && openLyricsSync(track.id)}
+                  onClick={() => track && openLrcCreator(track.id)}
                   className="p-1.5 rounded-lg hover:bg-white/[0.1] text-white/55 hover:text-white disabled:opacity-30 transition"
-                  title="Sync Lyrics (Auto or Search)"
+                  title="Create or Edit .LRC"
                 >
-                  <RefreshCw size={12.5} className={lyricsLoading ? 'animate-spin' : ''} />
+                  <Wand2 size={12.5} />
                 </button>
+                {!sessionLyricsDisabled && (
+                  <button
+                    type="button"
+                    disabled={!track}
+                    onClick={() => track && openLyricsSync(track.id)}
+                    className="p-1.5 rounded-lg hover:bg-white/[0.1] text-white/55 hover:text-white disabled:opacity-30 transition"
+                    title="Sync Lyrics (Auto or Search)"
+                  >
+                    <RefreshCw size={12.5} className={lyricsLoading ? 'animate-spin' : ''} />
+                  </button>
+                )}
+                {isSessionEdit && track?.customSessionLyrics && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      updateTrack(track.id, { customSessionLyrics: false });
+                      setCurrentLyrics(null);
+                    }}
+                    className="p-1.5 rounded-lg hover:bg-rose-500/20 text-white/50 hover:text-rose-200 transition"
+                    title="Disable custom session lyrics"
+                  >
+                    <EyeOff size={12.5} />
+                  </button>
+                )}
               </div>
             </div>
 
@@ -565,6 +615,36 @@ export const LyricsPanel: React.FC = () => {
                   <RefreshCw size={18} className="animate-spin" style={{ color: 'var(--accent)' }} />
                   <span>Syncing .LRC...</span>
                 </div>
+              ) : sessionLyricsDisabled && track ? (
+                <div className="py-8 px-2 mx-auto text-center space-y-3">
+                  <EyeOff size={20} className="mx-auto text-white/45" />
+                  <div className="space-y-1">
+                    <p className="text-xs font-semibold text-white/85">
+                      Session Edit · Karaoke Off
+                    </p>
+                    <p className="text-[11px] text-white/50 leading-relaxed">
+                      Add your own .LRC file or create one from plain text to enable karaoke on this session edit.
+                    </p>
+                  </div>
+                  <div className="flex flex-col gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void handleImportSidebarLrc()}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-xl text-[11px] font-semibold bg-white text-[#0a0b0e] hover:bg-white/90 transition"
+                    >
+                      <Upload size={12} />
+                      <span>Import Local .LRC</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openLrcCreator(track.id)}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-xl text-[11px] font-medium bg-white/[0.08] hover:bg-white/[0.14] text-white border border-white/10 transition"
+                    >
+                      <Wand2 size={12} />
+                      <span>Create .LRC from Text</span>
+                    </button>
+                  </div>
+                </div>
               ) : !currentLyrics || timeline.lines.length === 0 ? (
                 <div className="py-10 px-2 mx-auto text-center space-y-3">
                   <Sparkles size={22} className="mx-auto text-white/40" />
@@ -572,13 +652,22 @@ export const LyricsPanel: React.FC = () => {
                     No synced lyrics loaded yet.
                   </p>
                   {track && (
-                    <button
-                      type="button"
-                      onClick={() => openLyricsSync(track.id)}
-                      className="px-4 py-1.5 rounded-full text-[11px] font-semibold bg-white text-[#0a0b0e] hover:bg-white/90 transition"
-                    >
-                      Sync from juicewrld.io
-                    </button>
+                    <div className="flex flex-col gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => openLyricsSync(track.id)}
+                        className="px-4 py-1.5 rounded-full text-[11px] font-semibold bg-white text-[#0a0b0e] hover:bg-white/90 transition"
+                      >
+                        Sync from juicewrld.io
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openLrcCreator(track.id)}
+                        className="px-4 py-1.5 rounded-full text-[11px] font-medium bg-white/[0.08] hover:bg-white/[0.14] text-white transition"
+                      >
+                        Create .LRC from Text
+                      </button>
+                    </div>
                   )}
                 </div>
               ) : (

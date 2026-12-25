@@ -129,6 +129,9 @@ class AudioEngineImpl {
   private stemInstLevel = 1.0;
   private stemSyncTimer: number | null = null;
   private stemSwapToken = 0;
+  private stemSwapInFlight = false;
+  private stemSwapIntendedPlaying: boolean | null = null;
+  private stemSwapCapturedPos: number | null = null;
   // Studio FX Lab DSP nodes
   private lofiHighPass: BiquadFilterNode | null = null;
   private lofiLowPass: BiquadFilterNode | null = null;
@@ -163,6 +166,7 @@ class AudioEngineImpl {
   private transitionStyle: TransitionStyle = 'crossfade';
   private transitionLengthSec = 0;
   private isTransitioning = false;
+  private transitionToken = 0;
   private transitionTimer: number | null = null;
   private brakeInterval: number | null = null;
   private currentSinkId = '';
@@ -251,7 +255,7 @@ class AudioEngineImpl {
       });
 
       audio.addEventListener('pause', () => {
-        if (!this.stemsActive || this.isTransitioning) return;
+        if (!this.stemsActive || this.isTransitioning || this.stemSwapInFlight) return;
         this.emitClock('pause', audio.currentTime || 0, audio.playbackRate || 1);
         this.stopStemSyncGuard();
         this.applyStudioFxToNodes();
@@ -312,7 +316,7 @@ class AudioEngineImpl {
     });
 
     audio.addEventListener('pause', () => {
-      if (!this.stemsActive && this.activeDeck === id && !this.isTransitioning) {
+      if (!this.stemsActive && this.activeDeck === id && !this.isTransitioning && !this.stemSwapInFlight) {
         this.emitClock('pause', audio.currentTime || 0, audio.playbackRate || 1);
         this.stopSilenceMonitor();
         this.applyStudioFxToNodes();
@@ -694,8 +698,8 @@ class AudioEngineImpl {
     if (!this.stemsActive || !this.vocalCleaner.enabled || this.vocalGateTimer !== null) return;
     this.vocalGateTimer = window.setInterval(() => {
       if (!this.ctx || !this.vocalGateAnalyser || !this.vocalGateGainNode) return;
-      if (!this.stemsActive || !this.vocalCleaner.enabled) {
-        this.vocalGateGainNode.gain.setTargetAtTime(1, this.ctx.currentTime, 0.02);
+      if (!this.stemsActive || !this.vocalCleaner.enabled || this.stemSwapInFlight || this.stemVocalsAudio.paused) {
+        this.safeSetTarget(this.vocalGateGainNode.gain, 1, this.ctx.currentTime, 0.02);
         return;
       }
       const p = getVocalCleanerParams(this.vocalCleaner.level);
@@ -720,10 +724,79 @@ class AudioEngineImpl {
         targetGain = p.gateFloorGain + (1 - p.gateFloorGain) * (ratio * ratio);
       }
 
-      const currentVal = this.vocalGateGainNode.gain.value;
+      const currentVal = Number.isFinite(this.vocalGateGainNode.gain.value)
+        ? this.vocalGateGainNode.gain.value
+        : 1;
       const tc = targetGain > currentVal ? p.gateAttackSec : p.gateReleaseSec;
-      this.vocalGateGainNode.gain.setTargetAtTime(targetGain, this.ctx.currentTime, tc);
+      this.safeSetTarget(this.vocalGateGainNode.gain, targetGain, this.ctx.currentTime, tc);
     }, 20);
+  }
+
+  private safeCancelParam(param: AudioParam, now: number): void {
+    try {
+      const ext = param as AudioParam & { cancelAndHoldAtTime?: (t: number) => AudioParam };
+      if (typeof ext.cancelAndHoldAtTime === 'function') {
+        ext.cancelAndHoldAtTime(now);
+      }
+      param.cancelScheduledValues(now);
+    } catch {
+      try {
+        param.cancelScheduledValues(now);
+      } catch {
+        // ignore Web Audio param cancel errors
+      }
+    }
+  }
+
+  private safeSetValue(param: AudioParam, value: number, now: number): void {
+    const v = Number.isFinite(value) ? value : 0;
+    try {
+      this.safeCancelParam(param, now);
+      param.setValueAtTime(v, now);
+    } catch {
+      try {
+        param.value = v;
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private safeSetTarget(param: AudioParam, value: number, now: number, timeConstant: number): void {
+    const v = Number.isFinite(value) ? value : 0;
+    const tc = Number.isFinite(timeConstant) && timeConstant > 0.001 ? timeConstant : 0.015;
+    try {
+      param.setTargetAtTime(v, now, tc);
+    } catch {
+      try {
+        param.value = v;
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private safeScheduleCurve(param: AudioParam, curve: Float32Array, now: number, durSec: number): void {
+    const safeDur = Math.max(0.05, Number.isFinite(durSec) ? durSec : 0.5);
+    const startVal = curve.length > 0 && Number.isFinite(curve[0]) ? curve[0]! : 0;
+    const endVal = curve.length > 0 && Number.isFinite(curve[curve.length - 1]) ? curve[curve.length - 1]! : 1;
+    try {
+      this.safeCancelParam(param, now);
+      // Avoid Chromium NotSupportedError when a prior setTargetAtTime is still active at `now`
+      param.setValueCurveAtTime(curve, now + 0.004, safeDur);
+    } catch {
+      try {
+        this.safeCancelParam(param, now);
+        param.setValueAtTime(startVal, now);
+        param.linearRampToValueAtTime(endVal, now + safeDur);
+      } catch {
+        try {
+          param.value = endVal;
+        } catch {
+          // ignore
+        }
+      }
+    }
   }
 
   private stopVocalGateMonitor(): void {
@@ -732,7 +805,7 @@ class AudioEngineImpl {
       this.vocalGateTimer = null;
     }
     if (this.ctx && this.vocalGateGainNode) {
-      this.vocalGateGainNode.gain.setTargetAtTime(1, this.ctx.currentTime, 0.02);
+      this.safeSetValue(this.vocalGateGainNode.gain, 1, this.ctx.currentTime);
     }
   }
 
@@ -750,33 +823,33 @@ class AudioEngineImpl {
     }
     const now = this.ctx.currentTime;
     if (!this.vocalCleaner.enabled) {
-      this.vocalHpfNode.frequency.setTargetAtTime(20, now, 0.02);
-      this.vocalBleedNotchNode.gain.setTargetAtTime(0, now, 0.02);
-      this.vocalPresenceNode.gain.setTargetAtTime(0, now, 0.02);
-      this.vocalDeEsserNode.gain.setTargetAtTime(0, now, 0.02);
-      this.vocalLimiterNode.threshold.setTargetAtTime(0, now, 0.02);
-      this.vocalLimiterNode.ratio.setTargetAtTime(1, now, 0.02);
+      this.safeSetTarget(this.vocalHpfNode.frequency, 20, now, 0.02);
+      this.safeSetTarget(this.vocalBleedNotchNode.gain, 0, now, 0.02);
+      this.safeSetTarget(this.vocalPresenceNode.gain, 0, now, 0.02);
+      this.safeSetTarget(this.vocalDeEsserNode.gain, 0, now, 0.02);
+      this.safeSetTarget(this.vocalLimiterNode.threshold, 0, now, 0.02);
+      this.safeSetTarget(this.vocalLimiterNode.ratio, 1, now, 0.02);
       this.stopVocalGateMonitor();
       return;
     }
 
     const p = getVocalCleanerParams(this.vocalCleaner.level);
-    this.vocalHpfNode.frequency.setTargetAtTime(p.hpfHz, now, 0.02);
-    this.vocalBleedNotchNode.frequency.setTargetAtTime(p.bleedNotchHz, now, 0.02);
-    this.vocalBleedNotchNode.Q.setTargetAtTime(p.bleedNotchQ, now, 0.02);
-    this.vocalBleedNotchNode.gain.setTargetAtTime(p.bleedNotchDb, now, 0.02);
+    this.safeSetTarget(this.vocalHpfNode.frequency, p.hpfHz, now, 0.02);
+    this.safeSetTarget(this.vocalBleedNotchNode.frequency, p.bleedNotchHz, now, 0.02);
+    this.safeSetTarget(this.vocalBleedNotchNode.Q, p.bleedNotchQ, now, 0.02);
+    this.safeSetTarget(this.vocalBleedNotchNode.gain, p.bleedNotchDb, now, 0.02);
 
-    this.vocalPresenceNode.frequency.setTargetAtTime(p.presenceHz, now, 0.02);
-    this.vocalPresenceNode.Q.setTargetAtTime(p.presenceQ, now, 0.02);
-    this.vocalPresenceNode.gain.setTargetAtTime(p.presenceDb, now, 0.02);
+    this.safeSetTarget(this.vocalPresenceNode.frequency, p.presenceHz, now, 0.02);
+    this.safeSetTarget(this.vocalPresenceNode.Q, p.presenceQ, now, 0.02);
+    this.safeSetTarget(this.vocalPresenceNode.gain, p.presenceDb, now, 0.02);
 
-    this.vocalDeEsserNode.frequency.setTargetAtTime(p.deEsserHz, now, 0.02);
-    this.vocalDeEsserNode.Q.setTargetAtTime(p.deEsserQ, now, 0.02);
-    this.vocalDeEsserNode.gain.setTargetAtTime(p.deEsserDb, now, 0.02);
+    this.safeSetTarget(this.vocalDeEsserNode.frequency, p.deEsserHz, now, 0.02);
+    this.safeSetTarget(this.vocalDeEsserNode.Q, p.deEsserQ, now, 0.02);
+    this.safeSetTarget(this.vocalDeEsserNode.gain, p.deEsserDb, now, 0.02);
 
-    this.vocalLimiterNode.threshold.setTargetAtTime(p.limiterThresholdDb, now, 0.02);
-    this.vocalLimiterNode.knee.setTargetAtTime(p.limiterKnee, now, 0.02);
-    this.vocalLimiterNode.ratio.setTargetAtTime(p.limiterRatio, now, 0.02);
+    this.safeSetTarget(this.vocalLimiterNode.threshold, p.limiterThresholdDb, now, 0.02);
+    this.safeSetTarget(this.vocalLimiterNode.knee, p.limiterKnee, now, 0.02);
+    this.safeSetTarget(this.vocalLimiterNode.ratio, p.limiterRatio, now, 0.02);
 
     if (this.stemsActive) {
       this.startVocalGateMonitorIfNeeded();
@@ -807,7 +880,7 @@ class AudioEngineImpl {
     this.applyLoudnessNormToNode();
   }
 
-  private waitForMediaReady(audio: HTMLAudioElement, timeoutMs = 15000): Promise<void> {
+  private waitForMediaReady(audio: HTMLAudioElement, timeoutMs = 9000): Promise<void> {
     if (audio.readyState >= 2) return Promise.resolve();
     return new Promise((resolve, reject) => {
       let done = false;
@@ -842,8 +915,9 @@ class AudioEngineImpl {
   }
 
   private seekMediaExact(audio: HTMLAudioElement, targetSec: number): Promise<void> {
-    const dur = Number.isFinite(audio.duration) ? audio.duration : targetSec;
-    const clamped = Math.max(0, Math.min(dur > 0.05 ? dur - 0.02 : targetSec, targetSec));
+    const safeTarget = Number.isFinite(targetSec) ? Math.max(0, targetSec) : 0;
+    const dur = Number.isFinite(audio.duration) ? audio.duration : safeTarget;
+    const clamped = Math.max(0, Math.min(dur > 0.05 ? dur - 0.02 : safeTarget, safeTarget));
     if (Math.abs(audio.currentTime - clamped) < 0.008) return Promise.resolve();
     return new Promise((resolve) => {
       let settled = false;
@@ -854,10 +928,50 @@ class AudioEngineImpl {
         window.clearTimeout(timer);
         resolve();
       };
-      const timer = window.setTimeout(finish, 1200);
+      const timer = window.setTimeout(finish, 900);
       audio.addEventListener('seeked', finish, { once: true });
-      audio.currentTime = clamped;
+      try {
+        audio.currentTime = clamped;
+      } catch {
+        finish();
+      }
     });
+  }
+
+  /**
+   * Recover cleanly back onto the primary single-track deck if a stem swap fails,
+   * ensuring playback is never stuck muted or frozen.
+   */
+  private recoverToActiveDeckAfterStemError(intendedPlaying: boolean, fallbackPos: number): void {
+    const activeDeck = this.getActiveDeck();
+    const now = this.ctx?.currentTime ?? 0;
+    this.stopStemSyncGuard();
+    this.stopVocalGateMonitor();
+    this.stemsActive = false;
+    this.stemTrackId = null;
+    this.loadedStemVocalsUrl = null;
+    this.loadedStemInstUrl = null;
+    this.stemVocalsAudio.pause();
+    this.stemInstAudio.pause();
+    if (this.ctx && this.stemBusGain) {
+      this.safeSetValue(this.stemBusGain.gain, 0, now);
+    }
+    if (this.ctx && activeDeck.gain) {
+      this.safeSetValue(activeDeck.gain.gain, 1, now);
+    }
+    if (activeDeck.loadedUrl) {
+      if (Number.isFinite(fallbackPos) && fallbackPos > 0) {
+        try {
+          const dur = Number.isFinite(activeDeck.audio.duration) ? activeDeck.audio.duration : fallbackPos;
+          activeDeck.audio.currentTime = Math.max(0, Math.min(dur > 0.1 ? dur - 0.05 : fallbackPos, fallbackPos));
+        } catch {
+          // ignore
+        }
+      }
+      if (intendedPlaying && activeDeck.audio.paused) {
+        void activeDeck.audio.play().catch(() => {});
+      }
+    }
   }
 
   /**
@@ -872,197 +986,279 @@ class AudioEngineImpl {
     instLevel = 1.0
   ): Promise<boolean> {
     const ctx = this.ensureGraph();
-    if (ctx.state === 'suspended') {
+    if (ctx.state !== 'running') {
       await ctx.resume().catch(() => {});
     }
 
     const token = ++this.stemSwapToken;
-    this.stemVocalLevel = Math.max(0, Math.min(1, vocalLevel));
-    this.stemInstLevel = Math.max(0, Math.min(1, instLevel));
+    this.stemVocalLevel = Number.isFinite(vocalLevel) ? Math.max(0, Math.min(1, vocalLevel)) : 1.0;
+    this.stemInstLevel = Number.isFinite(instLevel) ? Math.max(0, Math.min(1, instLevel)) : 1.0;
 
     // If already active for this exact track AND identical stem URLs, just update stem gains
     if (
+      !this.stemSwapInFlight &&
       this.stemsActive &&
       this.stemTrackId === trackId &&
       this.loadedStemVocalsUrl === vocalsUrl &&
-      this.loadedStemInstUrl === instrumentalUrl
+      this.loadedStemInstUrl === instrumentalUrl &&
+      Boolean(this.stemInstAudio.getAttribute('src'))
     ) {
+      if (this.stemBusGain) {
+        this.safeSetTarget(this.stemBusGain.gain, 1, ctx.currentTime, 0.015);
+      }
       this.setStemMix(this.stemVocalLevel, this.stemInstLevel);
+      this.applyVocalCleanerToNodes();
       return true;
     }
 
     // Fast vocals-only live hot-swap (e.g. toggling AI De-Reverb vocals_dry.flac <-> vocals.flac
     // without touching or interrupting the instrumental clock!)
     if (
+      !this.stemSwapInFlight &&
       this.stemsActive &&
       this.stemTrackId === trackId &&
       this.loadedStemInstUrl === instrumentalUrl &&
-      this.loadedStemVocalsUrl !== vocalsUrl
+      this.loadedStemVocalsUrl !== vocalsUrl &&
+      Boolean(this.stemInstAudio.getAttribute('src'))
     ) {
+      const prevVocalsUrl = this.loadedStemVocalsUrl;
       const wasPlaying = !this.stemInstAudio.paused;
-      const nowFade = ctx.currentTime;
-      if (this.stemVocalsGain) {
-        this.stemVocalsGain.gain.cancelScheduledValues(nowFade);
-        this.stemVocalsGain.gain.setTargetAtTime(0.0001, nowFade, 0.012);
+      this.stemSwapInFlight = true;
+      this.stemSwapIntendedPlaying = wasPlaying;
+      this.stemSwapCapturedPos = this.stemInstAudio.currentTime || 0;
+
+      try {
+        const nowFade = ctx.currentTime;
+        if (this.stemVocalsGain) {
+          this.safeSetTarget(this.stemVocalsGain.gain, 0.0001, nowFade, 0.012);
+        }
+
+        this.stemVocalsAudio.pause();
+        this.stemVocalsAudio.src = vocalsUrl;
+        this.applyDeckPlaybackRate(this.stemVocalsAudio);
+        this.stemVocalsAudio.load();
+        await this.waitForMediaReady(this.stemVocalsAudio);
+        if (token !== this.stemSwapToken) return false;
+
+        const currentPos = this.stemInstAudio.currentTime || this.stemSwapCapturedPos || 0;
+        await this.seekMediaExact(this.stemVocalsAudio, currentPos);
+        if (token !== this.stemSwapToken) return false;
+
+        if (wasPlaying || !this.stemInstAudio.paused) {
+          this.stemVocalsAudio.currentTime = this.stemInstAudio.currentTime || currentPos;
+          await this.stemVocalsAudio.play().catch(() => {});
+          if (Math.abs(this.stemVocalsAudio.currentTime - this.stemInstAudio.currentTime) > 0.012) {
+            this.stemVocalsAudio.currentTime = this.stemInstAudio.currentTime;
+          }
+        }
+        this.loadedStemVocalsUrl = vocalsUrl;
+        if (this.stemVocalsGain) {
+          this.safeSetTarget(this.stemVocalsGain.gain, this.stemVocalLevel, ctx.currentTime, 0.015);
+        }
+        if (this.stemBusGain) {
+          this.safeSetTarget(this.stemBusGain.gain, 1, ctx.currentTime, 0.015);
+        }
+        this.applyVocalCleanerToNodes();
+        return true;
+      } catch {
+        // Restore previous vocals stem or unmute gain so playback never dies on hot-swap error
+        if (token === this.stemSwapToken) {
+          if (prevVocalsUrl) {
+            try {
+              this.stemVocalsAudio.src = prevVocalsUrl;
+              this.applyDeckPlaybackRate(this.stemVocalsAudio);
+              this.stemVocalsAudio.load();
+              await this.waitForMediaReady(this.stemVocalsAudio, 4000);
+              const pos = this.stemInstAudio.currentTime || 0;
+              this.stemVocalsAudio.currentTime = pos;
+              if (!this.stemInstAudio.paused) {
+                await this.stemVocalsAudio.play().catch(() => {});
+              }
+              this.loadedStemVocalsUrl = prevVocalsUrl;
+            } catch {
+              // keep instrumental playing
+            }
+          }
+          if (this.stemVocalsGain) {
+            this.safeSetTarget(this.stemVocalsGain.gain, this.stemVocalLevel, ctx.currentTime, 0.015);
+          }
+          if (this.stemBusGain) {
+            this.safeSetTarget(this.stemBusGain.gain, 1, ctx.currentTime, 0.015);
+          }
+        }
+        return false;
+      } finally {
+        if (token === this.stemSwapToken) {
+          this.stemSwapInFlight = false;
+          this.stemSwapIntendedPlaying = null;
+          this.stemSwapCapturedPos = null;
+        }
+      }
+    }
+
+    // Switching quality variants (e.g. Balanced -> Studio Max) or activating from single deck.
+    // Latch intendedPlaying & capturedPos if another swap was already mid-flight so rapid clicks
+    // never misread a temporarily paused stem element as "user paused"!
+    const swappingBetweenStemVariants = this.stemsActive && this.stemTrackId === trackId;
+    const refClockAudio = swappingBetweenStemVariants ? this.stemInstAudio : this.getActiveDeck().audio;
+    const wasPlaying =
+      this.stemSwapInFlight && this.stemSwapIntendedPlaying !== null
+        ? this.stemSwapIntendedPlaying
+        : !refClockAudio.paused;
+    const capturedPos =
+      this.stemSwapInFlight && this.stemSwapCapturedPos !== null
+        ? this.stemSwapCapturedPos
+        : refClockAudio.currentTime || 0;
+
+    this.stemSwapInFlight = true;
+    this.stemSwapIntendedPlaying = wasPlaying;
+    this.stemSwapCapturedPos = capturedPos;
+
+    try {
+      if (swappingBetweenStemVariants && this.stemBusGain) {
+        this.safeSetTarget(this.stemBusGain.gain, 0.0001, ctx.currentTime, 0.012);
       }
 
+      // Prepare both stem elements in the background while original track keeps playing uninterrupted
+      this.stopStemSyncGuard();
       this.stemVocalsAudio.pause();
+      this.stemInstAudio.pause();
       this.stemVocalsAudio.src = vocalsUrl;
+      this.stemInstAudio.src = instrumentalUrl;
       this.applyDeckPlaybackRate(this.stemVocalsAudio);
+      this.applyDeckPlaybackRate(this.stemInstAudio);
       this.stemVocalsAudio.load();
-      await this.waitForMediaReady(this.stemVocalsAudio);
+      this.stemInstAudio.load();
+
+      await Promise.all([
+        this.waitForMediaReady(this.stemVocalsAudio),
+        this.waitForMediaReady(this.stemInstAudio),
+      ]);
+
       if (token !== this.stemSwapToken) return false;
 
-      const currentPos = this.stemInstAudio.currentTime || 0;
-      await this.seekMediaExact(this.stemVocalsAudio, currentPos);
+      const activeDeck = this.getActiveDeck();
+      const rate = this.getTargetPlaybackRate();
+      const initialPos = swappingBetweenStemVariants
+        ? capturedPos
+        : !activeDeck.audio.paused && activeDeck.audio.currentTime > 0
+          ? activeDeck.audio.currentTime
+          : capturedPos;
+      const perfBeforeSeek = performance.now();
+
+      await Promise.all([
+        this.seekMediaExact(this.stemVocalsAudio, initialPos),
+        this.seekMediaExact(this.stemInstAudio, initialPos),
+      ]);
+
       if (token !== this.stemSwapToken) return false;
+
+      // Set requested stem mix levels before bringing stem bus up
+      const now = ctx.currentTime;
+      if (this.stemVocalsGain && this.stemInstGain && this.stemBusGain) {
+        this.safeSetValue(this.stemVocalsGain.gain, this.stemVocalLevel, now);
+        this.safeSetValue(this.stemInstGain.gain, this.stemInstLevel, now);
+        this.safeSetValue(this.stemBusGain.gain, wasPlaying ? 0.0001 : 1, now);
+      }
 
       if (wasPlaying) {
-        this.stemVocalsAudio.currentTime = this.stemInstAudio.currentTime || currentPos;
-        await this.stemVocalsAudio.play().catch(() => {});
+        // Compensate for exact milliseconds elapsed during stem seek
+        const elapsedSec = ((performance.now() - perfBeforeSeek) / 1000) * rate;
+        const livePos = swappingBetweenStemVariants
+          ? initialPos + elapsedSec
+          : !activeDeck.audio.paused && activeDeck.audio.currentTime > 0
+            ? activeDeck.audio.currentTime
+            : initialPos + elapsedSec;
+        this.stemInstAudio.currentTime = livePos;
+        this.stemVocalsAudio.currentTime = livePos;
+
+        await Promise.all([
+          this.stemInstAudio.play(),
+          this.stemVocalsAudio.play().catch(() => {}),
+        ]);
+
+        if (token !== this.stemSwapToken) {
+          this.stemInstAudio.pause();
+          this.stemVocalsAudio.pause();
+          return false;
+        }
+
+        // Micro-align vocals to instrumental immediately after playback lock
         if (Math.abs(this.stemVocalsAudio.currentTime - this.stemInstAudio.currentTime) > 0.012) {
           this.stemVocalsAudio.currentTime = this.stemInstAudio.currentTime;
         }
+
+        const swapNow = ctx.currentTime;
+        this.stemsActive = true;
+        this.stemTrackId = trackId;
+        this.loadedStemVocalsUrl = vocalsUrl;
+        this.loadedStemInstUrl = instrumentalUrl;
+        this.startStemSyncGuard();
+        this.applyVocalCleanerToNodes();
+
+        // 25ms click-free handoff from single deck (or prior stem variant) to dual-stem bus
+        if (!swappingBetweenStemVariants && activeDeck.gain) {
+          this.safeSetValue(activeDeck.gain.gain, 1, swapNow);
+          activeDeck.gain.gain.linearRampToValueAtTime(0.0001, swapNow + 0.025);
+        }
+        if (this.stemBusGain) {
+          this.safeSetValue(this.stemBusGain.gain, 0.0001, swapNow);
+          this.stemBusGain.gain.linearRampToValueAtTime(1, swapNow + 0.025);
+        }
+
+        if (!swappingBetweenStemVariants) {
+          window.setTimeout(() => {
+            if (token === this.stemSwapToken && this.stemsActive && this.stemTrackId === trackId) {
+              activeDeck.audio.pause();
+            }
+          }, 36);
+        }
+
+        this.emitClock('play', this.stemInstAudio.currentTime || livePos, rate);
+        this.callbacks.onPlayStateChange?.(true);
+      } else {
+        this.stemsActive = true;
+        this.stemTrackId = trackId;
+        this.loadedStemVocalsUrl = vocalsUrl;
+        this.loadedStemInstUrl = instrumentalUrl;
+        this.applyVocalCleanerToNodes();
+        if (activeDeck.gain) {
+          this.safeSetValue(activeDeck.gain.gain, 0, now);
+        }
+        if (this.stemBusGain) {
+          this.safeSetValue(this.stemBusGain.gain, 1, now);
+        }
+        this.emitClock('pause', this.stemInstAudio.currentTime || initialPos, rate);
       }
-      this.loadedStemVocalsUrl = vocalsUrl;
-      if (this.stemVocalsGain) {
-        this.stemVocalsGain.gain.setTargetAtTime(this.stemVocalLevel, ctx.currentTime, 0.015);
-      }
-      this.applyVocalCleanerToNodes();
+
       return true;
+    } catch (err) {
+      if (token === this.stemSwapToken) {
+        this.recoverToActiveDeckAfterStemError(wasPlaying, capturedPos);
+        this.callbacks.onError?.(
+          err instanceof Error ? err.message : 'Unable to switch vocal stems; reverted to original track.'
+        );
+      }
+      return false;
+    } finally {
+      if (token === this.stemSwapToken) {
+        this.stemSwapInFlight = false;
+        this.stemSwapIntendedPlaying = null;
+        this.stemSwapCapturedPos = null;
+      }
     }
-
-    // Switching quality variants (e.g. Balanced -> Studio Max) while stems are already playing on this track
-    const swappingBetweenStemVariants = this.stemsActive && this.stemTrackId === trackId;
-    const refClockAudio = swappingBetweenStemVariants ? this.stemInstAudio : this.getActiveDeck().audio;
-    const wasPlaying = !refClockAudio.paused;
-    const capturedPos = refClockAudio.currentTime || 0;
-
-    if (swappingBetweenStemVariants && this.stemBusGain) {
-      this.stemBusGain.gain.cancelScheduledValues(ctx.currentTime);
-      this.stemBusGain.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.012);
-    }
-
-    // Prepare both stem elements in the background while original track keeps playing uninterrupted
-    this.stopStemSyncGuard();
-    this.stemVocalsAudio.pause();
-    this.stemInstAudio.pause();
-    this.stemVocalsAudio.src = vocalsUrl;
-    this.stemInstAudio.src = instrumentalUrl;
-    this.applyDeckPlaybackRate(this.stemVocalsAudio);
-    this.applyDeckPlaybackRate(this.stemInstAudio);
-    this.stemVocalsAudio.load();
-    this.stemInstAudio.load();
-
-    await Promise.all([
-      this.waitForMediaReady(this.stemVocalsAudio),
-      this.waitForMediaReady(this.stemInstAudio),
-    ]);
-
-    if (token !== this.stemSwapToken) return false;
-
-    const activeDeck = this.getActiveDeck();
-    const rate = this.getTargetPlaybackRate();
-    const initialPos = swappingBetweenStemVariants ? capturedPos : activeDeck.audio.currentTime || 0;
-    const perfBeforeSeek = performance.now();
-
-    await Promise.all([
-      this.seekMediaExact(this.stemVocalsAudio, initialPos),
-      this.seekMediaExact(this.stemInstAudio, initialPos),
-    ]);
-
-    if (token !== this.stemSwapToken) return false;
-
-    // Set requested stem mix levels before bringing stem bus up
-    const now = ctx.currentTime;
-    if (this.stemVocalsGain && this.stemInstGain && this.stemBusGain) {
-      this.stemVocalsGain.gain.cancelScheduledValues(now);
-      this.stemInstGain.gain.cancelScheduledValues(now);
-      this.stemBusGain.gain.cancelScheduledValues(now);
-      this.stemVocalsGain.gain.setValueAtTime(this.stemVocalLevel, now);
-      this.stemInstGain.gain.setValueAtTime(this.stemInstLevel, now);
-      this.stemBusGain.gain.setValueAtTime(wasPlaying ? 0.0001 : 1, now);
-    }
-
-    if (wasPlaying) {
-      // Compensate for exact milliseconds elapsed during stem seek
-      const elapsedSec = ((performance.now() - perfBeforeSeek) / 1000) * rate;
-      const livePos = swappingBetweenStemVariants
-        ? initialPos + elapsedSec
-        : activeDeck.audio.currentTime || initialPos + elapsedSec;
-      this.stemInstAudio.currentTime = livePos;
-      this.stemVocalsAudio.currentTime = livePos;
-
-      await Promise.all([
-        this.stemInstAudio.play().catch(() => {}),
-        this.stemVocalsAudio.play().catch(() => {}),
-      ]);
-
-      if (token !== this.stemSwapToken) {
-        this.stemInstAudio.pause();
-        this.stemVocalsAudio.pause();
-        return false;
-      }
-
-      // Micro-align vocals to instrumental immediately after playback lock
-      if (Math.abs(this.stemVocalsAudio.currentTime - this.stemInstAudio.currentTime) > 0.012) {
-        this.stemVocalsAudio.currentTime = this.stemInstAudio.currentTime;
-      }
-
-      const swapNow = ctx.currentTime;
-      this.stemsActive = true;
-      this.stemTrackId = trackId;
-      this.loadedStemVocalsUrl = vocalsUrl;
-      this.loadedStemInstUrl = instrumentalUrl;
-      this.startStemSyncGuard();
-      this.applyVocalCleanerToNodes();
-
-      // 25ms click-free handoff from single deck (or prior stem variant) to dual-stem bus
-      if (!swappingBetweenStemVariants && activeDeck.gain) {
-        activeDeck.gain.gain.cancelScheduledValues(swapNow);
-        activeDeck.gain.gain.setValueAtTime(1, swapNow);
-        activeDeck.gain.gain.linearRampToValueAtTime(0.0001, swapNow + 0.025);
-      }
-      if (this.stemBusGain) {
-        this.stemBusGain.gain.cancelScheduledValues(swapNow);
-        this.stemBusGain.gain.setValueAtTime(0.0001, swapNow);
-        this.stemBusGain.gain.linearRampToValueAtTime(1, swapNow + 0.025);
-      }
-
-      if (!swappingBetweenStemVariants) {
-        window.setTimeout(() => {
-          if (this.stemsActive && this.stemTrackId === trackId) {
-            activeDeck.audio.pause();
-          }
-        }, 36);
-      }
-
-      this.emitClock('play', this.stemInstAudio.currentTime || livePos, rate);
-    } else {
-      this.stemsActive = true;
-      this.stemTrackId = trackId;
-      this.loadedStemVocalsUrl = vocalsUrl;
-      this.loadedStemInstUrl = instrumentalUrl;
-      this.applyVocalCleanerToNodes();
-      if (activeDeck.gain) {
-        activeDeck.gain.gain.setValueAtTime(0, now);
-      }
-      if (this.stemBusGain) {
-        this.stemBusGain.gain.setValueAtTime(1, now);
-      }
-      this.emitClock('pause', this.stemInstAudio.currentTime || initialPos, rate);
-    }
-
-    return true;
   }
 
   public setStemMix(vocalLevel: number, instLevel: number): void {
-    this.stemVocalLevel = Math.max(0, Math.min(1, vocalLevel));
-    this.stemInstLevel = Math.max(0, Math.min(1, instLevel));
+    this.stemVocalLevel = Number.isFinite(vocalLevel) ? Math.max(0, Math.min(1, vocalLevel)) : 1.0;
+    this.stemInstLevel = Number.isFinite(instLevel) ? Math.max(0, Math.min(1, instLevel)) : 1.0;
     if (!this.ctx || !this.stemVocalsGain || !this.stemInstGain) return;
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
+    }
     const now = this.ctx.currentTime;
-    this.stemVocalsGain.gain.setTargetAtTime(this.stemVocalLevel, now, 0.015);
-    this.stemInstGain.gain.setTargetAtTime(this.stemInstLevel, now, 0.015);
+    this.safeSetTarget(this.stemVocalsGain.gain, this.stemVocalLevel, now, 0.015);
+    this.safeSetTarget(this.stemInstGain.gain, this.stemInstLevel, now, 0.015);
   }
 
   public isStemsActive(): boolean {
@@ -1071,6 +1267,9 @@ class AudioEngineImpl {
 
   public disableStems(): void {
     this.stemSwapToken++;
+    this.stemSwapInFlight = false;
+    this.stemSwapIntendedPlaying = null;
+    this.stemSwapCapturedPos = null;
     this.stopStemSyncGuard();
     this.stopVocalGateMonitor();
     this.stemsActive = false;
@@ -1087,9 +1286,15 @@ class AudioEngineImpl {
       this.stemInstAudio.removeAttribute('src');
       this.stemInstAudio.load();
     }
-    if (this.ctx && this.stemBusGain) {
-      this.stemBusGain.gain.cancelScheduledValues(this.ctx.currentTime);
-      this.stemBusGain.gain.setValueAtTime(0, this.ctx.currentTime);
+    if (this.ctx) {
+      const now = this.ctx.currentTime;
+      if (this.stemBusGain) {
+        this.safeSetValue(this.stemBusGain.gain, 0, now);
+      }
+      const activeDeck = this.getActiveDeck();
+      if (activeDeck.gain && activeDeck.loadedUrl) {
+        this.safeSetValue(activeDeck.gain.gain, 1, now);
+      }
     }
   }
 
@@ -1316,16 +1521,61 @@ class AudioEngineImpl {
     }
   }
 
+  public async loadPaused(url: string, startPosition = 0): Promise<void> {
+    if (this.stemsActive) {
+      this.disableStems();
+    }
+    this.cancelTransition();
+
+    const active = this.getActiveDeck();
+    const inactive = this.getInactiveDeck();
+    this.unloadDeck(inactive);
+
+    if (this.ctx) {
+      this.resetDeckFilter(active);
+      this.resetDeckFilter(inactive);
+      if (inactive.gain) {
+        inactive.gain.gain.cancelScheduledValues(this.ctx.currentTime);
+        inactive.gain.gain.setValueAtTime(0, this.ctx.currentTime);
+      }
+      if (active.gain) {
+        active.gain.gain.cancelScheduledValues(this.ctx.currentTime);
+        active.gain.gain.setValueAtTime(1, this.ctx.currentTime);
+      }
+    }
+
+    active.audio.pause();
+    active.audio.src = url;
+    active.loadedUrl = url;
+    this.silenceMachine.reset();
+    this.applyDeckPlaybackRate(active.audio);
+    active.audio.load();
+    this.emitClock('load', Math.max(0, startPosition), this.getTargetPlaybackRate());
+
+    if (startPosition > 0) {
+      const targetPos = Math.max(0, startPosition);
+      active.audio.addEventListener(
+        'loadedmetadata',
+        () => {
+          const maxPos = Math.max(0, (active.audio.duration || targetPos) - 0.1);
+          active.audio.currentTime = Math.min(targetPos, maxPos);
+          this.emitClock('seeked', active.audio.currentTime, this.getTargetPlaybackRate());
+        },
+        { once: true }
+      );
+    }
+  }
+
   private async transitionFromStemsTo(nextUrl: string, startPosition = 0): Promise<void> {
     const ctx = this.ensureGraph();
     this.cancelTransition();
+    const txToken = ++this.transitionToken;
 
     const incoming = this.getActiveDeck();
     const inactive = this.getInactiveDeck();
     this.unloadDeck(inactive);
     if (inactive.gain) {
-      inactive.gain.gain.cancelScheduledValues(ctx.currentTime);
-      inactive.gain.gain.setValueAtTime(0, ctx.currentTime);
+      this.safeSetValue(inactive.gain.gain, 0, ctx.currentTime);
     }
 
     const durSec = Math.max(0.5, Math.min(12, this.transitionLengthSec));
@@ -1352,18 +1602,39 @@ class AudioEngineImpl {
     this.emitClock('load', startPosition, this.getTargetPlaybackRate());
     const now = ctx.currentTime;
 
-    incoming.gain?.gain.cancelScheduledValues(now);
-    incoming.gain?.gain.setValueCurveAtTime(fadeIn, now, durSec);
-
-    if (this.stemBusGain) {
-      this.stemBusGain.gain.cancelScheduledValues(now);
-      this.stemBusGain.gain.setValueCurveAtTime(fadeOut, now, durSec);
+    try {
+      if (incoming.gain) {
+        this.safeScheduleCurve(incoming.gain.gain, fadeIn, now, durSec);
+      }
+      if (this.stemBusGain) {
+        this.safeScheduleCurve(this.stemBusGain.gain, fadeOut, now, durSec);
+      }
+      await incoming.audio.play().catch(() => {});
+    } catch {
+      this.isTransitioning = false;
+      if (incoming.gain) this.safeSetValue(incoming.gain.gain, 1, ctx.currentTime);
+      if (this.stemBusGain) this.safeSetValue(this.stemBusGain.gain, 0, ctx.currentTime);
+      await incoming.audio.play().catch(() => {});
+      return;
     }
 
-    await incoming.audio.play().catch(() => {});
-
     this.transitionTimer = window.setTimeout(() => {
-      this.disableStems();
+      if (txToken !== this.transitionToken) return;
+      if (!this.stemsActive) {
+        this.stemVocalsAudio.pause();
+        this.stemInstAudio.pause();
+        if (this.stemVocalsAudio.getAttribute('src')) {
+          this.stemVocalsAudio.removeAttribute('src');
+          this.stemVocalsAudio.load();
+        }
+        if (this.stemInstAudio.getAttribute('src')) {
+          this.stemInstAudio.removeAttribute('src');
+          this.stemInstAudio.load();
+        }
+        if (this.ctx && this.stemBusGain) {
+          this.safeSetValue(this.stemBusGain.gain, 0, this.ctx.currentTime);
+        }
+      }
       this.isTransitioning = false;
       this.transitionTimer = null;
     }, durSec * 1000 + 140);
@@ -1372,6 +1643,7 @@ class AudioEngineImpl {
   private async transitionTo(nextUrl: string, startPosition = 0): Promise<void> {
     const ctx = this.ensureGraph();
     this.cancelTransition();
+    const txToken = ++this.transitionToken;
 
     const outgoing = this.getActiveDeck();
     const incoming = this.getInactiveDeck();
@@ -1393,76 +1665,107 @@ class AudioEngineImpl {
     this.emitClock('load', startPosition, this.getTargetPlaybackRate());
     const now = ctx.currentTime;
 
-    if (style === 'crossfade') {
-      const { fadeIn, fadeOut } = createEqualPowerCurves(128);
-      incoming.gain?.gain.cancelScheduledValues(now);
-      incoming.gain?.gain.setValueCurveAtTime(fadeIn, now, durSec);
-
-      outgoing.gain?.gain.cancelScheduledValues(now);
-      outgoing.gain?.gain.setValueCurveAtTime(fadeOut, now, durSec);
-      await incoming.audio.play().catch(() => {});
-    } else if (style === 'vinyl-brake') {
-      const startRate = outgoing.audio.playbackRate || 1;
-      const steps = 16;
-      const stepMs = Math.max(40, Math.floor((Math.min(durSec, 3.2) * 1000) / steps));
-      let step = 0;
-      outgoing.audio.preservesPitch = false;
-      (outgoing.audio as HTMLAudioElement & { webkitPreservesPitch?: boolean }).webkitPreservesPitch = false;
-
-      this.brakeInterval = window.setInterval(() => {
-        step++;
-        const p = Math.min(1, step / steps);
-        outgoing.audio.playbackRate = Math.max(0.14, startRate * (1 - p * 0.86));
-        if (outgoing.gain) {
-          outgoing.gain.gain.setTargetAtTime(Math.max(0.001, 1 - p), ctx.currentTime, 0.04);
-        }
-        if (step >= steps && this.brakeInterval !== null) {
-          window.clearInterval(this.brakeInterval);
-          this.brakeInterval = null;
-        }
-      }, stepMs);
-
-      const startIncomingDelay = Math.min(durSec * 650, 1800);
-      window.setTimeout(() => {
-        if (!this.isTransitioning) return;
+    try {
+      if (style === 'crossfade') {
+        const { fadeIn, fadeOut } = createEqualPowerCurves(128);
         if (incoming.gain) {
-          incoming.gain.gain.setValueAtTime(0.01, ctx.currentTime);
-          incoming.gain.gain.linearRampToValueAtTime(1, ctx.currentTime + 0.35);
+          this.safeScheduleCurve(incoming.gain.gain, fadeIn, now, durSec);
         }
-        void incoming.audio.play().catch(() => {});
-      }, startIncomingDelay);
-    } else if (style === 'echo-out') {
-      // Wash wet reverb high as outgoing fades, then return to user reverb setting
-      this.applyReverbToNodes(Math.max(0.82, this.getEffectiveWetMix()));
-      outgoing.gain?.gain.setValueAtTime(1, now);
-      outgoing.gain?.gain.exponentialRampToValueAtTime(0.001, now + durSec * 0.72);
-      incoming.gain?.gain.setValueAtTime(0.001, now);
-      incoming.gain?.gain.setValueAtTime(0.001, now + durSec * 0.35);
-      incoming.gain?.gain.linearRampToValueAtTime(1, now + durSec);
-      await incoming.audio.play().catch(() => {});
-    } else if (style === 'dj-filter') {
-      outgoing.filter?.frequency.setValueAtTime(20000, now);
-      outgoing.filter?.frequency.exponentialRampToValueAtTime(220, now + durSec * 0.85);
-      outgoing.gain?.gain.setValueAtTime(1, now);
-      outgoing.gain?.gain.linearRampToValueAtTime(0.001, now + durSec);
+        if (outgoing.gain) {
+          this.safeScheduleCurve(outgoing.gain.gain, fadeOut, now, durSec);
+        }
+        await incoming.audio.play().catch(() => {});
+      } else if (style === 'vinyl-brake') {
+        const startRate = outgoing.audio.playbackRate || 1;
+        const steps = 16;
+        const stepMs = Math.max(40, Math.floor((Math.min(durSec, 3.2) * 1000) / steps));
+        let step = 0;
+        outgoing.audio.preservesPitch = false;
+        (outgoing.audio as HTMLAudioElement & { webkitPreservesPitch?: boolean }).webkitPreservesPitch = false;
 
-      incoming.filter?.frequency.setValueAtTime(260, now);
-      incoming.filter?.frequency.exponentialRampToValueAtTime(20000, now + durSec);
-      incoming.gain?.gain.setValueAtTime(0.001, now);
-      incoming.gain?.gain.linearRampToValueAtTime(1, now + durSec);
-      await incoming.audio.play().catch(() => {});
-    } else if (style === 'dip-fade') {
-      const half = durSec * 0.5;
-      outgoing.gain?.gain.setValueAtTime(1, now);
-      outgoing.gain?.gain.linearRampToValueAtTime(0.001, now + half);
+        this.brakeInterval = window.setInterval(() => {
+          if (txToken !== this.transitionToken) {
+            if (this.brakeInterval !== null) {
+              window.clearInterval(this.brakeInterval);
+              this.brakeInterval = null;
+            }
+            return;
+          }
+          step++;
+          const p = Math.min(1, step / steps);
+          outgoing.audio.playbackRate = Math.max(0.14, startRate * (1 - p * 0.86));
+          if (outgoing.gain) {
+            this.safeSetTarget(outgoing.gain.gain, Math.max(0.001, 1 - p), ctx.currentTime, 0.04);
+          }
+          if (step >= steps && this.brakeInterval !== null) {
+            window.clearInterval(this.brakeInterval);
+            this.brakeInterval = null;
+          }
+        }, stepMs);
 
-      incoming.gain?.gain.setValueAtTime(0.001, now);
-      incoming.gain?.gain.setValueAtTime(0.001, now + half);
-      incoming.gain?.gain.linearRampToValueAtTime(1, now + durSec);
+        const startIncomingDelay = Math.min(durSec * 650, 1800);
+        window.setTimeout(() => {
+          if (txToken !== this.transitionToken || !this.isTransitioning) return;
+          if (incoming.gain) {
+            this.safeSetValue(incoming.gain.gain, 0.01, ctx.currentTime);
+            incoming.gain.gain.linearRampToValueAtTime(1, ctx.currentTime + 0.35);
+          }
+          void incoming.audio.play().catch(() => {});
+        }, startIncomingDelay);
+      } else if (style === 'echo-out') {
+        // Wash wet reverb high as outgoing fades, then return to user reverb setting
+        this.applyReverbToNodes(Math.max(0.82, this.getEffectiveWetMix()));
+        if (outgoing.gain) {
+          this.safeSetValue(outgoing.gain.gain, 1, now);
+          outgoing.gain.gain.exponentialRampToValueAtTime(0.001, now + durSec * 0.72);
+        }
+        if (incoming.gain) {
+          this.safeSetValue(incoming.gain.gain, 0.001, now);
+          incoming.gain.gain.setValueAtTime(0.001, now + durSec * 0.35);
+          incoming.gain.gain.linearRampToValueAtTime(1, now + durSec);
+        }
+        await incoming.audio.play().catch(() => {});
+      } else if (style === 'dj-filter') {
+        if (outgoing.filter) {
+          this.safeSetValue(outgoing.filter.frequency, 20000, now);
+          outgoing.filter.frequency.exponentialRampToValueAtTime(220, now + durSec * 0.85);
+        }
+        if (outgoing.gain) {
+          this.safeSetValue(outgoing.gain.gain, 1, now);
+          outgoing.gain.gain.linearRampToValueAtTime(0.001, now + durSec);
+        }
+        if (incoming.filter) {
+          this.safeSetValue(incoming.filter.frequency, 260, now);
+          incoming.filter.frequency.exponentialRampToValueAtTime(20000, now + durSec);
+        }
+        if (incoming.gain) {
+          this.safeSetValue(incoming.gain.gain, 0.001, now);
+          incoming.gain.gain.linearRampToValueAtTime(1, now + durSec);
+        }
+        await incoming.audio.play().catch(() => {});
+      } else if (style === 'dip-fade') {
+        const half = durSec * 0.5;
+        if (outgoing.gain) {
+          this.safeSetValue(outgoing.gain.gain, 1, now);
+          outgoing.gain.gain.linearRampToValueAtTime(0.001, now + half);
+        }
+        if (incoming.gain) {
+          this.safeSetValue(incoming.gain.gain, 0.001, now);
+          incoming.gain.gain.setValueAtTime(0.001, now + half);
+          incoming.gain.gain.linearRampToValueAtTime(1, now + durSec);
+        }
+        await incoming.audio.play().catch(() => {});
+      }
+    } catch {
+      this.isTransitioning = false;
+      this.unloadDeck(outgoing);
+      if (incoming.gain) this.safeSetValue(incoming.gain.gain, 1, ctx.currentTime);
       await incoming.audio.play().catch(() => {});
+      return;
     }
 
     this.transitionTimer = window.setTimeout(() => {
+      if (txToken !== this.transitionToken) return;
       this.unloadDeck(outgoing);
       this.resetDeckFilter(outgoing);
       this.resetDeckFilter(incoming);
@@ -1474,6 +1777,7 @@ class AudioEngineImpl {
   }
 
   private cancelTransition(): void {
+    this.transitionToken++;
     if (this.transitionTimer !== null) {
       window.clearTimeout(this.transitionTimer);
       this.transitionTimer = null;
@@ -1510,23 +1814,66 @@ class AudioEngineImpl {
 
   public async play(): Promise<void> {
     const ctx = this.ensureGraph();
-    if (ctx.state === 'suspended') {
+    if (ctx.state !== 'running') {
       await ctx.resume().catch(() => {});
     }
-    if (this.stemsActive) {
-      const pos = this.stemInstAudio.currentTime || 0;
-      this.stemVocalsAudio.currentTime = pos;
-      await Promise.all([
-        this.stemInstAudio.play().catch((err) => {
-          this.callbacks.onError?.(err instanceof Error ? err.message : 'Play failed');
-        }),
-        this.stemVocalsAudio.play().catch(() => {}),
-      ]);
-      return;
+    const now = ctx.currentTime;
+    if (this.masterGain) {
+      const targetVol = this.muted ? 0 : this.volume * this.fadeMultiplier;
+      this.safeSetTarget(this.masterGain.gain, targetVol, now, 0.015);
     }
+    if (!this.vocalCleaner.enabled && this.vocalGateGainNode) {
+      this.safeSetValue(this.vocalGateGainNode.gain, 1, now);
+    }
+
+    if (this.stemsActive) {
+      if (!this.stemInstAudio.getAttribute('src')) {
+        // Stem element lost its source; recover cleanly to primary deck
+        this.disableStems();
+      } else {
+        if (this.stemBusGain) this.safeSetTarget(this.stemBusGain.gain, 1, now, 0.015);
+        if (this.stemVocalsGain) this.safeSetTarget(this.stemVocalsGain.gain, this.stemVocalLevel, now, 0.015);
+        if (this.stemInstGain) this.safeSetTarget(this.stemInstGain.gain, this.stemInstLevel, now, 0.015);
+        const activeDeck = this.getActiveDeck();
+        if (activeDeck.gain) this.safeSetValue(activeDeck.gain.gain, 0, now);
+
+        const pos = this.stemInstAudio.currentTime || 0;
+        if (this.stemVocalsAudio.getAttribute('src')) {
+          try {
+            this.stemVocalsAudio.currentTime = pos;
+          } catch {
+            // ignore
+          }
+        }
+        try {
+          await Promise.all([
+            this.stemInstAudio.play(),
+            this.stemVocalsAudio.getAttribute('src')
+              ? this.stemVocalsAudio.play().catch(() => {})
+              : Promise.resolve(),
+          ]);
+          return;
+        } catch (err) {
+          const isAbort = err instanceof DOMException && err.name === 'AbortError';
+          if (isAbort) return;
+          // Auto-recover to original track instead of leaving playback permanently dead
+          this.recoverToActiveDeckAfterStemError(true, pos);
+          this.callbacks.onError?.(err instanceof Error ? err.message : 'Stem play failed; switched to original audio.');
+          return;
+        }
+      }
+    }
+
     const active = this.getActiveDeck();
     if (!active.loadedUrl) return;
+    if (active.gain && !this.isTransitioning) {
+      this.safeSetTarget(active.gain.gain, 1, now, 0.015);
+    }
+    if (this.stemBusGain && !this.isTransitioning) {
+      this.safeSetValue(this.stemBusGain.gain, 0, now);
+    }
     await active.audio.play().catch((err) => {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
       this.callbacks.onError?.(err instanceof Error ? err.message : 'Play failed');
     });
   }

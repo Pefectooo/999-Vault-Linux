@@ -866,6 +866,44 @@ export const SettingsView: React.FC = () => {
                   ))}
                 </div>
               )}
+
+              {/* Live Folder Watcher */}
+              <div className="pt-3 border-t border-[var(--border-subtle)] flex items-start justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-bold text-white">Live Folder Watcher</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold font-mono tabular-nums ${
+                        settings.watcherStatus.enabled && settings.watcherStatus.watchingCount > 0
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-white/[0.08] text-[var(--text-muted)]'
+                      }`}
+                    >
+                      {!vaultApi.isElectron
+                        ? 'Desktop only'
+                        : settings.watcherStatus.enabled && settings.watcherStatus.watchingCount > 0
+                          ? `Watching ${settings.watcherStatus.watchingCount} dir${settings.watcherStatus.watchingCount === 1 ? '' : 's'}`
+                          : settings.folderWatcherEnabled
+                            ? 'Idle'
+                            : 'Paused'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[var(--text-muted)] max-w-xl">
+                    Automatically imports newly dropped audio files and removes deleted files from your watched folders without requiring a full rescan.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label="Toggle live folder watcher"
+                  aria-checked={settings.folderWatcherEnabled}
+                  onClick={() => void settings.setFolderWatcherEnabled(!settings.folderWatcherEnabled)}
+                  className={`w-11 h-6 rounded-full relative transition shrink-0 ${settings.folderWatcherEnabled ? '' : 'bg-white/20'}`}
+                  style={settings.folderWatcherEnabled ? { background: 'var(--accent)' } : undefined}
+                >
+                  <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white transition-transform ${settings.folderWatcherEnabled ? 'left-[22px]' : 'left-0.5'}`} />
+                </button>
+              </div>
             </section>
 
             {/* Batch Sync & Auto-Tagging */}
@@ -1917,6 +1955,53 @@ export const SettingsView: React.FC = () => {
                 <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white transition-transform ${settings.silenceTrimmerEnabled ? 'left-[22px]' : 'left-0.5'}`} />
               </button>
             </div>
+          </section>
+
+          <section className="vault-glass rounded-2xl border p-6 space-y-4">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2 className="text-base font-bold text-white flex items-center gap-2">
+                  <RotateCcw size={16} style={{ color: 'var(--accent)' }} />
+                  <span>Resume Playback Session on Launch</span>
+                </h2>
+                <p className="text-xs text-[var(--text-muted)] mt-0.5 max-w-xl">
+                  Automatically restores your last played track, exact timestamp, Up Next queue, shuffle, and repeat mode when reopening 999 Vault.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-label="Resume playback session on launch"
+                aria-checked={settings.resumeSessionOnLaunch}
+                onClick={() => settings.setResumeSessionOnLaunch(!settings.resumeSessionOnLaunch)}
+                className={`w-11 h-6 rounded-full relative transition shrink-0 ${settings.resumeSessionOnLaunch ? '' : 'bg-white/20'}`}
+                style={settings.resumeSessionOnLaunch ? { background: 'var(--accent)' } : undefined}
+              >
+                <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white transition-transform ${settings.resumeSessionOnLaunch ? 'left-[22px]' : 'left-0.5'}`} />
+              </button>
+            </div>
+
+            {settings.resumeSessionOnLaunch && (
+              <div className="pt-3 border-t border-[var(--border-subtle)] flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-xs font-semibold text-white">Auto-Play Immediately on Restore</div>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    When disabled (recommended), the restored track opens paused at your exact saved timestamp.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label="Auto-play on session resume"
+                  aria-checked={settings.autoPlayOnResume}
+                  onClick={() => settings.setAutoPlayOnResume(!settings.autoPlayOnResume)}
+                  className={`w-11 h-6 rounded-full relative transition shrink-0 ${settings.autoPlayOnResume ? '' : 'bg-white/20'}`}
+                  style={settings.autoPlayOnResume ? { background: 'var(--accent)' } : undefined}
+                >
+                  <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white transition-transform ${settings.autoPlayOnResume ? 'left-[22px]' : 'left-0.5'}`} />
+                </button>
+              </div>
+            )}
           </section>
           </>
         )}
