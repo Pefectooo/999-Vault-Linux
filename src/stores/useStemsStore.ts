@@ -20,6 +20,25 @@ export interface StemCacheEntry {
   vocalsUrl: string;
   instrumentalUrl: string;
   modelFilename?: string;
+  performanceMode: StemPerformanceMode;
+}
+
+const QUALITY_PREFERENCE: StemPerformanceMode[] = ['studio', 'balanced', 'fast'];
+
+export function formatPerformanceModeLabel(mode: StemPerformanceMode | null | undefined): string {
+  if (mode === 'studio') return 'Studio Max';
+  if (mode === 'balanced') return 'Zbalansowany';
+  return 'Szybki';
+}
+
+function pickBestVariant(
+  variants: Partial<Record<StemPerformanceMode, StemCacheEntry>> | undefined
+): StemCacheEntry | null {
+  if (!variants) return null;
+  for (const m of QUALITY_PREFERENCE) {
+    if (variants[m]) return variants[m]!;
+  }
+  return null;
 }
 
 interface StemsState {
@@ -28,9 +47,11 @@ interface StemsState {
   setupProgress: StemsSetupProgress;
   jobsByTrackId: Record<string, StemsJobProgress>;
   readyByTrackId: Record<string, StemCacheEntry>;
+  variantsByTrackId: Record<string, Partial<Record<StemPerformanceMode, StemCacheEntry>>>;
 
   // Currently active dual-stem playback state
   activeTrackId: string | null;
+  activePerformanceMode: StemPerformanceMode | null;
   stemsActive: boolean;
   mode: StemPlaybackMode;
   vocalLevel: number; // 0.0 to 1.0 (Apple Music Sing style)
@@ -45,10 +66,18 @@ interface StemsState {
   setPerformanceMode: (mode: StemPerformanceMode) => Promise<void>;
   clearCache: () => Promise<number>;
 
-  checkTrackCached: (track: AudioTrack) => Promise<StemCacheEntry | null>;
+  checkTrackCached: (
+    track: AudioTrack,
+    preferredMode?: StemPerformanceMode
+  ) => Promise<StemCacheEntry | null>;
   separateAndActivateTrack: (
     track: AudioTrack,
-    initialMode?: StemPlaybackMode
+    initialMode?: StemPlaybackMode,
+    performanceModeOverride?: StemPerformanceMode
+  ) => Promise<StemCacheEntry | null>;
+  switchOrGenerateQuality: (
+    track: AudioTrack,
+    targetPerfMode: StemPerformanceMode
   ) => Promise<StemCacheEntry | null>;
   cancelSeparation: (trackId?: string) => Promise<void>;
   activateCachedForTrack: (
@@ -78,8 +107,10 @@ export const useStemsStore = create<StemsState>((set, get) => ({
   },
   jobsByTrackId: {},
   readyByTrackId: {},
+  variantsByTrackId: {},
 
   activeTrackId: null,
+  activePerformanceMode: null,
   stemsActive: false,
   mode: 'full',
   vocalLevel: 1.0,
@@ -95,8 +126,10 @@ export const useStemsStore = create<StemsState>((set, get) => ({
         set((state) => {
           const nextJobs = { ...state.jobsByTrackId, [job.trackId]: job };
           const nextReady = { ...state.readyByTrackId };
+          const nextVariants = { ...state.variantsByTrackId };
           if (job.status === 'ready' && job.vocalsPath && job.instrumentalPath && job.vocalsUrl && job.instrumentalUrl) {
-            nextReady[job.trackId] = {
+            const perfMode: StemPerformanceMode = job.performanceMode ?? state.status?.performanceMode ?? 'fast';
+            const entry: StemCacheEntry = {
               trackId: job.trackId,
               trackHash: job.trackHash ?? '',
               vocalsPath: job.vocalsPath,
@@ -104,9 +137,15 @@ export const useStemsStore = create<StemsState>((set, get) => ({
               vocalsUrl: job.vocalsUrl,
               instrumentalUrl: job.instrumentalUrl,
               modelFilename: job.modelFilename,
+              performanceMode: perfMode,
+            };
+            nextReady[job.trackId] = entry;
+            nextVariants[job.trackId] = {
+              ...(nextVariants[job.trackId] ?? {}),
+              [perfMode]: entry,
             };
           }
-          return { jobsByTrackId: nextJobs, readyByTrackId: nextReady };
+          return { jobsByTrackId: nextJobs, readyByTrackId: nextReady, variantsByTrackId: nextVariants };
         });
       });
     }
@@ -171,7 +210,7 @@ export const useStemsStore = create<StemsState>((set, get) => ({
 
   setSelectedModel: async (modelFilename) => {
     const status = await vaultApi.stems.setConfig({ selectedModel: modelFilename });
-    set({ status, readyByTrackId: {} });
+    set({ status, readyByTrackId: {}, variantsByTrackId: {} });
   },
 
   setCacheLimitGb: async (gb) => {
@@ -191,8 +230,10 @@ export const useStemsStore = create<StemsState>((set, get) => ({
     set({
       status: res.status,
       readyByTrackId: {},
+      variantsByTrackId: {},
       stemsActive: false,
       activeTrackId: null,
+      activePerformanceMode: null,
       mode: 'full',
       vocalLevel: 1.0,
       instLevel: 1.0,
@@ -201,13 +242,36 @@ export const useStemsStore = create<StemsState>((set, get) => ({
     return res.freedBytes;
   },
 
-  checkTrackCached: async (track) => {
-    const existing = get().readyByTrackId[track.id];
-    if (existing) return existing;
+  checkTrackCached: async (track, preferredMode) => {
     const modelFilename = get().status?.selectedModel;
-    const res = await vaultApi.stems.checkCached(track.filePath, track.fileSize, track.mtimeMs, modelFilename);
+    const res = await vaultApi.stems.checkCached(
+      track.filePath,
+      track.fileSize,
+      track.mtimeMs,
+      modelFilename,
+      preferredMode
+    );
+
+    const variantsMap: Partial<Record<StemPerformanceMode, StemCacheEntry>> = {};
+    if (Array.isArray(res.availableModes)) {
+      for (const v of res.availableModes) {
+        variantsMap[v.performanceMode] = {
+          trackId: track.id,
+          trackHash: v.trackHash,
+          vocalsPath: v.vocalsPath,
+          instrumentalPath: v.instrumentalPath,
+          vocalsUrl: v.vocalsUrl,
+          instrumentalUrl: v.instrumentalUrl,
+          modelFilename: v.modelFilename,
+          performanceMode: v.performanceMode,
+        };
+      }
+    }
+
+    let primary: StemCacheEntry | null = null;
     if (res.cached && res.vocalsPath && res.instrumentalPath && res.vocalsUrl && res.instrumentalUrl) {
-      const entry: StemCacheEntry = {
+      const perfMode = res.performanceMode ?? preferredMode ?? get().status?.performanceMode ?? 'fast';
+      primary = {
         trackId: track.id,
         trackHash: res.trackHash,
         vocalsPath: res.vocalsPath,
@@ -215,13 +279,29 @@ export const useStemsStore = create<StemsState>((set, get) => ({
         vocalsUrl: res.vocalsUrl,
         instrumentalUrl: res.instrumentalUrl,
         modelFilename: res.modelFilename,
+        performanceMode: perfMode,
       };
-      set((s) => ({
-        readyByTrackId: { ...s.readyByTrackId, [track.id]: entry },
-      }));
-      return entry;
+      variantsMap[perfMode] = primary;
     }
-    return null;
+
+    const fallbackBest = primary ?? pickBestVariant(variantsMap);
+    set((s) => {
+      const nextVariants = { ...s.variantsByTrackId, [track.id]: variantsMap };
+      const nextReady = { ...s.readyByTrackId };
+      if (fallbackBest) {
+        // Keep active variant as readyByTrackId if user already switched to one on this track
+        const activeVariant =
+          s.stemsActive && s.activeTrackId === track.id && s.activePerformanceMode
+            ? variantsMap[s.activePerformanceMode]
+            : undefined;
+        nextReady[track.id] = activeVariant ?? fallbackBest;
+      } else {
+        delete nextReady[track.id];
+      }
+      return { variantsByTrackId: nextVariants, readyByTrackId: nextReady };
+    });
+
+    return primary;
   },
 
   activateCachedForTrack: async (trackId, entry, mode = 'full', vocalLevelOverride) => {
@@ -246,34 +326,51 @@ export const useStemsStore = create<StemsState>((set, get) => ({
       instLevel
     );
     if (ok) {
-      set({
+      set((s) => ({
         activeTrackId: trackId,
+        activePerformanceMode: entry.performanceMode,
         stemsActive: true,
         mode,
         vocalLevel,
         instLevel,
-      });
+        readyByTrackId: { ...s.readyByTrackId, [trackId]: entry },
+        variantsByTrackId: {
+          ...s.variantsByTrackId,
+          [trackId]: {
+            ...(s.variantsByTrackId[trackId] ?? {}),
+            [entry.performanceMode]: entry,
+          },
+        },
+      }));
     }
     return ok;
   },
 
-  separateAndActivateTrack: async (track, initialMode = 'instrumental') => {
+  separateAndActivateTrack: async (track, initialMode = 'instrumental', performanceModeOverride) => {
     const pushToast = useUIStore.getState().pushToast;
     const pushHudToast = useUIStore.getState().pushHudToast;
 
-    // 1. Instant cache hit?
-    const cached = await get().checkTrackCached(track);
-    if (cached) {
+    const status = get().status ?? (await get().refreshStatus());
+    const targetPerfMode: StemPerformanceMode = performanceModeOverride ?? status.performanceMode ?? 'fast';
+    const perfLabel = formatPerformanceModeLabel(targetPerfMode);
+
+    // 1. Check if this EXACT quality mode is already cached
+    const cachedExact =
+      get().variantsByTrackId[track.id]?.[targetPerfMode] ??
+      (await get().checkTrackCached(track, targetPerfMode));
+    if (cachedExact) {
       const currentTrackId = usePlayerStore.getState().currentTrackId;
       if (currentTrackId === track.id) {
-        await get().activateCachedForTrack(track.id, cached, initialMode);
-        pushHudToast('AI Stems Ready', 'Loaded instantly from cache', 'success');
+        const wasActive = get().stemsActive && get().activeTrackId === track.id;
+        const nextMixMode = wasActive ? get().mode : initialMode;
+        const nextVocal = wasActive ? get().vocalLevel : undefined;
+        await get().activateCachedForTrack(track.id, cachedExact, nextMixMode, nextVocal);
+        pushHudToast(`AI Stems · ${perfLabel}`, 'Załadowano natychmiast z cache', 'success');
       }
-      return cached;
+      return cachedExact;
     }
 
     // 2. Ensure engine installed
-    const status = get().status ?? (await get().refreshStatus());
     if (!status.installed) {
       pushToast(
         'Silnik AI wymaga instalacji',
@@ -284,7 +381,7 @@ export const useStemsStore = create<StemsState>((set, get) => ({
       return null;
     }
 
-    // 3. Kick off non-blocking background separation (music keeps playing normally!)
+    // 3. Kick off non-blocking background separation (music & any existing stems keep playing!)
     set((s) => ({
       jobsByTrackId: {
         ...s.jobsByTrackId,
@@ -292,7 +389,8 @@ export const useStemsStore = create<StemsState>((set, get) => ({
           trackId: track.id,
           status: 'loading-model',
           pct: 2,
-          stage: 'Separating Vocals...',
+          stage: `Separating (${perfLabel})...`,
+          performanceMode: targetPerfMode,
         },
       },
     }));
@@ -303,6 +401,7 @@ export const useStemsStore = create<StemsState>((set, get) => ({
       fileSize: track.fileSize,
       mtimeMs: track.mtimeMs,
       modelFilename: status.selectedModel,
+      performanceMode: targetPerfMode,
     });
 
     if (
@@ -312,6 +411,7 @@ export const useStemsStore = create<StemsState>((set, get) => ({
       result.vocalsUrl &&
       result.instrumentalUrl
     ) {
+      const resolvedPerf = result.performanceMode ?? targetPerfMode;
       const entry: StemCacheEntry = {
         trackId: track.id,
         trackHash: result.trackHash ?? '',
@@ -320,9 +420,17 @@ export const useStemsStore = create<StemsState>((set, get) => ({
         vocalsUrl: result.vocalsUrl,
         instrumentalUrl: result.instrumentalUrl,
         modelFilename: result.modelFilename,
+        performanceMode: resolvedPerf,
       };
       set((s) => ({
         readyByTrackId: { ...s.readyByTrackId, [track.id]: entry },
+        variantsByTrackId: {
+          ...s.variantsByTrackId,
+          [track.id]: {
+            ...(s.variantsByTrackId[track.id] ?? {}),
+            [resolvedPerf]: entry,
+          },
+        },
         jobsByTrackId: { ...s.jobsByTrackId, [track.id]: result },
       }));
       void get().refreshStatus();
@@ -330,8 +438,15 @@ export const useStemsStore = create<StemsState>((set, get) => ({
       // Seamless millisecond hot-swap if this track is STILL the active track
       if (usePlayerStore.getState().currentTrackId === track.id) {
         try {
-          await get().activateCachedForTrack(track.id, entry, initialMode);
-          pushHudToast('AI Vocal Isolator Ready', 'Switched seamlessly to 2-stem sync', 'success');
+          const wasActive = get().stemsActive && get().activeTrackId === track.id;
+          const nextMixMode = wasActive ? get().mode : initialMode;
+          const nextVocal = wasActive ? get().vocalLevel : undefined;
+          await get().activateCachedForTrack(track.id, entry, nextMixMode, nextVocal);
+          pushHudToast(
+            `AI Stems · ${formatPerformanceModeLabel(resolvedPerf)}`,
+            'Przełączono płynnie na zsynchronizowane ścieżki',
+            'success'
+          );
         } catch (err) {
           pushToast(
             'Stem sync error',
@@ -340,7 +455,7 @@ export const useStemsStore = create<StemsState>((set, get) => ({
           );
         }
       } else {
-        pushToast('AI Stems Ready (Cached)', track.title, 'success');
+        pushToast(`AI Stems Ready (${formatPerformanceModeLabel(resolvedPerf)})`, track.title, 'success');
       }
       return entry;
     }
@@ -349,6 +464,27 @@ export const useStemsStore = create<StemsState>((set, get) => ({
       pushToast('Separacja nie powiodła się', result.error ?? 'Sprawdź Settings → AI Stems.', 'error');
     }
     return null;
+  },
+
+  switchOrGenerateQuality: async (track, targetPerfMode) => {
+    const state = get();
+    const isCurrentActive = state.stemsActive && state.activeTrackId === track.id;
+    if (isCurrentActive && state.activePerformanceMode === targetPerfMode) {
+      return state.variantsByTrackId[track.id]?.[targetPerfMode] ?? state.readyByTrackId[track.id] ?? null;
+    }
+
+    const existing = state.variantsByTrackId[track.id]?.[targetPerfMode];
+    if (existing) {
+      const nextMixMode = isCurrentActive ? state.mode : 'instrumental';
+      const nextVocal = isCurrentActive ? state.vocalLevel : undefined;
+      await get().activateCachedForTrack(track.id, existing, nextMixMode, nextVocal);
+      useUIStore
+        .getState()
+        .pushHudToast(`AI Stems · ${formatPerformanceModeLabel(targetPerfMode)}`, 'Przełączono natychmiast z cache', 'success');
+      return existing;
+    }
+
+    return get().separateAndActivateTrack(track, isCurrentActive ? state.mode : 'instrumental', targetPerfMode);
   },
 
   cancelSeparation: async (trackId) => {
@@ -393,6 +529,7 @@ export const useStemsStore = create<StemsState>((set, get) => ({
     if (get().activeTrackId !== nextTrackId) {
       set({
         activeTrackId: null,
+        activePerformanceMode: null,
         stemsActive: false,
         mode: 'full',
         vocalLevel: 1.0,
@@ -403,7 +540,14 @@ export const useStemsStore = create<StemsState>((set, get) => ({
 
   exportTrackStem: async (track, stemKind) => {
     const pushToast = useUIStore.getState().pushToast;
-    let entry = await get().checkTrackCached(track);
+    const state = get();
+    const activeForTrack =
+      state.stemsActive && state.activeTrackId === track.id && state.activePerformanceMode
+        ? state.variantsByTrackId[track.id]?.[state.activePerformanceMode]
+        : undefined;
+    let entry: StemCacheEntry | null =
+      activeForTrack ?? state.readyByTrackId[track.id] ?? (await get().checkTrackCached(track));
+
     if (!entry) {
       const status = get().status ?? (await get().refreshStatus());
       if (!status.installed) {
@@ -415,9 +559,10 @@ export const useStemsStore = create<StemsState>((set, get) => ({
         useUIStore.getState().setSettingsTab('ai-stems');
         return null;
       }
+      const targetPerfMode = status.performanceMode ?? 'fast';
       pushToast(
         'Separowanie utworu do eksportu...',
-        `${track.title} (${stemKind === 'vocals' ? 'Wokal' : 'Instrumental'})`,
+        `${track.title} (${stemKind === 'vocals' ? 'Wokal' : 'Instrumental'} · ${formatPerformanceModeLabel(targetPerfMode)})`,
         'info'
       );
       const res = await vaultApi.stems.separate({
@@ -426,6 +571,7 @@ export const useStemsStore = create<StemsState>((set, get) => ({
         fileSize: track.fileSize,
         mtimeMs: track.mtimeMs,
         modelFilename: status.selectedModel,
+        performanceMode: targetPerfMode,
       });
       if (
         res.status !== 'ready' ||
@@ -439,6 +585,7 @@ export const useStemsStore = create<StemsState>((set, get) => ({
         }
         return null;
       }
+      const resolvedPerf = res.performanceMode ?? targetPerfMode;
       entry = {
         trackId: track.id,
         trackHash: res.trackHash ?? '',
@@ -447,15 +594,27 @@ export const useStemsStore = create<StemsState>((set, get) => ({
         vocalsUrl: res.vocalsUrl,
         instrumentalUrl: res.instrumentalUrl,
         modelFilename: res.modelFilename,
+        performanceMode: resolvedPerf,
       };
       set((s) => ({
         readyByTrackId: { ...s.readyByTrackId, [track.id]: entry! },
+        variantsByTrackId: {
+          ...s.variantsByTrackId,
+          [track.id]: {
+            ...(s.variantsByTrackId[track.id] ?? {}),
+            [resolvedPerf]: entry!,
+          },
+        },
       }));
       void get().refreshStatus();
     }
 
     const srcPath = stemKind === 'vocals' ? entry.vocalsPath : entry.instrumentalPath;
-    const suffix = stemKind === 'vocals' ? ' (Acapella - Vocals)' : ' (Instrumental)';
+    const qualitySuffix = entry.performanceMode === 'studio' ? ' [Studio Max]' : '';
+    const suffix =
+      stemKind === 'vocals'
+        ? ` (Acapella - Vocals${qualitySuffix})`
+        : ` (Instrumental${qualitySuffix})`;
     const saved = await vaultApi.stems.exportStem(srcPath, `${track.title}${suffix}`);
     if (saved) {
       pushToast(

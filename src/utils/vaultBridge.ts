@@ -149,7 +149,8 @@ export interface VaultBridgeApi {
       filePath: string,
       fileSize: number,
       mtimeMs: number,
-      modelFilename?: string
+      modelFilename?: string,
+      performanceMode?: 'fast' | 'balanced' | 'studio'
     ) => Promise<CachedStemsResult>;
     separate: (payload: {
       trackId: string;
@@ -157,6 +158,7 @@ export interface VaultBridgeApi {
       fileSize: number;
       mtimeMs: number;
       modelFilename?: string;
+      performanceMode?: 'fast' | 'balanced' | 'studio';
     }) => Promise<StemsJobProgress>;
     cancel: (trackId?: string) => Promise<boolean>;
     exportStem: (sourceStemPath: string, defaultName: string) => Promise<string | null>;
@@ -502,12 +504,13 @@ const browserFallbackApi: VaultBridgeApi = {
     }),
     setConfig: async () => browserFallbackApi.stems.getStatus(),
     clearCache: async () => ({ freedBytes: 0, status: await browserFallbackApi.stems.getStatus() }),
-    checkCached: async () => ({ cached: false, trackHash: '' }),
+    checkCached: async () => ({ cached: false, trackHash: '', availableModes: [] }),
     separate: async (payload) => ({
       trackId: payload.trackId,
       status: 'error',
       pct: 0,
       stage: 'Requires Linux desktop app',
+      performanceMode: payload.performanceMode ?? 'fast',
       error: 'Separacja AI Stems (Mel-Band / BS-RoFormer) wymaga natywnej aplikacji Linux Electron.',
     }),
     cancel: async () => false,

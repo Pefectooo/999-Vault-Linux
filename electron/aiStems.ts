@@ -7,6 +7,7 @@ import type { WebContents } from 'electron';
 import { encodeVaultAudioUrl } from './protocol.js';
 import type {
   CachedStemsResult,
+  CachedStemVariant,
   StemModelOption,
   StemPerformanceMode,
   StemsEngineStatus,
@@ -55,6 +56,7 @@ interface PersistedStemsConfig {
 interface StemCacheMeta {
   trackHash: string;
   modelFilename: string;
+  performanceMode?: StemPerformanceMode;
   vocalsFile: string;
   instrumentalFile: string;
   createdAt: number;
@@ -100,10 +102,12 @@ export function computeStemTrackHash(
   filePath: string,
   fileSize: number,
   mtimeMs: number,
-  modelFilename: string
+  modelFilename: string,
+  performanceMode?: StemPerformanceMode
 ): string {
   const normalized = path.resolve(filePath);
-  const raw = `${normalized}|${Math.round(fileSize)}|${Math.round(mtimeMs)}|${modelFilename}`;
+  const modeSuffix = performanceMode ? `|${resolveValidPerformanceMode(performanceMode)}` : '';
+  const raw = `${normalized}|${Math.round(fileSize)}|${Math.round(mtimeMs)}|${modelFilename}${modeSuffix}`;
   return crypto.createHash('sha256').update(raw).digest('hex').slice(0, 20);
 }
 
@@ -1475,18 +1479,13 @@ class AiStemsManager {
     }
   }
 
-  public async checkCachedStems(
-    filePath: string,
-    fileSize: number,
-    mtimeMs: number,
-    requestedModel?: string
-  ): Promise<CachedStemsResult> {
-    const cfg = await this.ensureConfig();
-    const modelFilename = resolveValidModelFilename(requestedModel ?? cfg.selectedModel);
-    const trackHash = computeStemTrackHash(filePath, fileSize, mtimeMs, modelFilename);
+  private async readCachedPairAtHash(
+    trackHash: string,
+    modelFilename: string,
+    fallbackMode: StemPerformanceMode
+  ): Promise<CachedStemVariant | null> {
     const { cacheDir } = getAiStemsPaths();
     const entryDir = path.join(cacheDir, trackHash);
-
     const candidates: Array<{ v: string; i: string }> = [
       { v: path.join(entryDir, 'vocals.flac'), i: path.join(entryDir, 'instrumental.flac') },
       { v: path.join(entryDir, 'vocals.wav'), i: path.join(entryDir, 'instrumental.wav') },
@@ -1494,18 +1493,21 @@ class AiStemsManager {
 
     for (const pair of candidates) {
       if ((await fileExists(pair.v)) && (await fileExists(pair.i))) {
-        // Touch LRU timestamp asynchronously
         const metaPath = path.join(entryDir, 'meta.json');
-        void fs
-          .readFile(metaPath, 'utf8')
-          .then((raw) => {
-            const parsed = JSON.parse(raw) as StemCacheMeta;
-            parsed.lastAccessedAt = Date.now();
-            return fs.writeFile(metaPath, JSON.stringify(parsed, null, 2), 'utf8');
-          })
-          .catch(() => {});
+        let resolvedMode = fallbackMode;
+        try {
+          const raw = await fs.readFile(metaPath, 'utf8');
+          const parsed = JSON.parse(raw) as StemCacheMeta;
+          if (parsed.performanceMode) {
+            resolvedMode = resolveValidPerformanceMode(parsed.performanceMode);
+          }
+          parsed.lastAccessedAt = Date.now();
+          void fs.writeFile(metaPath, JSON.stringify(parsed, null, 2), 'utf8').catch(() => {});
+        } catch {
+          // ignore missing meta
+        }
         return {
-          cached: true,
+          performanceMode: resolvedMode,
           trackHash,
           vocalsPath: pair.v,
           instrumentalPath: pair.i,
@@ -1515,8 +1517,75 @@ class AiStemsManager {
         };
       }
     }
+    return null;
+  }
 
-    return { cached: false, trackHash, modelFilename };
+  public async checkCachedStems(
+    filePath: string,
+    fileSize: number,
+    mtimeMs: number,
+    requestedModel?: string,
+    requestedPerformanceMode?: StemPerformanceMode
+  ): Promise<CachedStemsResult> {
+    const cfg = await this.ensureConfig();
+    const modelFilename = resolveValidModelFilename(requestedModel ?? cfg.selectedModel);
+    const explicitMode = requestedPerformanceMode ? resolveValidPerformanceMode(requestedPerformanceMode) : null;
+
+    // Scan all 3 quality mode cache folders for this song + model (studio -> balanced -> fast)
+    const orderedModes: StemPerformanceMode[] = ['studio', 'balanced', 'fast'];
+    const foundByMode = new Map<StemPerformanceMode, CachedStemVariant>();
+
+    for (const mode of orderedModes) {
+      const modeHash = computeStemTrackHash(filePath, fileSize, mtimeMs, modelFilename, mode);
+      const variant = await this.readCachedPairAtHash(modeHash, modelFilename, mode);
+      if (variant) {
+        foundByMode.set(mode, { ...variant, performanceMode: mode });
+      }
+    }
+
+    // Backward compatibility: recognize pre-existing single-mode cache folders (4-arg hash)
+    // so tracks already separated before multi-mode support stay immediately playable,
+    // while still allowing a brand-new Studio Max (or other mode) version to be generated alongside them.
+    const legacyHash = computeStemTrackHash(filePath, fileSize, mtimeMs, modelFilename);
+    const legacyDefaultMode: StemPerformanceMode =
+      cfg.performanceMode === 'studio' ? 'balanced' : cfg.performanceMode;
+    const legacyVariant = await this.readCachedPairAtHash(legacyHash, modelFilename, legacyDefaultMode);
+    if (legacyVariant && !foundByMode.has(legacyVariant.performanceMode)) {
+      foundByMode.set(legacyVariant.performanceMode, legacyVariant);
+    }
+
+    const availableModes = orderedModes
+      .map((m) => foundByMode.get(m))
+      .filter((v): v is CachedStemVariant => Boolean(v));
+
+    const targetMode = explicitMode ?? cfg.performanceMode;
+    const targetHash = computeStemTrackHash(filePath, fileSize, mtimeMs, modelFilename, targetMode);
+
+    // If a specific quality mode was requested, ONLY hit cache for that exact mode.
+    // Otherwise pick the highest-quality cached variant available (Studio Max > Balanced > Fast).
+    const selected = explicitMode ? foundByMode.get(explicitMode) ?? null : availableModes[0] ?? null;
+
+    if (selected) {
+      return {
+        cached: true,
+        trackHash: selected.trackHash,
+        vocalsPath: selected.vocalsPath,
+        instrumentalPath: selected.instrumentalPath,
+        vocalsUrl: selected.vocalsUrl,
+        instrumentalUrl: selected.instrumentalUrl,
+        modelFilename,
+        performanceMode: selected.performanceMode,
+        availableModes,
+      };
+    }
+
+    return {
+      cached: false,
+      trackHash: targetHash,
+      modelFilename,
+      performanceMode: targetMode,
+      availableModes,
+    };
   }
 
   public cancelSeparation(trackId?: string): boolean {
@@ -1553,20 +1622,30 @@ class AiStemsManager {
       fileSize: number;
       mtimeMs: number;
       modelFilename?: string;
+      performanceMode?: StemPerformanceMode;
     }
   ): Promise<StemsJobProgress> {
     const cfg = await this.ensureConfig();
     const modelFilename = resolveValidModelFilename(payload.modelFilename ?? cfg.selectedModel);
+    const activePerfMode = resolveValidPerformanceMode(payload.performanceMode ?? cfg.performanceMode);
+    const perfLabel =
+      activePerfMode === 'studio' ? 'Studio Max' : activePerfMode === 'balanced' ? 'Balanced' : 'Fast';
     const resolvedInput = path.resolve(payload.filePath);
 
-    // 1. Instant cache hit check
-    const cached = await this.checkCachedStems(resolvedInput, payload.fileSize, payload.mtimeMs, modelFilename);
+    // 1. Instant cache hit check for the EXACT requested quality mode
+    const cached = await this.checkCachedStems(
+      resolvedInput,
+      payload.fileSize,
+      payload.mtimeMs,
+      modelFilename,
+      activePerfMode
+    );
     if (cached.cached && cached.vocalsPath && cached.instrumentalPath) {
       const done: StemsJobProgress = {
         trackId: payload.trackId,
         status: 'ready',
         pct: 100,
-        stage: 'Loaded from local stems cache',
+        stage: `Loaded ${perfLabel} from local stems cache`,
         cached: true,
         trackHash: cached.trackHash,
         vocalsPath: cached.vocalsPath,
@@ -1574,6 +1653,7 @@ class AiStemsManager {
         vocalsUrl: cached.vocalsUrl,
         instrumentalUrl: cached.instrumentalUrl,
         modelFilename,
+        performanceMode: activePerfMode,
       };
       this.emitJob(sender, done);
       return done;
@@ -1586,6 +1666,7 @@ class AiStemsManager {
         status: 'error',
         pct: 0,
         stage: 'AI engine not installed',
+        performanceMode: activePerfMode,
         error: 'Silnik AI nie jest jeszcze zainstalowany. Otwórz Settings → AI Stems i kliknij "Zainstaluj silnik AI".',
       };
       this.emitJob(sender, errState);
@@ -1598,6 +1679,7 @@ class AiStemsManager {
         status: 'error',
         pct: 0,
         stage: 'Audio file not found',
+        performanceMode: activePerfMode,
         error: 'Nie znaleziono pliku źródłowego audio na dysku.',
       };
       this.emitJob(sender, errState);
@@ -1617,7 +1699,13 @@ class AiStemsManager {
       backend: gpu.backend,
       amdHsaOverride: torchProbe.effectiveHsaOverride ?? gpu.amdHsaOverride,
     };
-    const trackHash = cached.trackHash;
+    const trackHash = computeStemTrackHash(
+      resolvedInput,
+      payload.fileSize,
+      payload.mtimeMs,
+      modelFilename,
+      activePerfMode
+    );
     const finalDir = path.join(paths.cacheDir, trackHash);
     const tempDir = path.join(paths.cacheDir, `.tmp-${trackHash}-${Date.now()}`);
     await fs.mkdir(paths.modelsDir, { recursive: true });
@@ -1664,20 +1752,21 @@ class AiStemsManager {
     }> => {
       const useGpu = !forceCpu && hasVerifiedGpu;
       const env = this.buildWorkerEnv(workerGpu, !useGpu, conservativeGpu);
-      const perfArgs = buildSeparatorPerformanceArgs(cfg.performanceMode, useGpu, conservativeGpu);
+      const perfArgs = buildSeparatorPerformanceArgs(activePerfMode, useGpu, conservativeGpu);
       const attemptArgs = [...baseArgs, ...perfArgs];
       const deviceTag = useGpu
         ? gpu.backend === 'rocm'
           ? 'AMD GPU'
           : 'CUDA GPU'
         : 'CPU';
+      const stageTag = `${perfLabel} · ${deviceTag}`;
       const initialStage = !useGpu
         ? forceCpu
-          ? 'GPU fallback → Separating (CPU)...'
-          : 'Loading RoFormer (CPU)...'
+          ? `GPU fallback → Separating (${stageTag})...`
+          : `Loading RoFormer (${stageTag})...`
         : conservativeGpu
-          ? `Retrying RoFormer (${deviceTag} FP32)...`
-          : `Loading RoFormer (${deviceTag})...`;
+          ? `Retrying RoFormer (${perfLabel} · ${deviceTag} FP32)...`
+          : `Loading RoFormer (${stageTag})...`;
 
       this.emitJob(sender, {
         trackId: payload.trackId,
@@ -1686,6 +1775,7 @@ class AiStemsManager {
         stage: initialStage,
         trackHash,
         modelFilename,
+        performanceMode: activePerfMode,
       });
 
       return new Promise((resolveAttempt) => {
@@ -1712,6 +1802,7 @@ class AiStemsManager {
               stage: currentStage,
               trackHash,
               modelFilename,
+              performanceMode: activePerfMode,
             });
           }
         }, 1400);
@@ -1732,7 +1823,7 @@ class AiStemsManager {
             if (parsed.stage) {
               if (parsed.stage.toLowerCase().includes('separat')) {
                 currentStatus = 'separating';
-                currentStage = `Separating Vocals (${deviceTag})...`;
+                currentStage = `Separating (${stageTag})...`;
               } else if (parsed.stage.toLowerCase().includes('encod')) {
                 currentStatus = 'saving';
                 currentStage = parsed.stage;
@@ -1750,7 +1841,7 @@ class AiStemsManager {
                 currentPct = mapped;
                 if (currentStatus === 'loading-model' && mapped >= 14) {
                   currentStatus = 'separating';
-                  currentStage = `Separating Vocals (${deviceTag})...`;
+                  currentStage = `Separating (${stageTag})...`;
                 }
                 changed = true;
               }
@@ -1764,6 +1855,7 @@ class AiStemsManager {
                 stage: currentStage,
                 trackHash,
                 modelFilename,
+                performanceMode: activePerfMode,
               });
             }
           }
@@ -1828,6 +1920,7 @@ class AiStemsManager {
         status: 'cancelled',
         pct: 0,
         stage: 'Cancelled',
+        performanceMode: activePerfMode,
       };
       this.emitJob(sender, cancelled);
       return cancelled;
@@ -1840,6 +1933,7 @@ class AiStemsManager {
         status: 'error',
         pct: 0,
         stage: 'Separation failed',
+        performanceMode: activePerfMode,
         error: attempt.errorMsg || 'Separation failed',
       };
       this.emitJob(sender, fail);
@@ -1854,6 +1948,7 @@ class AiStemsManager {
         stage: 'Caching isolated stems...',
         trackHash,
         modelFilename,
+        performanceMode: activePerfMode,
       });
 
       const outFiles = await fs.readdir(tempDir);
@@ -1883,6 +1978,7 @@ class AiStemsManager {
       const meta: StemCacheMeta = {
         trackHash,
         modelFilename,
+        performanceMode: activePerfMode,
         vocalsFile: path.basename(vocalsDest),
         instrumentalFile: path.basename(instDest),
         createdAt: Date.now(),
@@ -1897,7 +1993,7 @@ class AiStemsManager {
         trackId: payload.trackId,
         status: 'ready',
         pct: 100,
-        stage: 'Stems Ready',
+        stage: `Stems Ready (${perfLabel})`,
         cached: false,
         trackHash,
         vocalsPath: vocalsDest,
@@ -1905,6 +2001,7 @@ class AiStemsManager {
         vocalsUrl: encodeVaultAudioUrl(vocalsDest),
         instrumentalUrl: encodeVaultAudioUrl(instDest),
         modelFilename,
+        performanceMode: activePerfMode,
       };
       this.emitJob(sender, ready);
       return ready;
@@ -1915,6 +2012,7 @@ class AiStemsManager {
         status: 'error',
         pct: 0,
         stage: 'Failed to finalize stems',
+        performanceMode: activePerfMode,
         error: err instanceof Error ? err.message : String(err),
       };
       this.emitJob(sender, fail);

@@ -2132,9 +2132,13 @@ describe('Creative Studio & Cinema Upgrade', () => {
     const h1 = computeStemTrackHash('/music/Juice WRLD - Rental.flac', 32_000_000, 1700000000000, DEFAULT_STEM_MODEL);
     const h2 = computeStemTrackHash('/music/Juice WRLD - Rental.flac', 32_000_000, 1700000000000, DEFAULT_STEM_MODEL);
     const h3 = computeStemTrackHash('/music/Juice WRLD - Rental.flac', 32_000_000, 1700000000000, AVAILABLE_STEM_MODELS[1]!.filename);
+    const hFast = computeStemTrackHash('/music/Juice WRLD - Rental.flac', 32_000_000, 1700000000000, DEFAULT_STEM_MODEL, 'fast');
+    const hBalanced = computeStemTrackHash('/music/Juice WRLD - Rental.flac', 32_000_000, 1700000000000, DEFAULT_STEM_MODEL, 'balanced');
+    const hStudio = computeStemTrackHash('/music/Juice WRLD - Rental.flac', 32_000_000, 1700000000000, DEFAULT_STEM_MODEL, 'studio');
     expect(h1).toBe(h2);
     expect(h1).toHaveLength(20);
     expect(h1).not.toBe(h3);
+    expect(new Set([h1, hFast, hBalanced, hStudio]).size).toBe(4);
 
     expect(resolveValidModelFilename('bs-roformer-viperx-1297')).toBe(DEFAULT_STEM_MODEL);
     expect(resolveValidModelFilename('mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt')).toBe(

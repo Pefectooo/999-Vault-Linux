@@ -587,8 +587,14 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'stems:checkCached',
-    (_e, filePath: string, fileSize: number, mtimeMs: number, modelFilename?: string) =>
-      aiStemsManager.checkCachedStems(filePath, fileSize, mtimeMs, modelFilename)
+    (
+      _e,
+      filePath: string,
+      fileSize: number,
+      mtimeMs: number,
+      modelFilename?: string,
+      performanceMode?: 'fast' | 'balanced' | 'studio'
+    ) => aiStemsManager.checkCachedStems(filePath, fileSize, mtimeMs, modelFilename, performanceMode)
   );
 
   ipcMain.handle(
@@ -601,6 +607,7 @@ function registerIpcHandlers(): void {
         fileSize: number;
         mtimeMs: number;
         modelFilename?: string;
+        performanceMode?: 'fast' | 'balanced' | 'studio';
       }
     ) => aiStemsManager.separateTrack(event.sender, payload)
   );

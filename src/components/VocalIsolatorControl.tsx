@@ -1,10 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Mic2, MicOff, Music2, Download, Loader2, Settings, X, Sparkles } from 'lucide-react';
+import { Mic2, MicOff, Music2, Download, Loader2, Settings, X, Sparkles, Check, Plus } from 'lucide-react';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
-import { useStemsStore } from '../stores/useStemsStore';
+import { useStemsStore, formatPerformanceModeLabel } from '../stores/useStemsStore';
 import { useUIStore } from '../stores/useUIStore';
-import type { StemPlaybackMode } from '../types';
+import type { StemPerformanceMode, StemPlaybackMode } from '../types';
+
+const QUALITY_MODES: Array<{ id: StemPerformanceMode; shortLabel: string; hint: string }> = [
+  { id: 'fast', shortLabel: 'Szybki', hint: 'FP16 · Overlap 2 (najszybszy)' },
+  { id: 'balanced', shortLabel: 'Balanced', hint: 'FP16 · Overlap 4 (zbalansowany)' },
+  { id: 'studio', shortLabel: 'Studio Max', hint: 'FP32 · Overlap 8 (najwyższa jakość)' },
+];
 
 interface VocalIsolatorControlProps {
   variant?: 'popover' | 'inline';
@@ -25,13 +31,16 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
   const status = useStemsStore((s) => s.status);
   const jobsByTrackId = useStemsStore((s) => s.jobsByTrackId);
   const readyByTrackId = useStemsStore((s) => s.readyByTrackId);
+  const variantsByTrackId = useStemsStore((s) => s.variantsByTrackId);
   const activeTrackId = useStemsStore((s) => s.activeTrackId);
+  const activePerformanceMode = useStemsStore((s) => s.activePerformanceMode);
   const stemsActive = useStemsStore((s) => s.stemsActive);
   const mode = useStemsStore((s) => s.mode);
   const vocalLevel = useStemsStore((s) => s.vocalLevel);
 
   const checkTrackCached = useStemsStore((s) => s.checkTrackCached);
   const separateAndActivateTrack = useStemsStore((s) => s.separateAndActivateTrack);
+  const switchOrGenerateQuality = useStemsStore((s) => s.switchOrGenerateQuality);
   const cancelSeparation = useStemsStore((s) => s.cancelSeparation);
   const activateCachedForTrack = useStemsStore((s) => s.activateCachedForTrack);
   const setMode = useStemsStore((s) => s.setMode);
@@ -44,17 +53,30 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
   const setCinemaOpen = useUIStore((s) => s.setCinemaOpen);
 
   const [open, setOpen] = useState(false);
+  const [selectedInitialPerf, setSelectedInitialPerf] = useState<StemPerformanceMode>(
+    status?.performanceMode ?? 'fast'
+  );
   const rootRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (status?.performanceMode) {
+      setSelectedInitialPerf(status.performanceMode);
+    }
+  }, [status?.performanceMode, track?.id]);
 
   const job = track ? jobsByTrackId[track.id] : undefined;
   const cachedEntry = track ? readyByTrackId[track.id] : undefined;
+  const trackVariants = track ? variantsByTrackId[track.id] ?? {} : {};
   const isCurrentActive = Boolean(track && stemsActive && activeTrackId === track.id);
+  const currentPerfMode: StemPerformanceMode | null = isCurrentActive
+    ? activePerformanceMode ?? cachedEntry?.performanceMode ?? null
+    : cachedEntry?.performanceMode ?? null;
   const isRunning = Boolean(
     job && (job.status === 'queued' || job.status === 'loading-model' || job.status === 'separating' || job.status === 'saving')
   );
   const isModifiedMix = isCurrentActive && (mode !== 'full' || vocalLevel < 0.99);
 
-  // Check disk cache whenever active track changes
+  // Check disk cache (including all cached quality modes) whenever active track changes
   useEffect(() => {
     if (track) {
       void checkTrackCached(track);
@@ -94,7 +116,7 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
       if (cachedEntry) {
         await activateCachedForTrack(track.id, cachedEntry, nextMode);
       } else {
-        await separateAndActivateTrack(track, nextMode);
+        await separateAndActivateTrack(track, nextMode, selectedInitialPerf);
       }
       return;
     }
@@ -112,6 +134,40 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
 
   const activeModelMeta = status?.availableModels.find((m) => m.filename === status.selectedModel);
   const vocalPct = Math.round(vocalLevel * 100);
+
+  const renderProgressBlock = () => {
+    if (!isRunning || !job || !track) return null;
+    return (
+      <div className="rounded-xl p-2.5 bg-white/[0.04] border border-white/[0.08] space-y-2">
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <span className="flex items-center gap-1.5 text-white font-medium truncate">
+            <Loader2 size={12.5} className="animate-spin shrink-0" style={{ color: 'var(--accent)' }} />
+            <span className="truncate">{job.stage || 'Separating Vocals...'}</span>
+          </span>
+          <span className="font-mono text-white tabular-nums shrink-0">{job.pct}%</span>
+        </div>
+        <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
+          <div
+            className="h-full rounded-full transition-all duration-300"
+            style={{
+              width: `${Math.max(4, job.pct)}%`,
+              background: 'linear-gradient(90deg, var(--accent), var(--accent-secondary))',
+            }}
+          />
+        </div>
+        <div className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-muted)]">
+          <span className="truncate">Przełączy się płynnie po zakończeniu.</span>
+          <button
+            type="button"
+            onClick={() => void cancelSeparation(track.id)}
+            className="text-rose-300 hover:text-rose-200 font-medium shrink-0"
+          >
+            Anuluj
+          </button>
+        </div>
+      </div>
+    );
+  };
 
   const renderPanelContent = () => {
     if (!track) {
@@ -141,54 +197,50 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
       );
     }
 
-    if (isRunning && job) {
-      return (
-        <div className="space-y-2.5">
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="flex items-center gap-1.5 text-white font-medium truncate">
-              <Loader2 size={13} className="animate-spin shrink-0" style={{ color: 'var(--accent)' }} />
-              <span className="truncate">{job.stage || 'Separating Vocals...'}</span>
-            </span>
-            <span className="font-mono text-white tabular-nums shrink-0">{job.pct}%</span>
-          </div>
-          <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
-            <div
-              className="h-full rounded-full transition-all duration-300"
-              style={{
-                width: `${Math.max(4, job.pct)}%`,
-                background: 'linear-gradient(90deg, var(--accent), var(--accent-secondary))',
-              }}
-            />
-          </div>
-          <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-            <span>Muzyka gra dalej — przełączy się płynnie po zakończeniu.</span>
-            <button
-              type="button"
-              onClick={() => void cancelSeparation(track.id)}
-              className="text-rose-300 hover:text-rose-200 font-medium shrink-0"
-            >
-              Anuluj
-            </button>
-          </div>
-        </div>
-      );
-    }
-
     if (!cachedEntry && !isCurrentActive) {
+      if (isRunning && job) {
+        return renderProgressBlock();
+      }
       return (
         <div className="space-y-3">
           <div className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
             Rozdziel utwór na 2 zsynchronizowane ścieżki (<span className="text-white">Wokal</span> +{' '}
-            <span className="text-white">Instrumental</span>) lokalnie w tle. Wynik zostanie zapisany w cache na przyszłość.
+            <span className="text-white">Instrumental</span>). Możesz zapisać osobne wersje w różnych trybach jakości.
           </div>
+
+          {/* Initial Quality Picker */}
+          <div className="space-y-1">
+            <div className="text-[10.5px] text-[var(--text-muted)]">Tryb jakości separacji</div>
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.07]">
+              {QUALITY_MODES.map((q) => {
+                const picked = selectedInitialPerf === q.id;
+                return (
+                  <button
+                    key={q.id}
+                    type="button"
+                    title={q.hint}
+                    onClick={() => setSelectedInitialPerf(q.id)}
+                    className={`px-2 py-1 rounded-lg text-[10.5px] font-semibold transition whitespace-nowrap ${
+                      picked
+                        ? 'bg-white/[0.14] text-white'
+                        : 'text-white/60 hover:text-white hover:bg-white/[0.05]'
+                    }`}
+                  >
+                    {q.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <button
             type="button"
-            onClick={() => void separateAndActivateTrack(track, 'instrumental')}
+            onClick={() => void separateAndActivateTrack(track, 'instrumental', selectedInitialPerf)}
             className="w-full flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold text-[#0a0b0f] transition whitespace-nowrap"
             style={{ background: 'var(--accent)' }}
           >
             <Sparkles size={13.5} />
-            <span>Isolate Vocals (AI RoFormer)</span>
+            <span>Isolate Vocals ({formatPerformanceModeLabel(selectedInitialPerf)})</span>
           </button>
           <div className="flex items-center justify-between text-[10.5px] text-[var(--text-muted)]">
             <span className="truncate">{activeModelMeta?.name ?? 'BS-RoFormer'}</span>
@@ -204,10 +256,10 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
       );
     }
 
-    // Stems are ready (either cached on disk or already live in dual-stem engine)
+    // Stems are ready (and remain interactive even if a second quality mode is rendering in the background!)
     return (
       <div className="space-y-3.5">
-        {/* 3-Way Segmented Mode Selector */}
+        {/* 3-Way Segmented Mix Mode Selector */}
         <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white/[0.05] border border-white/[0.07]">
           {(
             [
@@ -256,6 +308,63 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
           />
         </div>
 
+        {/* Per-Song Multi-Mode Quality Switcher / Upgrade (Fast / Balanced / Studio Max) */}
+        <div className="space-y-1.5 pt-1 border-t border-white/[0.07]">
+          <div className="flex items-center justify-between text-[10.5px] text-[var(--text-muted)]">
+            <span>Wersja jakości utworu</span>
+            <span className="text-white/60">
+              {Object.keys(trackVariants).length > 1
+                ? `${Object.keys(trackVariants).length} w cache`
+                : 'Kliknij, aby dodać lepszą'}
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.07]">
+            {QUALITY_MODES.map((q) => {
+              const hasCached = Boolean(trackVariants[q.id]);
+              const isLoaded = currentPerfMode === q.id;
+              const isJobTarget = isRunning && job?.performanceMode === q.id;
+              return (
+                <button
+                  key={q.id}
+                  type="button"
+                  disabled={isRunning && !hasCached}
+                  onClick={() => void switchOrGenerateQuality(track, q.id)}
+                  title={
+                    isLoaded
+                      ? `Aktywna wersja: ${q.shortLabel} (${q.hint})`
+                      : hasCached
+                        ? `Przełącz natychmiast z cache na ${q.shortLabel}`
+                        : `Wygeneruj dodatkową wersję w trybie ${q.shortLabel} (${q.hint}) — obecna zostanie w cache`
+                  }
+                  className={`flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg text-[10.5px] font-semibold transition whitespace-nowrap disabled:opacity-45 ${
+                    isLoaded
+                      ? 'bg-white/[0.14] text-white border border-white/15'
+                      : hasCached
+                        ? 'text-white/85 hover:text-white hover:bg-white/[0.07]'
+                        : 'text-white/50 hover:text-white hover:bg-white/[0.06]'
+                  }`}
+                >
+                  {isJobTarget ? (
+                    <Loader2 size={10} className="animate-spin shrink-0" style={{ color: 'var(--accent)' }} />
+                  ) : hasCached ? (
+                    <Check
+                      size={10}
+                      className="shrink-0"
+                      style={{ color: isLoaded ? 'var(--accent)' : '#34d399' }}
+                    />
+                  ) : (
+                    <Plus size={10} className="shrink-0 opacity-70" />
+                  )}
+                  <span className="truncate">{q.shortLabel}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Live Background Upgrade Progress (while existing stems keep playing smoothly!) */}
+        {isRunning && renderProgressBlock()}
+
         {/* Quick Export Isolated Stems */}
         <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/[0.07]">
           <button
@@ -293,13 +402,15 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
               <div className="text-sm font-semibold text-white truncate">AI Vocal Isolator</div>
               <div className="text-[11px] text-[var(--text-muted)] truncate">
                 {isCurrentActive
-                  ? mode === 'acapella'
-                    ? 'Acapella · Wokal 100%'
-                    : mode === 'instrumental'
-                      ? 'Instrumental · Wokal 0%'
-                      : `Zsynchronizowane 2 ścieżki · Wokal ${vocalPct}%`
+                  ? `${formatPerformanceModeLabel(currentPerfMode)} · ${
+                      mode === 'acapella'
+                        ? 'Acapella 100%'
+                        : mode === 'instrumental'
+                          ? 'Instrumental 0%'
+                          : `Wokal ${vocalPct}%`
+                    }`
                   : cachedEntry
-                    ? 'Stemy gotowe w cache · BS / Mel-Band RoFormer'
+                    ? `Gotowe w cache (${formatPerformanceModeLabel(currentPerfMode)})`
                     : 'Mel-Band RoFormer / BS-RoFormer (2 Stems)'}
               </div>
             </div>
@@ -347,7 +458,7 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
           />
           <Loader2 size={12} className="relative animate-spin shrink-0" style={{ color: 'var(--accent)' }} />
           <span className="relative font-mono tabular-nums">
-            {compact ? `${job.pct}%` : `Separating Vocals... ${job.pct}%`}
+            {compact ? `${job.pct}%` : `${job.stage.replace(/\.\.\.$/, '')} ${job.pct}%`}
           </span>
         </button>
       ) : (
@@ -380,13 +491,14 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
 
       {open && (
         <div
-          className={`animate-pop-in absolute ${placementClass} ${alignClass} z-[88] w-[296px] rounded-2xl border border-white/14 bg-[#0f111a]/96 backdrop-blur-2xl shadow-2xl p-4 space-y-3`}
+          className={`animate-pop-in absolute ${placementClass} ${alignClass} z-[88] w-[308px] rounded-2xl border border-white/14 bg-[#0f111a]/96 backdrop-blur-2xl shadow-2xl p-4 space-y-3`}
         >
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="text-xs font-semibold text-white tracking-tight">AI Vocal Isolator</div>
               <div className="text-[10.5px] text-[var(--text-muted)] truncate">
-                {activeModelMeta?.architecture ?? 'RoFormer'} · 2-Stem Sync
+                {activeModelMeta?.architecture ?? 'RoFormer'} ·{' '}
+                {currentPerfMode ? formatPerformanceModeLabel(currentPerfMode) : '2-Stem Sync'}
               </div>
             </div>
             <button

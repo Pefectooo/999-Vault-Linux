@@ -944,7 +944,18 @@ export interface StemsJobProgress {
   vocalsUrl?: string | null;
   instrumentalUrl?: string | null;
   modelFilename?: string;
+  performanceMode?: StemPerformanceMode;
   error?: string | null;
+}
+
+export interface CachedStemVariant {
+  performanceMode: StemPerformanceMode;
+  trackHash: string;
+  vocalsPath: string;
+  instrumentalPath: string;
+  vocalsUrl: string;
+  instrumentalUrl: string;
+  modelFilename: string;
 }
 
 export interface CachedStemsResult {
@@ -955,6 +966,8 @@ export interface CachedStemsResult {
   vocalsUrl?: string;
   instrumentalUrl?: string;
   modelFilename?: string;
+  performanceMode?: StemPerformanceMode;
+  availableModes?: CachedStemVariant[];
 }
 
 

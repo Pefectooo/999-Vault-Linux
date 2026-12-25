@@ -173,15 +173,17 @@ const vaultApi = {
       filePath: string,
       fileSize: number,
       mtimeMs: number,
-      modelFilename?: string
+      modelFilename?: string,
+      performanceMode?: 'fast' | 'balanced' | 'studio'
     ): Promise<CachedStemsResult> =>
-      ipcRenderer.invoke('stems:checkCached', filePath, fileSize, mtimeMs, modelFilename),
+      ipcRenderer.invoke('stems:checkCached', filePath, fileSize, mtimeMs, modelFilename, performanceMode),
     separate: (payload: {
       trackId: string;
       filePath: string;
       fileSize: number;
       mtimeMs: number;
       modelFilename?: string;
+      performanceMode?: 'fast' | 'balanced' | 'studio';
     }): Promise<StemsJobProgress> => ipcRenderer.invoke('stems:separate', payload),
     cancel: (trackId?: string): Promise<boolean> => ipcRenderer.invoke('stems:cancel', trackId),
     exportStem: (sourceStemPath: string, defaultName: string): Promise<string | null> =>
