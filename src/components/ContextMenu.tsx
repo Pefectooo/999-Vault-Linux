@@ -21,6 +21,8 @@ import {
   Mic2,
   Music2,
   Download,
+  Scissors,
+  Layers,
 } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
@@ -65,6 +67,8 @@ export const ContextMenu: React.FC = () => {
   const openCoverPicker = useUIStore((s) => s.openCoverPicker);
   const openLyricsSync = useUIStore((s) => s.openLyricsSync);
   const openPlaylist = useUIStore((s) => s.openPlaylist);
+  const openClipMaker = useUIStore((s) => s.openClipMaker);
+  const openMashupWithTrack = useUIStore((s) => s.openMashupWithTrack);
   const setActiveView = useUIStore((s) => s.setActiveView);
   const pushToast = useUIStore((s) => s.pushToast);
   const pushHudToast = useUIStore((s) => s.pushHudToast);
@@ -754,6 +758,39 @@ export const ContextMenu: React.FC = () => {
 
       <button type="button" onClick={() => void handleAutoTag()} className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[var(--text-primary)] hover:bg-white/[0.09] transition">
         <Sparkles size={14} /> <span>Auto-Tag from juicewrld.io</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => {
+          close();
+          openClipMaker(track.id);
+        }}
+        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[var(--text-primary)] hover:bg-white/[0.09] transition"
+      >
+        <Scissors size={14} /> <span>Wytnij fragment (Clip Maker)</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => {
+          close();
+          openMashupWithTrack('vocal', track.id);
+        }}
+        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[var(--text-primary)] hover:bg-white/[0.09] transition"
+      >
+        <Layers size={14} className="text-fuchsia-300" /> <span>Mashup: Załaduj jako Wokal (Deck A)</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => {
+          close();
+          openMashupWithTrack('inst', track.id);
+        }}
+        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[var(--text-primary)] hover:bg-white/[0.09] transition"
+      >
+        <Layers size={14} className="text-sky-300" /> <span>Mashup: Załaduj jako Bit (Deck B)</span>
       </button>
 
       {/* LRC Submenu */}

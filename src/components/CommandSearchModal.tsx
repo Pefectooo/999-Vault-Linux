@@ -21,6 +21,11 @@ import {
   Download,
   HardDrive,
   Wand2,
+  Scissors,
+  Keyboard,
+  Headphones,
+  Database,
+  Layers,
 } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
@@ -56,6 +61,8 @@ export const CommandSearchModal: React.FC = () => {
   const setSettingsTab = useUIStore((s) => s.setSettingsTab);
   const setEqModalOpen = useUIStore((s) => s.setEqModalOpen);
   const setLyricCardModalOpen = useUIStore((s) => s.setLyricCardModalOpen);
+  const setShortcutsModalOpen = useUIStore((s) => s.setShortcutsModalOpen);
+  const openClipMaker = useUIStore((s) => s.openClipMaker);
   const openPlaylist = useUIStore((s) => s.openPlaylist);
   const openSongInfo = useUIStore((s) => s.openSongInfo);
   const pushToast = useUIStore((s) => s.pushToast);
@@ -75,6 +82,8 @@ export const CommandSearchModal: React.FC = () => {
   const toggleSlowedReverb = usePlayerStore((s) => s.toggleSlowedReverb);
   const currentTrackId = usePlayerStore((s) => s.currentTrackId);
   const currentLyrics = usePlayerStore((s) => s.currentLyrics);
+  const loopA = usePlayerStore((s) => s.loopA);
+  const loopB = usePlayerStore((s) => s.loopB);
 
   const replayGainEnabled = useEqStore((s) => s.replayGainEnabled);
   const transitionLengthSec = useEqStore((s) => s.transitionLengthSec);
@@ -263,6 +272,77 @@ export const CommandSearchModal: React.FC = () => {
             : 74,
           run: () => {
             setActiveView('stems-vault');
+            close();
+          },
+        },
+        {
+          id: 'act-mashup',
+          kind: 'action',
+          title: 'Mashup Studio: Mikser 2 utworów (Wokal + Inny Bit)',
+          subtitle: 'Połącz wokal z jednego utworu z bitem z innego · BPM Sync + Eksport FLAC/MP3',
+          score: q
+            ? fuzzySubsequenceScore(q, 'mashup studio mikser 2 utworow wokal bit deck a deck b bpm sync')
+            : 79,
+          run: () => {
+            setActiveView('mashup');
+            close();
+          },
+        },
+        {
+          id: 'act-clip-maker',
+          kind: 'action',
+          title: 'Clip Maker: Wytnij fragment bieżącego utworu (C)',
+          subtitle: currentTrack
+            ? `Przytnij i wyeksportuj do FLAC / MP3 320k / WAV lub Snippetu · ${currentTrack.title}`
+            : 'Wybierz najpierw utwór',
+          score: q
+            ? fuzzySubsequenceScore(q, 'clip maker wytnij fragment audio przycinanie flac mp3 wav snippet')
+            : 77,
+          run: () => {
+            if (!currentTrack) {
+              pushToast('Brak aktywnego utworu', 'Odtwórz najpierw piosenkę.', 'warning');
+            } else {
+              openClipMaker(currentTrack.id, loopA, loopB);
+            }
+            close();
+          },
+        },
+        {
+          id: 'act-shortcuts',
+          kind: 'action',
+          title: 'Skróty klawiszowe i ściągawka studio (?)',
+          subtitle: 'Wszystkie skróty odtwarzacza, Cue 1–8, pętli A–B i AI Stems',
+          score: q
+            ? fuzzySubsequenceScore(q, 'skroty klawiszowe shortcuts pomoc sciagawka klawiatura ?')
+            : 71,
+          run: () => {
+            setShortcutsModalOpen(true);
+            close();
+          },
+        },
+        {
+          id: 'act-device-profiles',
+          kind: 'action',
+          title: 'Profile EQ per urządzenie (Słuchawki / Głośniki)',
+          subtitle: 'Automatyczne profile EQ i głośności dla wyjść PipeWire / PulseAudio',
+          score: q
+            ? fuzzySubsequenceScore(q, 'profile eq audio urzadzenie sluchawki glosniki pipewire output')
+            : 60,
+          run: () => {
+            setSettingsTab('audio');
+            close();
+          },
+        },
+        {
+          id: 'act-backup',
+          kind: 'action',
+          title: 'Kopia zapasowa i przywracanie bazy (.json)',
+          subtitle: 'Eksportuj lub zaimportuj z podglądem (Merge / Replace): playlisty, tagi, Cue, staty',
+          score: q
+            ? fuzzySubsequenceScore(q, 'kopia zapasowa backup przywracanie eksport import json merge bazy')
+            : 59,
+          run: () => {
+            setSettingsTab('library');
             close();
           },
         },
@@ -582,6 +662,8 @@ export const CommandSearchModal: React.FC = () => {
     currentLyrics,
     currentTrackId,
     currentTrack,
+    loopA,
+    loopB,
     stemsActive,
     stemsMode,
     vocalCleaner,
@@ -601,6 +683,8 @@ export const CommandSearchModal: React.FC = () => {
     setEqModalOpen,
     setEqConfig,
     setLyricCardModalOpen,
+    setShortcutsModalOpen,
+    openClipMaker,
     setActiveView,
     setSettingsTab,
     openPlaylist,
@@ -644,6 +728,11 @@ export const CommandSearchModal: React.FC = () => {
       return <Wand2 size={15} className="text-emerald-300" />;
     if (entry.id === 'act-export-clean-vocal') return <Download size={15} className="text-emerald-300" />;
     if (entry.id === 'act-stems-vault') return <HardDrive size={15} className="text-amber-300" />;
+    if (entry.id === 'act-mashup') return <Layers size={15} className="text-fuchsia-300" />;
+    if (entry.id === 'act-clip-maker') return <Scissors size={15} className="text-emerald-300" />;
+    if (entry.id === 'act-shortcuts') return <Keyboard size={15} className="text-sky-300" />;
+    if (entry.id === 'act-device-profiles') return <Headphones size={15} className="text-violet-300" />;
+    if (entry.id === 'act-backup') return <Database size={15} className="text-amber-300" />;
     if (entry.id === 'act-loudness' || entry.id === 'act-crossfade')
       return <Volume2 size={15} className="text-sky-300" />;
     if (entry.id === 'act-studio-fx') return <SlidersHorizontal size={15} className="text-violet-300" />;

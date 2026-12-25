@@ -57,6 +57,7 @@ import {
 import { formatDuration, getEffectiveCoverUrl } from '../utils/format';
 import { vaultApi } from '../utils/vaultBridge';
 import { TrackCover } from './TrackCover';
+import { VaultTooltip } from './VaultTooltip';
 import { SlowedReverbControl } from './SlowedReverbControl';
 import { VocalIsolatorControl } from './VocalIsolatorControl';
 import { WaveformSeekbar } from './WaveformSeekbar';
@@ -2093,79 +2094,90 @@ export const KaraokeViewer: React.FC = () => {
                   </div>
                 </div>
                 {track && (
-                  <button
-                    type="button"
-                    onClick={() => toggleFavorite(track.id)}
-                    className={`p-1.5 rounded-lg hover:bg-white/[0.08] transition shrink-0 ml-0.5 ${
-                      track.isFavorite ? 'text-rose-400' : 'text-white/45 hover:text-rose-300'
-                    }`}
-                    title={track.isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}
-                  >
-                    <Heart size={14} fill={track.isFavorite ? 'currentColor' : 'none'} />
-                  </button>
+                  <VaultTooltip label={track.isFavorite ? 'Usuń z ulubionych' : 'Dodaj do ulubionych'}>
+                    <button
+                      type="button"
+                      onClick={() => toggleFavorite(track.id)}
+                      className={`p-1.5 rounded-lg hover:bg-white/[0.08] transition shrink-0 ml-0.5 ${
+                        track.isFavorite ? 'text-rose-400' : 'text-white/45 hover:text-rose-300'
+                      }`}
+                      aria-label="Ulubione"
+                    >
+                      <Heart size={14} fill={track.isFavorite ? 'currentColor' : 'none'} />
+                    </button>
+                  </VaultTooltip>
                 )}
               </div>
 
               {/* Center Zone: Dead-Center Transport + Symmetrical Playbar */}
               <div className="flex flex-col items-center justify-center gap-1 min-w-0 w-full max-w-[580px] mx-auto">
                 <div className="flex items-center justify-center gap-3.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      toggleShuffle();
-                      const nextShuffle = usePlayerStore.getState().shuffle;
-                      pushHudToast(nextShuffle ? 'Smart Shuffle ON' : 'Smart Shuffle OFF', undefined, nextShuffle ? 'success' : 'info');
-                    }}
-                    className="p-1 rounded-lg hover:bg-white/[0.08] transition"
-                    style={{ color: shuffle ? 'var(--accent)' : 'rgba(255,255,255,0.48)' }}
-                    title="Smart Shuffle"
-                  >
-                    <Shuffle size={13.5} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void previous()}
-                    className="p-1 rounded-full text-white/75 hover:text-white hover:bg-white/[0.08] transition"
-                    title="Previous"
-                  >
-                    <SkipBack size={15.5} fill="currentColor" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void togglePlayPause()}
-                    className={`rounded-full flex items-center justify-center hover:scale-105 active:scale-95 transition bg-white text-[#0a0b0e] ${
-                      dock.isUltraSlim ? 'w-8 h-8' : 'w-9 h-9'
-                    }`}
-                    style={{
-                      boxShadow: '0 4px 18px -2px rgba(255,255,255,0.24), 0 0 16px -4px var(--accent-glow)',
-                    }}
-                    title="Play / Pause"
-                    aria-label={isPlaying ? 'Pause' : 'Play'}
-                  >
-                    {isPlaying ? <Pause size={15} fill="currentColor" /> : <Play size={15} fill="currentColor" className="ml-0.5" />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void next()}
-                    className="p-1 rounded-full text-white/75 hover:text-white hover:bg-white/[0.08] transition"
-                    title="Next"
-                  >
-                    <SkipForward size={15.5} fill="currentColor" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      cycleRepeat();
-                      const nextRepeat = usePlayerStore.getState().repeat;
-                      const label = nextRepeat === 'one' ? 'Repeat One' : nextRepeat === 'all' ? 'Repeat All' : 'Repeat Off';
-                      pushHudToast(label, undefined, nextRepeat === 'off' ? 'info' : 'success');
-                    }}
-                    className="p-1 rounded-lg hover:bg-white/[0.08] transition"
-                    style={{ color: repeat !== 'off' ? 'var(--accent)' : 'rgba(255,255,255,0.48)' }}
-                    title={`Repeat: ${repeat}`}
-                  >
-                    {repeat === 'one' ? <Repeat1 size={13.5} /> : <Repeat size={13.5} />}
-                  </button>
+                  <VaultTooltip label="Smart Shuffle" shortcut="S">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        toggleShuffle();
+                        const nextShuffle = usePlayerStore.getState().shuffle;
+                        pushHudToast(nextShuffle ? 'Smart Shuffle ON' : 'Smart Shuffle OFF', undefined, nextShuffle ? 'success' : 'info');
+                      }}
+                      className="p-1 rounded-lg hover:bg-white/[0.08] transition"
+                      style={{ color: shuffle ? 'var(--accent)' : 'rgba(255,255,255,0.48)' }}
+                      aria-label="Smart Shuffle"
+                    >
+                      <Shuffle size={13.5} />
+                    </button>
+                  </VaultTooltip>
+                  <VaultTooltip label="Poprzedni utwór" shortcut="Shift+←">
+                    <button
+                      type="button"
+                      onClick={() => void previous()}
+                      className="p-1 rounded-full text-white/75 hover:text-white hover:bg-white/[0.08] transition"
+                      aria-label="Poprzedni"
+                    >
+                      <SkipBack size={15.5} fill="currentColor" />
+                    </button>
+                  </VaultTooltip>
+                  <VaultTooltip label={isPlaying ? 'Pauza' : 'Odtwarzaj'} shortcut="Spacja">
+                    <button
+                      type="button"
+                      onClick={() => void togglePlayPause()}
+                      className={`rounded-full flex items-center justify-center hover:scale-105 active:scale-95 transition bg-white text-[#0a0b0e] ${
+                        dock.isUltraSlim ? 'w-8 h-8' : 'w-9 h-9'
+                      }`}
+                      style={{
+                        boxShadow: '0 4px 18px -2px rgba(255,255,255,0.24), 0 0 16px -4px var(--accent-glow)',
+                      }}
+                      aria-label={isPlaying ? 'Pauza' : 'Odtwarzaj'}
+                    >
+                      {isPlaying ? <Pause size={15} fill="currentColor" /> : <Play size={15} fill="currentColor" className="ml-0.5" />}
+                    </button>
+                  </VaultTooltip>
+                  <VaultTooltip label="Następny utwór" shortcut="Shift+→">
+                    <button
+                      type="button"
+                      onClick={() => void next()}
+                      className="p-1 rounded-full text-white/75 hover:text-white hover:bg-white/[0.08] transition"
+                      aria-label="Następny"
+                    >
+                      <SkipForward size={15.5} fill="currentColor" />
+                    </button>
+                  </VaultTooltip>
+                  <VaultTooltip label={`Powtarzanie: ${repeat}`} shortcut="R">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        cycleRepeat();
+                        const nextRepeat = usePlayerStore.getState().repeat;
+                        const label = nextRepeat === 'one' ? 'Repeat One' : nextRepeat === 'all' ? 'Repeat All' : 'Repeat Off';
+                        pushHudToast(label, undefined, nextRepeat === 'off' ? 'info' : 'success');
+                      }}
+                      className="p-1 rounded-lg hover:bg-white/[0.08] transition"
+                      style={{ color: repeat !== 'off' ? 'var(--accent)' : 'rgba(255,255,255,0.48)' }}
+                      aria-label="Powtarzanie"
+                    >
+                      {repeat === 'one' ? <Repeat1 size={13.5} /> : <Repeat size={13.5} />}
+                    </button>
+                  </VaultTooltip>
                 </div>
                 <WaveformSeekbar variant={dock.isUltraSlim ? 'slim' : 'default'} />
               </div>
@@ -2173,14 +2185,16 @@ export const KaraokeViewer: React.FC = () => {
               {/* Right Zone: Volume + S+R + Quote Card (exit button stays cleanly at top-right) */}
               <div className="flex items-center justify-end gap-2 shrink-0 justify-self-end w-full">
                 <div className="hidden md:flex items-center gap-1.5 mr-1">
-                  <button
-                    type="button"
-                    onClick={toggleMute}
-                    className="p-1 rounded-lg text-white/60 hover:text-white hover:bg-white/[0.08] transition"
-                    title="Mute"
-                  >
-                    {muted || volume === 0 ? <VolumeX size={14} /> : <Volume2 size={14} />}
-                  </button>
+                  <VaultTooltip label={muted ? 'Wyłącz wyciszenie' : 'Wycisz'} shortcut="M">
+                    <button
+                      type="button"
+                      onClick={toggleMute}
+                      className="p-1 rounded-lg text-white/60 hover:text-white hover:bg-white/[0.08] transition"
+                      aria-label="Wycisz"
+                    >
+                      {muted || volume === 0 ? <VolumeX size={14} /> : <Volume2 size={14} />}
+                    </button>
+                  </VaultTooltip>
                   <input
                     type="range"
                     min={0}
@@ -2189,20 +2203,22 @@ export const KaraokeViewer: React.FC = () => {
                     value={muted ? 0 : volume}
                     onChange={(e) => setVolume(parseFloat(e.target.value))}
                     className="vault-slider w-16 xl:w-20"
-                    aria-label="Volume"
+                    aria-label="Głośność"
                   />
                 </div>
 
                 <SlowedReverbControl compact popoverAlign="right" />
 
-                <button
-                  type="button"
-                  onClick={() => setLyricCardModalOpen(true)}
-                  className="p-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.15] text-white/85 transition"
-                  title="Lyric Quote Card Studio"
-                >
-                  <ImagePlus size={14.5} />
-                </button>
+                <VaultTooltip label="Generator kart z cytatem tekstu">
+                  <button
+                    type="button"
+                    onClick={() => setLyricCardModalOpen(true)}
+                    className="p-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.15] text-white/85 transition"
+                    aria-label="Karta cytatu"
+                  >
+                    <ImagePlus size={14.5} />
+                  </button>
+                </VaultTooltip>
               </div>
             </footer>
           </div>

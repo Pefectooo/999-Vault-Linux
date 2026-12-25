@@ -1,0 +1,148 @@
+import type { VocalCleanerConfig } from '../types';
+import { getVocalCleanerParams } from './vocalCleanerDsp';
+import { clampClipRange } from './mashupMath';
+import { encodeAudioBufferToWav } from './wavExporter';
+
+export interface RenderClipOptions {
+  audioUrl: string;
+  startSec: number;
+  endSec: number;
+  fadeInSec?: number;
+  fadeOutSec?: number;
+  vocalCleaner?: VocalCleanerConfig | null;
+  onProgress?: (pct: number, stage: string) => void;
+}
+
+export function extractWaveformPeaksFromBuffer(audioBuffer: AudioBuffer, barCount = 128): number[] {
+  const ch0 = audioBuffer.getChannelData(0);
+  const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : ch0;
+  const step = Math.max(1, Math.floor(ch0.length / barCount));
+  const peaks: number[] = [];
+  let maxPeak = 0.001;
+
+  for (let i = 0; i < barCount; i++) {
+    const start = i * step;
+    const end = Math.min(ch0.length, start + step);
+    let peak = 0;
+    const stride = Math.max(1, Math.floor((end - start) / 48));
+    for (let j = start; j < end; j += stride) {
+      const v = Math.max(Math.abs(ch0[j] ?? 0), Math.abs(ch1[j] ?? 0));
+      if (v > peak) peak = v;
+    }
+    peaks.push(peak);
+    if (peak > maxPeak) maxPeak = peak;
+  }
+
+  return peaks.map((p) => Math.max(0.12, Math.min(1, p / maxPeak)));
+}
+
+/**
+ * Renders a trimmed audio clip [startSec..endSec] with optional Fade-In, Fade-Out,
+ * and Studio Vocal Polish DSP via OfflineAudioContext into lossless 16-bit WAV bytes.
+ */
+export async function renderClipToWav(options: RenderClipOptions): Promise<Uint8Array> {
+  const {
+    audioUrl,
+    startSec,
+    endSec,
+    fadeInSec = 0,
+    fadeOutSec = 0,
+    vocalCleaner,
+    onProgress,
+  } = options;
+
+  onProgress?.(10, 'Wczytywanie pliku źródłowego...');
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const decodeCtx = new AudioCtx();
+  let decoded: AudioBuffer;
+  try {
+    const res = await fetch(audioUrl);
+    if (!res.ok) throw new Error(`Nie udało się odczytać audio (${res.status})`);
+    const raw = await res.arrayBuffer();
+    onProgress?.(32, 'Dekodowanie audio...');
+    decoded = await decodeCtx.decodeAudioData(raw.slice(0));
+  } finally {
+    await decodeCtx.close().catch(() => {});
+  }
+
+  const range = clampClipRange(startSec, endSec, decoded.duration, 0.5);
+  const clipDur = Math.max(0.5, range.endSec - range.startSec);
+  const sampleRate = Math.min(48000, Math.max(44100, decoded.sampleRate || 44100));
+  const totalFrames = Math.max(1, Math.ceil(clipDur * sampleRate));
+
+  onProgress?.(52, 'Renderowanie fragmentu (Fade & DSP)...');
+  const offline = new OfflineAudioContext(2, totalFrames, sampleRate);
+  const src = offline.createBufferSource();
+  src.buffer = decoded;
+
+  let tail: AudioNode = src;
+
+  if (vocalCleaner?.enabled) {
+    const p = getVocalCleanerParams(vocalCleaner.level);
+    const hpf = offline.createBiquadFilter();
+    hpf.type = 'highpass';
+    hpf.frequency.value = p.hpfHz;
+
+    const bleed = offline.createBiquadFilter();
+    bleed.type = 'peaking';
+    bleed.frequency.value = p.bleedNotchHz;
+    bleed.Q.value = p.bleedNotchQ;
+    bleed.gain.value = p.bleedNotchDb;
+
+    const presence = offline.createBiquadFilter();
+    presence.type = 'peaking';
+    presence.frequency.value = p.presenceHz;
+    presence.Q.value = p.presenceQ;
+    presence.gain.value = p.presenceDb;
+
+    const deEsser = offline.createBiquadFilter();
+    deEsser.type = 'peaking';
+    deEsser.frequency.value = p.deEsserHz;
+    deEsser.Q.value = p.deEsserQ;
+    deEsser.gain.value = p.deEsserDb;
+
+    tail.connect(hpf);
+    hpf.connect(bleed);
+    bleed.connect(presence);
+    presence.connect(deEsser);
+    tail = deEsser;
+  }
+
+  const fadeGain = offline.createGain();
+  const safeIn = Math.max(0, Math.min(clipDur * 0.45, fadeInSec));
+  const safeOut = Math.max(0, Math.min(clipDur * 0.45, fadeOutSec));
+
+  if (safeIn > 0.01) {
+    fadeGain.gain.setValueAtTime(0.0001, 0);
+    fadeGain.gain.linearRampToValueAtTime(1.0, safeIn);
+  } else {
+    fadeGain.gain.setValueAtTime(1.0, 0);
+  }
+
+  if (safeOut > 0.01) {
+    const outStart = Math.max(safeIn, clipDur - safeOut);
+    fadeGain.gain.setValueAtTime(1.0, outStart);
+    fadeGain.gain.linearRampToValueAtTime(0.0001, clipDur);
+  }
+
+  const limiter = offline.createDynamicsCompressor();
+  limiter.threshold.value = -1.0;
+  limiter.knee.value = 6;
+  limiter.ratio.value = 12;
+  limiter.attack.value = 0.002;
+  limiter.release.value = 0.08;
+
+  tail.connect(fadeGain);
+  fadeGain.connect(limiter);
+  limiter.connect(offline.destination);
+
+  src.start(0, range.startSec, clipDur);
+
+  const rendered = await offline.startRendering();
+  onProgress?.(88, 'Kodowanie audio...');
+  const wav = encodeAudioBufferToWav(rendered);
+  onProgress?.(100, 'Gotowe');
+  return wav;
+}

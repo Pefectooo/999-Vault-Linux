@@ -24,6 +24,9 @@ import {
   SlidersHorizontal,
   GitCompareArrows,
   Mic2,
+  Layers,
+  Scissors,
+  Keyboard,
 } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
@@ -32,6 +35,7 @@ import { usePlaylistStore } from '../stores/usePlaylistStore';
 import { useStemsStore } from '../stores/useStemsStore';
 import { useThemeStore } from '../stores/useThemeStore';
 import { ERA_STATIONS } from '../constants/eras';
+import { VaultTooltip } from './VaultTooltip';
 import type { ActiveView } from '../types';
 
 export const Sidebar: React.FC = () => {
@@ -44,6 +48,8 @@ export const Sidebar: React.FC = () => {
   const setStudioFxOpen = useUIStore((s) => s.setStudioFxOpen);
   const setCinemaOpen = useUIStore((s) => s.setCinemaOpen);
   const openAbCompare = useUIStore((s) => s.openAbCompare);
+  const openClipMaker = useUIStore((s) => s.openClipMaker);
+  const setShortcutsModalOpen = useUIStore((s) => s.setShortcutsModalOpen);
   const openSmartPlaylistModal = useUIStore((s) => s.openSmartPlaylistModal);
   const pushToast = useUIStore((s) => s.pushToast);
 
@@ -85,6 +91,7 @@ export const Sidebar: React.FC = () => {
     { id: 'library', label: 'All Local Tracks', icon: <Library size={16} />, badge: tracks.length || undefined },
     { id: 'favorites', label: 'Favorites', icon: <Heart size={16} />, badge: favCount || undefined },
     { id: 'stems-vault', label: 'Stems Vault', icon: <Mic2 size={16} />, badge: stemsQueueActive || stemsCacheCount || undefined },
+    { id: 'mashup', label: 'Mashup Studio', icon: <Layers size={16} /> },
     { id: 'tracker', label: 'Tracker & Timeline', icon: <CalendarClock size={16} /> },
     { id: 'snippets', label: 'Snippets Vault', icon: <Film size={16} /> },
     { id: 'radio', label: 'Smart Radio', icon: <Radio size={16} /> },
@@ -144,32 +151,32 @@ export const Sidebar: React.FC = () => {
             {collectionItems.map((item) => {
               const active = activeView === item.id;
               return (
-                <button
-                  key={item.id}
-                  type="button"
-                  title={item.label}
-                  onClick={() => {
-                    if (item.id === 'library') setEraFilter('ALL');
-                    setActiveView(item.id);
-                  }}
-                  className={`flex items-center ${
-                    compact ? 'justify-center px-0' : 'justify-between px-3'
-                  } py-2 rounded-[var(--radius-ui)] text-[13px] font-medium transition ${
-                    active
-                      ? 'bg-white/[0.1] text-white'
-                      : 'text-[var(--text-secondary)] hover:bg-white/[0.05] hover:text-white'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <span style={active ? { color: 'var(--accent)' } : undefined}>{item.icon}</span>
-                    {!compact && <span className="truncate">{item.label}</span>}
-                  </span>
-                  {!compact && item.badge !== undefined && (
-                    <span className="text-[10.5px] font-mono px-1.5 py-0.5 rounded-full bg-white/[0.07] text-[var(--text-muted)]">
-                      {item.badge}
+                <VaultTooltip key={item.id} label={item.label} placement="right" disabled={!compact} className="w-full">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (item.id === 'library') setEraFilter('ALL');
+                      setActiveView(item.id);
+                    }}
+                    className={`w-full flex items-center ${
+                      compact ? 'justify-center px-0' : 'justify-between px-3'
+                    } py-2 rounded-[var(--radius-ui)] text-[13px] font-medium transition ${
+                      active
+                        ? 'bg-white/[0.1] text-white'
+                        : 'text-[var(--text-secondary)] hover:bg-white/[0.05] hover:text-white'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <span style={active ? { color: 'var(--accent)' } : undefined}>{item.icon}</span>
+                      {!compact && <span className="truncate">{item.label}</span>}
                     </span>
-                  )}
-                </button>
+                    {!compact && item.badge !== undefined && (
+                      <span className="text-[10.5px] font-mono tabular-nums text-[var(--text-muted)]">
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                </VaultTooltip>
               );
             })}
           </nav>
@@ -321,87 +328,121 @@ export const Sidebar: React.FC = () => {
       </div>
 
       {/* Studio Tools pinned bottom */}
-      <div className="pt-3 mt-3 border-t border-[var(--border-subtle)] space-y-1">
+      <div className="pt-3 mt-3 border-t border-[var(--border-subtle)] space-y-0.5">
         {!compact && (
           <div className="px-2.5 mb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--text-muted)]">
             Studio Tools
           </div>
         )}
-        <button
-          type="button"
-          onClick={() => void handleScanFolder()}
-          disabled={scanning}
-          className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
-          title="Scan Music Folder"
-        >
-          <FolderPlus size={15} style={{ color: 'var(--accent)' }} />
-          {!compact && <span>{scanning ? 'Scanning...' : 'Scan Music Folder'}</span>}
-        </button>
-        <button
-          type="button"
-          onClick={() => setCommandSearchOpen(true)}
-          className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
-          title="Command Palette (Ctrl+K)"
-        >
-          <Search size={15} />
-          {!compact && <span>Command Palette</span>}
-        </button>
-        <button
-          type="button"
-          onClick={() => setCinemaOpen(true)}
-          className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
-          title="Cinema Visualizer (V)"
-        >
-          <Disc3 size={15} />
-          {!compact && <span>Cinema Visualizer</span>}
-        </button>
-        <button
-          type="button"
-          onClick={() => setStudioFxOpen(true)}
-          className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
-          title="Studio FX Lab & WAV Export"
-        >
-          <SlidersHorizontal size={15} />
-          {!compact && <span>Studio FX Lab</span>}
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            const seedId = currentTrackId ?? tracks[0]?.id;
-            if (!seedId) {
-              pushToast('No tracks loaded', 'Scan a music folder first to compare versions.', 'info');
-              return;
-            }
-            openAbCompare(seedId);
-          }}
-          className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
-          title="A/B Version Comparator"
-        >
-          <GitCompareArrows size={15} />
-          {!compact && <span>A/B Comparator</span>}
-        </button>
-        <button
-          type="button"
-          onClick={() => setEqModalOpen(true)}
-          className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
-          title="Equalizer & DSP"
-        >
-          <Sliders size={15} />
-          {!compact && <span>Equalizer &amp; DSP</span>}
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveView('settings')}
-          className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-2 rounded-xl text-xs font-medium transition ${
-            activeView === 'settings'
-              ? 'bg-white/[0.1] text-white'
-              : 'text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06]'
-          }`}
-          title="Settings"
-        >
-          <Settings size={15} style={activeView === 'settings' ? { color: 'var(--accent)' } : undefined} />
-          {!compact && <span>Settings</span>}
-        </button>
+        <VaultTooltip label="Skanuj folder muzyczny" placement="right" disabled={!compact} className="w-full">
+          <button
+            type="button"
+            onClick={() => void handleScanFolder()}
+            disabled={scanning}
+            className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-1.5 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
+          >
+            <FolderPlus size={15} style={{ color: 'var(--accent)' }} />
+            {!compact && <span className="truncate">{scanning ? 'Scanning...' : 'Scan Music Folder'}</span>}
+          </button>
+        </VaultTooltip>
+        <VaultTooltip label="Paleta komend" shortcut="Ctrl+K" placement="right" disabled={!compact} className="w-full">
+          <button
+            type="button"
+            onClick={() => setCommandSearchOpen(true)}
+            className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-1.5 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
+          >
+            <Search size={15} />
+            {!compact && <span className="truncate">Command Palette</span>}
+          </button>
+        </VaultTooltip>
+        <VaultTooltip label="Wytnij fragment audio (Clip Maker)" shortcut="C" placement="right" disabled={!compact} className="w-full">
+          <button
+            type="button"
+            onClick={() => {
+              const seedId = currentTrackId ?? tracks[0]?.id;
+              if (!seedId) {
+                pushToast('Brak utworów', 'Dodaj folder z muzyką, aby wyciąć fragment.', 'info');
+                return;
+              }
+              openClipMaker(seedId);
+            }}
+            className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-1.5 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
+          >
+            <Scissors size={15} />
+            {!compact && <span className="truncate">Clip Maker</span>}
+          </button>
+        </VaultTooltip>
+        <VaultTooltip label="Cinema Visualizer" shortcut="V" placement="right" disabled={!compact} className="w-full">
+          <button
+            type="button"
+            onClick={() => setCinemaOpen(true)}
+            className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-1.5 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
+          >
+            <Disc3 size={15} />
+            {!compact && <span className="truncate">Cinema Visualizer</span>}
+          </button>
+        </VaultTooltip>
+        <VaultTooltip label="Studio FX Lab i Eksport" shortcut="X" placement="right" disabled={!compact} className="w-full">
+          <button
+            type="button"
+            onClick={() => setStudioFxOpen(true)}
+            className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-1.5 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
+          >
+            <SlidersHorizontal size={15} />
+            {!compact && <span className="truncate">Studio FX Lab</span>}
+          </button>
+        </VaultTooltip>
+        <VaultTooltip label="Porównywarka wersji A/B" placement="right" disabled={!compact} className="w-full">
+          <button
+            type="button"
+            onClick={() => {
+              const seedId = currentTrackId ?? tracks[0]?.id;
+              if (!seedId) {
+                pushToast('No tracks loaded', 'Scan a music folder first to compare versions.', 'info');
+                return;
+              }
+              openAbCompare(seedId);
+            }}
+            className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-1.5 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
+          >
+            <GitCompareArrows size={15} />
+            {!compact && <span className="truncate">A/B Comparator</span>}
+          </button>
+        </VaultTooltip>
+        <VaultTooltip label="Equalizer 10-Band i DSP" placement="right" disabled={!compact} className="w-full">
+          <button
+            type="button"
+            onClick={() => setEqModalOpen(true)}
+            className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-1.5 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
+          >
+            <Sliders size={15} />
+            {!compact && <span className="truncate">Equalizer &amp; DSP</span>}
+          </button>
+        </VaultTooltip>
+        <VaultTooltip label="Skróty klawiszowe" shortcut="?" placement="right" disabled={!compact} className="w-full">
+          <button
+            type="button"
+            onClick={() => setShortcutsModalOpen(true)}
+            className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-1.5 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
+          >
+            <Keyboard size={15} />
+            {!compact && <span className="truncate">Skróty klawiszowe</span>}
+          </button>
+        </VaultTooltip>
+        <VaultTooltip label="Ustawienia" placement="right" disabled={!compact} className="w-full">
+          <button
+            type="button"
+            onClick={() => setActiveView('settings')}
+            className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-1.5 rounded-xl text-xs font-medium transition ${
+              activeView === 'settings'
+                ? 'bg-white/[0.1] text-white'
+                : 'text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06]'
+            }`}
+          >
+            <Settings size={15} style={activeView === 'settings' ? { color: 'var(--accent)' } : undefined} />
+            {!compact && <span className="truncate">Settings</span>}
+          </button>
+        </VaultTooltip>
       </div>
     </aside>
   );

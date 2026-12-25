@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, RotateCcw, Download, Sliders, Radio, Zap, Disc3, Waves } from 'lucide-react';
+import { X, RotateCcw, Download, Sliders, Radio, Zap, Disc3, Waves, Scissors } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
@@ -533,10 +533,25 @@ export const StudioFxModal: React.FC = () => {
                 })}
               </div>
 
-              <div className="flex items-center gap-2.5">
-                {/* Format selector: FLAC / WAV */}
+              <div className="flex items-center gap-2">
+                {track && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      close();
+                      const st = usePlayerStore.getState();
+                      useUIStore.getState().openClipMaker(track.id, st.loopA, st.loopB);
+                    }}
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.07] hover:bg-white/[0.13] border border-white/[0.1] text-xs font-semibold text-white transition whitespace-nowrap"
+                  >
+                    <Scissors size={13} />
+                    <span>Clip Maker</span>
+                  </button>
+                )}
+
+                {/* Format selector: FLAC / MP3 / WAV */}
                 <div className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.08]">
-                  {(['flac', 'wav'] as const).map((fmt) => (
+                  {(['flac', 'mp3', 'wav'] as const).map((fmt) => (
                     <button
                       key={fmt}
                       type="button"

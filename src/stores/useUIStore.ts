@@ -68,6 +68,17 @@ interface UIState {
   customRadioModal: { open: boolean; editing: RadioStation | null };
   contextMenu: ContextMenuState | null;
   geniusDrawer: { open: boolean; data: GeniusSongData | null; activeAnnotationId: number | null };
+  shortcutsModalOpen: boolean;
+  clipMakerModal: {
+    open: boolean;
+    trackId: string | null;
+    initialStartSec: number | null;
+    initialEndSec: number | null;
+  };
+  mashupSeed: {
+    vocalTrackId?: string | null;
+    instTrackId?: string | null;
+  };
   miniPlayerOpen: boolean;
   toasts: ToastMessage[];
   hudToast: HudToastMessage | null;
@@ -104,6 +115,10 @@ interface UIState {
   closeContextMenu: () => void;
   openGeniusDrawer: (data: GeniusSongData, annotationId?: number | null) => void;
   closeGeniusDrawer: () => void;
+  setShortcutsModalOpen: (open: boolean) => void;
+  openClipMaker: (trackId: string, initialStartSec?: number | null, initialEndSec?: number | null) => void;
+  closeClipMaker: () => void;
+  openMashupWithTrack: (deck: 'vocal' | 'inst', trackId: string) => void;
   setMiniPlayerOpen: (open: boolean) => void;
   pushToast: (title: string, description?: string, variant?: ToastMessage['variant']) => void;
   dismissToast: (id: string) => void;
@@ -137,6 +152,9 @@ export const useUIStore = create<UIState>((set, get) => ({
   customRadioModal: { open: false, editing: null },
   contextMenu: null,
   geniusDrawer: { open: false, data: null, activeAnnotationId: null },
+  shortcutsModalOpen: false,
+  clipMakerModal: { open: false, trackId: null, initialStartSec: null, initialEndSec: null },
+  mashupSeed: { vocalTrackId: null, instTrackId: null },
   miniPlayerOpen: false,
   toasts: [],
   hudToast: null,
@@ -206,6 +224,26 @@ export const useUIStore = create<UIState>((set, get) => ({
     set({ geniusDrawer: { open: true, data, activeAnnotationId } }),
   closeGeniusDrawer: () =>
     set({ geniusDrawer: { open: false, data: null, activeAnnotationId: null } }),
+  setShortcutsModalOpen: (shortcutsModalOpen) => set({ shortcutsModalOpen, contextMenu: null }),
+  openClipMaker: (trackId, initialStartSec = null, initialEndSec = null) =>
+    set({
+      clipMakerModal: { open: true, trackId, initialStartSec, initialEndSec },
+      contextMenu: null,
+    }),
+  closeClipMaker: () =>
+    set({ clipMakerModal: { open: false, trackId: null, initialStartSec: null, initialEndSec: null } }),
+  openMashupWithTrack: (deck, trackId) =>
+    set((s) => ({
+      activeView: 'mashup',
+      karaokeOpen: false,
+      cinemaOpen: false,
+      contextMenu: null,
+      mashupSeed: {
+        ...s.mashupSeed,
+        vocalTrackId: deck === 'vocal' ? trackId : s.mashupSeed.vocalTrackId,
+        instTrackId: deck === 'inst' ? trackId : s.mashupSeed.instTrackId,
+      },
+    })),
   setMiniPlayerOpen: (miniPlayerOpen) => set({ miniPlayerOpen }),
 
   pushToast: (title, description, variant = 'info') => {

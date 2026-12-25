@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Play,
   Pause,
@@ -17,6 +17,8 @@ import {
   SlidersHorizontal,
   Disc3,
   PictureInPicture2,
+  Scissors,
+  MoreHorizontal,
 } from 'lucide-react';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
@@ -31,6 +33,7 @@ import { SlowedReverbControl } from './SlowedReverbControl';
 import { VocalIsolatorControl } from './VocalIsolatorControl';
 import { SleepTimerControl } from './SleepTimerControl';
 import { VersionSwitcher } from './VersionSwitcher';
+import { VaultTooltip } from './VaultTooltip';
 import { getPlayerDockAppearance } from '../utils/dockStyles';
 
 export const PlayerBar: React.FC = () => {
@@ -59,6 +62,7 @@ export const PlayerBar: React.FC = () => {
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite);
   const openSongInfo = useUIStore((s) => s.openSongInfo);
   const openCoverPicker = useUIStore((s) => s.openCoverPicker);
+  const openClipMaker = useUIStore((s) => s.openClipMaker);
   const karaokeOpen = useUIStore((s) => s.karaokeOpen);
   const setKaraokeOpen = useUIStore((s) => s.setKaraokeOpen);
   const cinemaOpen = useUIStore((s) => s.cinemaOpen);
@@ -71,6 +75,20 @@ export const PlayerBar: React.FC = () => {
   const pushToast = useUIStore((s) => s.pushToast);
   const pushHudToast = useUIStore((s) => s.pushHudToast);
 
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const toolsRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!toolsOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (toolsRef.current && !toolsRef.current.contains(e.target as Node)) {
+        setToolsOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [toolsOpen]);
+
   const studioFxActive =
     studioFx.spatial8DEnabled ||
     studioFx.nightcoreEnabled ||
@@ -82,11 +100,12 @@ export const PlayerBar: React.FC = () => {
   const edgePct = duration > 0 ? Math.max(0, Math.min(100, (currentTime / duration) * 100)) : 0;
 
   const handleToggleMini = async () => {
+    setToolsOpen(false);
     const opened = await vaultApi.mini.toggle();
     if (opened) {
       setMiniPlayerOpen(true);
     } else if (!vaultApi.isElectron) {
-      pushToast('Mini-player', 'Floating always-on-top mini-player is active in the Linux desktop Electron app.', 'info');
+      pushToast('Mini-player', 'Pływający mini-player działa w natywnej aplikacji Linux Electron.', 'info');
     } else {
       setMiniPlayerOpen(false);
     }
@@ -95,7 +114,7 @@ export const PlayerBar: React.FC = () => {
   return (
     <div className={`shrink-0 z-20 ${dock.outerClassName}`}>
       <footer
-        className={`theme-surface grid grid-cols-[minmax(0,1fr)_minmax(280px,1.55fr)_minmax(0,1fr)] items-center gap-4 select-none ${dock.dockClassName}`}
+        className={`theme-surface grid grid-cols-[minmax(170px,1fr)_minmax(260px,1.45fr)_minmax(220px,1fr)] items-center gap-3 select-none ${dock.dockClassName}`}
         style={dock.dockStyle}
       >
         {dock.isEdgeProgress && (
@@ -111,234 +130,376 @@ export const PlayerBar: React.FC = () => {
           </div>
         )}
 
-      {/* Left Zone: Cover, tightly grouped title/artist + Heart/Info + Versions switcher */}
-      <div className="flex items-center gap-2.5 min-w-0 justify-self-start w-full">
-        <button
-          type="button"
-          onClick={() => track && openCoverPicker(track.id)}
-          className={`relative rounded-xl overflow-hidden bg-white/[0.05] border border-white/[0.08] shrink-0 group transition ${
-            ultraSlim ? 'w-10 h-10' : 'w-12 h-12'
-          }`}
-          style={{ boxShadow: '0 8px 20px -10px rgba(0,0,0,0.72)' }}
-          title={track ? 'Change Cover Art (Alternate Covers)' : 'No track loaded'}
-        >
-          <TrackCover
-            track={track}
-            iconSize={18}
-            className="w-full h-full object-cover transition duration-300 group-hover:scale-105"
-          />
-        </button>
+        {/* Left Zone: Cover, title/artist, Heart & Song Info */}
+        <div className="flex items-center gap-2.5 min-w-0 justify-self-start w-full">
+          <VaultTooltip label={track ? 'Zmień okładkę utworu' : 'Brak załadowanego utworu'}>
+            <button
+              type="button"
+              onClick={() => track && openCoverPicker(track.id)}
+              className={`relative rounded-xl overflow-hidden bg-white/[0.05] border border-white/[0.08] shrink-0 group transition ${
+                ultraSlim ? 'w-10 h-10' : 'w-12 h-12'
+              }`}
+              style={{ boxShadow: '0 8px 20px -10px rgba(0,0,0,0.72)' }}
+              aria-label="Zmień okładkę"
+            >
+              <TrackCover
+                track={track}
+                iconSize={18}
+                className="w-full h-full object-cover transition duration-300 group-hover:scale-105"
+              />
+            </button>
+          </VaultTooltip>
 
-        <div className="min-w-0 max-w-full">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate leading-tight">
-              {track ? track.title : 'Ready to play'}
-            </span>
-            {track?.eraCode && !ultraSlim && (
-              <span
-                className="shrink-0 px-1.5 py-[1px] rounded-md text-[9px] font-bold tracking-wide"
-                style={{ background: `${eraAccent}22`, color: eraAccent }}
-              >
-                {track.eraCode}
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate leading-tight">
+                {track ? track.title : 'Gotowy do odtwarzania'}
               </span>
+              {track?.eraCode && !ultraSlim && (
+                <span
+                  className="shrink-0 text-[10px] font-bold font-mono tracking-wide"
+                  style={{ color: eraAccent }}
+                >
+                  · {track.eraCode}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
+              <span className="text-[11.5px] text-[var(--text-secondary)] truncate leading-tight">
+                {snippetPreviewActive
+                  ? 'Wstrzymano dla podglądu snippetu...'
+                  : track
+                    ? `${track.artist}${track.projectName ? ` · ${track.projectName}` : ''}`
+                    : 'Dodaj folder z muzyką'}
+              </span>
+              {!ultraSlim && <VersionSwitcher track={track} placement="up" align="left" />}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-0.5 shrink-0">
+            <VaultTooltip label={track?.isFavorite ? 'Usuń z ulubionych' : 'Dodaj do ulubionych'}>
+              <button
+                type="button"
+                disabled={!track}
+                onClick={() => track && toggleFavorite(track.id)}
+                className={`p-1.5 rounded-lg hover:bg-white/[0.08] disabled:opacity-30 transition ${
+                  track?.isFavorite ? 'text-rose-400' : 'text-[var(--text-muted)] hover:text-rose-300'
+                }`}
+                aria-label="Ulubione"
+              >
+                <Heart size={14} fill={track?.isFavorite ? 'currentColor' : 'none'} />
+              </button>
+            </VaultTooltip>
+
+            <VaultTooltip label="Informacje o utworze, notatki i snippety" shortcut="I">
+              <button
+                type="button"
+                disabled={!track}
+                onClick={() => track && openSongInfo(track.id)}
+                className="hidden sm:flex p-1.5 rounded-lg hover:bg-white/[0.08] text-[var(--text-muted)] hover:text-white disabled:opacity-30 transition"
+                aria-label="Informacje o utworze"
+              >
+                <Info size={14} />
+              </button>
+            </VaultTooltip>
+          </div>
+        </div>
+
+        {/* Center Zone: Transport + Interactive Waveform Seekbar */}
+        <div className="flex flex-col items-center justify-center gap-1 min-w-0 w-full max-w-[540px] mx-auto">
+          <div className="flex items-center gap-3">
+            <VaultTooltip label={shuffle ? 'Smart Shuffle: WŁĄCZONY' : 'Smart Shuffle (anty-powtórzenia)'} shortcut="S">
+              <button
+                type="button"
+                onClick={() => {
+                  toggleShuffle();
+                  const nextShuffle = usePlayerStore.getState().shuffle;
+                  pushHudToast(nextShuffle ? 'Smart Shuffle ON' : 'Smart Shuffle OFF', nextShuffle ? '50-track anti-repeat' : undefined, nextShuffle ? 'success' : 'info');
+                }}
+                className="p-1 rounded-lg hover:bg-white/[0.07] transition"
+                style={{ color: shuffle ? 'var(--accent)' : 'var(--text-muted)' }}
+                aria-label="Smart Shuffle"
+              >
+                <Shuffle size={13.5} />
+              </button>
+            </VaultTooltip>
+
+            <VaultTooltip label="Poprzedni utwór" shortcut="Shift+←">
+              <button
+                type="button"
+                onClick={() => void previous()}
+                className="p-1 rounded-lg text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.07] transition"
+                aria-label="Poprzedni utwór"
+              >
+                <SkipBack size={16} fill="currentColor" />
+              </button>
+            </VaultTooltip>
+
+            <VaultTooltip label={isPlaying ? 'Pauza' : 'Odtwarzaj'} shortcut="Spacja">
+              <button
+                type="button"
+                onClick={() => void togglePlayPause()}
+                className={`rounded-full flex items-center justify-center transition duration-150 hover:scale-105 active:scale-95 bg-white text-[#0a0b0f] ${
+                  ultraSlim ? 'w-8 h-8' : 'w-9 h-9'
+                }`}
+                style={{
+                  boxShadow: '0 4px 18px -2px rgba(255,255,255,0.22), 0 0 14px -4px var(--accent-glow)',
+                }}
+                aria-label={isPlaying ? 'Pauza' : 'Odtwarzaj'}
+              >
+                {isPlaying ? (
+                  <Pause size={15} fill="currentColor" />
+                ) : (
+                  <Play size={15} fill="currentColor" className="ml-0.5" />
+                )}
+              </button>
+            </VaultTooltip>
+
+            <VaultTooltip label="Następny utwór" shortcut="Shift+→">
+              <button
+                type="button"
+                onClick={() => void next()}
+                className="p-1 rounded-lg text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.07] transition"
+                aria-label="Następny utwór"
+              >
+                <SkipForward size={16} fill="currentColor" />
+              </button>
+            </VaultTooltip>
+
+            <VaultTooltip label={`Powtarzanie: ${repeat === 'one' ? 'Jeden' : repeat === 'all' ? 'Wszystkie' : 'Wył.'}`} shortcut="R">
+              <button
+                type="button"
+                onClick={() => {
+                  cycleRepeat();
+                  const nextRepeat = usePlayerStore.getState().repeat;
+                  const label = nextRepeat === 'one' ? 'Repeat One' : nextRepeat === 'all' ? 'Repeat All' : 'Repeat Off';
+                  pushHudToast(label, undefined, nextRepeat === 'off' ? 'info' : 'success');
+                }}
+                className="p-1 rounded-lg hover:bg-white/[0.07] transition"
+                style={{ color: repeat !== 'off' ? 'var(--accent)' : 'var(--text-muted)' }}
+                aria-label="Powtarzanie"
+              >
+                {repeat === 'one' ? <Repeat1 size={13.5} /> : <Repeat size={13.5} />}
+              </button>
+            </VaultTooltip>
+          </div>
+
+          <WaveformSeekbar variant={ultraSlim ? 'slim' : 'default'} />
+        </div>
+
+        {/* Right Zone: Clean, non-crowded controls + responsive Studio Tools overflow so Volume NEVER disappears */}
+        <div className="flex items-center justify-end gap-1 min-w-0">
+          <VocalIsolatorControl compact popoverPlacement="up" popoverAlign="right" />
+          <SlowedReverbControl compact popoverAlign="right" />
+
+          {/* Expanded desktop tools on 2xl+ screens */}
+          <div className="hidden 2xl:flex items-center gap-0.5 shrink-0">
+            <SleepTimerControl popoverAlign="right" />
+
+            <VaultTooltip label="Wytnij fragment (Clip Maker)" shortcut="C">
+              <button
+                type="button"
+                disabled={!track}
+                onClick={() => track && openClipMaker(track.id)}
+                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-white hover:bg-white/[0.08] disabled:opacity-30 transition"
+                aria-label="Clip Maker"
+              >
+                <Scissors size={14} />
+              </button>
+            </VaultTooltip>
+
+            <VaultTooltip label="Studio FX Lab (8D, Lo-Fi, Nightcore, Eksport)" shortcut="X">
+              <button
+                type="button"
+                onClick={() => setStudioFxOpen(true)}
+                className="p-1.5 rounded-lg hover:bg-white/[0.08] transition"
+                style={{ color: studioFxActive ? 'var(--accent)' : 'var(--text-muted)' }}
+                aria-label="Studio FX Lab"
+              >
+                <SlidersHorizontal size={14.5} />
+              </button>
+            </VaultTooltip>
+
+            <VaultTooltip label="Equalizer 10-pasmowy i DSP">
+              <button
+                type="button"
+                onClick={() => setEqModalOpen(true)}
+                className="p-1.5 rounded-lg hover:bg-white/[0.08] transition"
+                style={{ color: eqEnabled ? 'var(--accent)' : 'var(--text-muted)' }}
+                aria-label="Equalizer"
+              >
+                <Sliders size={14.5} />
+              </button>
+            </VaultTooltip>
+
+            <VaultTooltip label="Cinema Visualizer pełnoekranowy" shortcut="V">
+              <button
+                type="button"
+                onClick={() => setCinemaOpen(!cinemaOpen)}
+                className="p-1.5 rounded-lg hover:bg-white/[0.08] transition"
+                style={{ color: cinemaOpen ? 'var(--accent)' : 'var(--text-muted)' }}
+                aria-label="Cinema Visualizer"
+              >
+                <Disc3 size={14.5} />
+              </button>
+            </VaultTooltip>
+
+            <VaultTooltip label="Pływający Mini-Player">
+              <button
+                type="button"
+                onClick={() => void handleToggleMini()}
+                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-white hover:bg-white/[0.08] transition"
+                aria-label="Mini-Player"
+              >
+                <PictureInPicture2 size={14.5} />
+              </button>
+            </VaultTooltip>
+          </div>
+
+          {/* Compact Studio Tools overflow menu on < 2xl widths to prevent crowding */}
+          <div className="relative 2xl:hidden shrink-0" ref={toolsRef}>
+            <VaultTooltip label="Więcej narzędzi Studio (FX, EQ, Clip, Cinema)">
+              <button
+                type="button"
+                onClick={() => setToolsOpen((v) => !v)}
+                className={`p-1.5 rounded-lg transition ${
+                  toolsOpen || studioFxActive || eqEnabled
+                    ? 'bg-white/[0.12] text-white'
+                    : 'text-[var(--text-muted)] hover:text-white hover:bg-white/[0.08]'
+                }`}
+                style={studioFxActive || eqEnabled ? { color: 'var(--accent)' } : undefined}
+                aria-label="Więcej narzędzi Studio"
+              >
+                <MoreHorizontal size={15} />
+              </button>
+            </VaultTooltip>
+
+            {toolsOpen && (
+              <div className="absolute right-0 bottom-full mb-2.5 w-60 rounded-2xl border border-white/[0.12] bg-[#0b0d14]/96 p-2 shadow-2xl backdrop-blur-2xl z-50 space-y-1">
+                <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-white/45">
+                  Narzędzia Studio
+                </div>
+                <button
+                  type="button"
+                  disabled={!track}
+                  onClick={() => {
+                    setToolsOpen(false);
+                    if (track) openClipMaker(track.id);
+                  }}
+                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs text-white/85 hover:bg-white/[0.08] disabled:opacity-35 transition"
+                >
+                  <span className="flex items-center gap-2">
+                    <Scissors size={14} /> Wytnij fragment (Clip)
+                  </span>
+                  <kbd className="text-[10px] font-mono text-white/45">C</kbd>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsOpen(false);
+                    setStudioFxOpen(true);
+                  }}
+                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs text-white/85 hover:bg-white/[0.08] transition"
+                >
+                  <span className="flex items-center gap-2">
+                    <SlidersHorizontal size={14} style={studioFxActive ? { color: 'var(--accent)' } : undefined} />
+                    Studio FX Lab
+                  </span>
+                  <kbd className="text-[10px] font-mono text-white/45">X</kbd>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsOpen(false);
+                    setEqModalOpen(true);
+                  }}
+                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs text-white/85 hover:bg-white/[0.08] transition"
+                >
+                  <span className="flex items-center gap-2">
+                    <Sliders size={14} style={eqEnabled ? { color: 'var(--accent)' } : undefined} />
+                    Equalizer 10-Band
+                  </span>
+                  {eqEnabled && <span className="text-[10px] text-emerald-400 font-semibold">ON</span>}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsOpen(false);
+                    setCinemaOpen(!cinemaOpen);
+                  }}
+                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs text-white/85 hover:bg-white/[0.08] transition"
+                >
+                  <span className="flex items-center gap-2">
+                    <Disc3 size={14} style={cinemaOpen ? { color: 'var(--accent)' } : undefined} />
+                    Cinema Visualizer
+                  </span>
+                  <kbd className="text-[10px] font-mono text-white/45">V</kbd>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleToggleMini()}
+                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs text-white/85 hover:bg-white/[0.08] transition"
+                >
+                  <span className="flex items-center gap-2">
+                    <PictureInPicture2 size={14} /> Mini-Player
+                  </span>
+                </button>
+                <div className="pt-1 border-t border-white/[0.08] flex items-center justify-between px-2.5 py-1.5">
+                  <span className="text-[11px] text-white/60">Wyłącznik czasowy</span>
+                  <SleepTimerControl popoverAlign="right" />
+                </div>
+              </div>
             )}
           </div>
-          <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
-            <span className="text-[11.5px] text-[var(--text-secondary)] truncate leading-tight">
-              {snippetPreviewActive
-                ? 'Paused for snippet preview...'
-                : track
-                  ? `${track.artist}${track.projectName ? ` · ${track.projectName}` : ''}`
-                  : 'Add a Linux folder to listen'}
-            </span>
-            {!ultraSlim && <VersionSwitcher track={track} placement="up" align="left" />}
+
+          <VaultTooltip label="Kolejka odtwarzania" shortcut="Q">
+            <button
+              type="button"
+              onClick={() => setQueueOpen(!queueOpen)}
+              className="p-1.5 rounded-lg hover:bg-white/[0.08] transition shrink-0"
+              style={{ color: queueOpen ? 'var(--accent)' : 'var(--text-muted)' }}
+              aria-label="Kolejka odtwarzania"
+            >
+              <ListMusic size={14.5} />
+            </button>
+          </VaultTooltip>
+
+          <VaultTooltip label="Pełnoekranowy tryb Karaoke" shortcut="F">
+            <button
+              type="button"
+              onClick={() => setKaraokeOpen(!karaokeOpen)}
+              className="p-1.5 rounded-lg hover:bg-white/[0.08] transition shrink-0"
+              style={{ color: karaokeOpen ? 'var(--accent)' : 'var(--text-muted)' }}
+              aria-label="Tryb Karaoke"
+            >
+              <Maximize2 size={14} />
+            </button>
+          </VaultTooltip>
+
+          {/* Volume stays visible from md+ widths */}
+          <div className="hidden md:flex items-center gap-1.5 ml-1 pl-1.5 border-l border-white/[0.07] shrink-0">
+            <VaultTooltip label={muted ? 'Wyłącz wyciszenie' : 'Wycisz'} shortcut="M">
+              <button
+                type="button"
+                onClick={toggleMute}
+                className="p-1 rounded-lg text-[var(--text-muted)] hover:text-white transition"
+                aria-label="Wycisz"
+              >
+                {muted || volume === 0 ? <VolumeX size={14} /> : <Volume2 size={14} />}
+              </button>
+            </VaultTooltip>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              value={muted ? 0 : volume}
+              onChange={(e) => setVolume(parseFloat(e.target.value))}
+              className="vault-slider w-16 xl:w-20"
+              aria-label="Głośność"
+            />
           </div>
         </div>
-
-        <div className="flex items-center gap-0.5 shrink-0 ml-0.5">
-          <button
-            type="button"
-            disabled={!track}
-            onClick={() => track && toggleFavorite(track.id)}
-            className={`p-1.5 rounded-lg hover:bg-white/[0.08] disabled:opacity-30 transition ${
-              track?.isFavorite ? 'text-rose-400' : 'text-[var(--text-muted)] hover:text-rose-300'
-            }`}
-            title={track?.isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}
-          >
-            <Heart size={14} fill={track?.isFavorite ? 'currentColor' : 'none'} />
-          </button>
-
-          <button
-            type="button"
-            disabled={!track}
-            onClick={() => track && openSongInfo(track.id)}
-            className="hidden sm:flex p-1.5 rounded-lg hover:bg-white/[0.08] text-[var(--text-muted)] hover:text-white disabled:opacity-30 transition"
-            title="Song Info, Notes & Snippets (I)"
-          >
-            <Info size={14} />
-          </button>
-        </div>
-      </div>
-
-      {/* Center Zone (40%): Refined transport + slim precision scrubber */}
-      <div className="flex flex-col items-center justify-center gap-1 min-w-0 w-full max-w-[540px] mx-auto">
-        <div className="flex items-center gap-3.5">
-          <button
-            type="button"
-            onClick={() => {
-              toggleShuffle();
-              const nextShuffle = usePlayerStore.getState().shuffle;
-              pushHudToast(nextShuffle ? 'Smart Shuffle ON' : 'Smart Shuffle OFF', nextShuffle ? '50-track anti-repeat' : undefined, nextShuffle ? 'success' : 'info');
-            }}
-            className="p-1 rounded-lg hover:bg-white/[0.07] transition"
-            style={{ color: shuffle ? 'var(--accent)' : 'var(--text-muted)' }}
-            title="Smart Shuffle (50-track anti-repeat)"
-          >
-            <Shuffle size={13.5} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void previous()}
-            className="p-1 rounded-lg text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.07] transition"
-            title="Previous"
-          >
-            <SkipBack size={16} fill="currentColor" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void togglePlayPause()}
-            className={`rounded-full flex items-center justify-center transition duration-150 hover:scale-105 active:scale-95 bg-white text-[#0a0b0f] ${
-              ultraSlim ? 'w-8 h-8' : 'w-9 h-9'
-            }`}
-            style={{
-              boxShadow: '0 4px 18px -2px rgba(255,255,255,0.22), 0 0 14px -4px var(--accent-glow)',
-            }}
-            title="Play / Pause (Space)"
-            aria-label={isPlaying ? 'Pause' : 'Play'}
-          >
-            {isPlaying ? (
-              <Pause size={15} fill="currentColor" />
-            ) : (
-              <Play size={15} fill="currentColor" className="ml-0.5" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void next()}
-            className="p-1 rounded-lg text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.07] transition"
-            title="Next"
-          >
-            <SkipForward size={16} fill="currentColor" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              cycleRepeat();
-              const nextRepeat = usePlayerStore.getState().repeat;
-              const label = nextRepeat === 'one' ? 'Repeat One' : nextRepeat === 'all' ? 'Repeat All' : 'Repeat Off';
-              pushHudToast(label, undefined, nextRepeat === 'off' ? 'info' : 'success');
-            }}
-            className="p-1 rounded-lg hover:bg-white/[0.07] transition"
-            style={{ color: repeat !== 'off' ? 'var(--accent)' : 'var(--text-muted)' }}
-            title={`Repeat: ${repeat}`}
-          >
-            {repeat === 'one' ? <Repeat1 size={13.5} /> : <Repeat size={13.5} />}
-          </button>
-        </div>
-
-        <WaveformSeekbar variant={ultraSlim ? 'slim' : 'default'} />
-      </div>
-
-      {/* Right Zone (30%): AI Vocals, S+R pill, Sleep Timer, FX Lab, EQ, Queue, Mini-Player, Fullscreen, Volume */}
-      <div className="flex items-center justify-end gap-1 min-w-0">
-        <VocalIsolatorControl compact popoverPlacement="up" popoverAlign="right" />
-        <SlowedReverbControl compact popoverAlign="right" />
-        <SleepTimerControl popoverAlign="right" />
-
-        <button
-          type="button"
-          onClick={() => setStudioFxOpen(true)}
-          className="p-1.5 rounded-lg hover:bg-white/[0.08] transition shrink-0"
-          style={{ color: studioFxActive ? 'var(--accent)' : 'var(--text-muted)' }}
-          title="Studio FX Lab (8D, Lo-Fi, Nightcore, AI Vocals & WAV Export)"
-        >
-          <SlidersHorizontal size={14.5} />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setEqModalOpen(true)}
-          className="p-1.5 rounded-lg hover:bg-white/[0.08] transition shrink-0"
-          style={{ color: eqEnabled ? 'var(--accent)' : 'var(--text-muted)' }}
-          title="10-Band Equalizer & DSP"
-        >
-          <Sliders size={14.5} />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setQueueOpen(!queueOpen)}
-          className="p-1.5 rounded-lg hover:bg-white/[0.08] transition shrink-0"
-          style={{ color: queueOpen ? 'var(--accent)' : 'var(--text-muted)' }}
-          title="Playback Queue"
-        >
-          <ListMusic size={14.5} />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setCinemaOpen(!cinemaOpen)}
-          className="p-1.5 rounded-lg hover:bg-white/[0.08] transition shrink-0"
-          style={{ color: cinemaOpen ? 'var(--accent)' : 'var(--text-muted)' }}
-          title="Cinema Visualizer Fullscreen (V)"
-        >
-          <Disc3 size={14.5} />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => void handleToggleMini()}
-          className="hidden sm:flex p-1.5 rounded-lg text-[var(--text-muted)] hover:text-white hover:bg-white/[0.08] transition shrink-0"
-          title="Pop-out Mini-Player"
-        >
-          <PictureInPicture2 size={14.5} />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setKaraokeOpen(!karaokeOpen)}
-          className="p-1.5 rounded-lg hover:bg-white/[0.08] transition shrink-0"
-          style={{ color: karaokeOpen ? 'var(--accent)' : 'var(--text-muted)' }}
-          title="Fullscreen Karaoke Mode (F / L)"
-        >
-          <Maximize2 size={14} />
-        </button>
-
-        <div className="hidden lg:flex items-center gap-1.5 ml-1 pl-1.5 border-l border-white/[0.07] shrink-0">
-          <button
-            type="button"
-            onClick={toggleMute}
-            className="p-1 rounded-lg text-[var(--text-muted)] hover:text-white transition"
-            title="Mute (M)"
-          >
-            {muted || volume === 0 ? <VolumeX size={14} /> : <Volume2 size={14} />}
-          </button>
-          <input
-            type="range"
-            min={0}
-            max={1}
-            step={0.01}
-            value={muted ? 0 : volume}
-            onChange={(e) => setVolume(parseFloat(e.target.value))}
-            className="vault-slider w-16 xl:w-20"
-            aria-label="Volume"
-          />
-        </div>
-      </div>
       </footer>
     </div>
   );

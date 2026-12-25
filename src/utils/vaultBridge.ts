@@ -73,6 +73,16 @@ export interface VaultBridgeApi {
       lyricsRestored?: number;
       error?: string;
     }>;
+    pickFile: () => Promise<{
+      ok: boolean;
+      cancelled?: boolean;
+      filePath?: string;
+      data?: unknown;
+      error?: string;
+    }>;
+    applyBundle: (
+      bundle: unknown
+    ) => Promise<{ ok: boolean; storesRestored?: number; lyricsRestored?: number; error?: string }>;
   };
   notifications: {
     showTrackChange: (payload: {
@@ -333,8 +343,71 @@ const browserFallbackApi: VaultBridgeApi = {
     },
     restore: async () => ({
       ok: false,
-      error: 'Restore from disk JSON is available in the native Electron Linux desktop app.',
+      error: 'Użyj Importuj z podglądem, aby wybrać plik JSON.',
     }),
+    pickFile: async () => {
+      return new Promise((resolve) => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = '.json,application/json';
+        let settled = false;
+        const done = (res: { ok: boolean; cancelled?: boolean; filePath?: string; data?: unknown; error?: string }) => {
+          if (settled) return;
+          settled = true;
+          resolve(res);
+        };
+        input.onchange = async () => {
+          const file = input.files?.[0];
+          if (!file) {
+            done({ ok: false, cancelled: true });
+            return;
+          }
+          try {
+            const text = await file.text();
+            done({ ok: true, filePath: file.name, data: JSON.parse(text) });
+          } catch (err) {
+            done({ ok: false, error: err instanceof Error ? err.message : String(err) });
+          }
+        };
+        input.oncancel = () => done({ ok: false, cancelled: true });
+        input.click();
+      });
+    },
+    applyBundle: async (bundle: unknown) => {
+      try {
+        const obj = bundle as { stores?: Record<string, unknown>; lyrics?: Record<string, string> };
+        let storesRestored = 0;
+        let lyricsRestored = 0;
+        if (obj && typeof obj === 'object' && obj.stores && typeof obj.stores === 'object') {
+          for (const [k, v] of Object.entries(obj.stores)) {
+            const json = JSON.stringify(v);
+            memStore.set(k, json);
+            try {
+              localStorage.setItem(`v999:${k}`, json);
+            } catch {
+              // ignore quota
+            }
+            storesRestored++;
+          }
+        }
+        if (obj && typeof obj === 'object' && obj.lyrics && typeof obj.lyrics === 'object') {
+          for (const [k, v] of Object.entries(obj.lyrics)) {
+            if (typeof v !== 'string') continue;
+            const key = k.replace(/\.lrc$/i, '');
+            memStore.set(`lrc:${key}`, v);
+            try {
+              localStorage.setItem(`v999:lrc:${key}`, v);
+            } catch {
+              // ignore
+            }
+            lyricsRestored++;
+          }
+        }
+        return { ok: true, storesRestored, lyricsRestored };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
   },
   notifications: {
     showTrackChange: async () => false,

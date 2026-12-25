@@ -59,6 +59,23 @@ import {
   computeCollectorBadges,
 } from '../utils/vaultExplorer';
 import {
+  computeBpmMatchRate,
+  semitonesToPlaybackRate,
+  evaluateMashupKeyCompatibility,
+  clampClipRange,
+  formatPreciseTime,
+  parsePreciseTime,
+} from '../audio/mashupMath';
+import { normalizeDeviceLabel, findMatchingDeviceProfile } from '../utils/deviceProfiles';
+import { inspectBackupBundle, mergeBackupBundle } from '../utils/vaultBackup';
+import {
+  DEFAULT_SMART_FILTER,
+  countActiveSmartFilters,
+  extractUniqueMusicalKeys,
+  filterTracksSmart,
+  buildSmartPlaylistRulesFromFilter,
+} from '../utils/libraryFilters';
+import {
   AI_DEREVERB_MODEL,
   AVAILABLE_STEM_MODELS,
   DEFAULT_STEM_MODEL,
@@ -2291,6 +2308,215 @@ describe('Acapella Vocal Cleaner DSP, AI De-Reverb & Loudness Normalization', ()
     expect(computeLoudnessGainDb(2.0)).toBe(-12);
   });
 });
+
+describe('Major Upgrade: Mashup Math, Clip Maker, Smart Filters, Device Profiles & Vault Backup', () => {
+  it('matches half-time and double-time BPMs naturally in Mashup Studio', () => {
+    // 75 BPM vocal on 150 BPM trap beat should stay 1.0x (not 2.0x chipmunk!)
+    expect(computeBpmMatchRate(75, 150)).toBeCloseTo(1.0, 3);
+    // 140 BPM vocal on 147 BPM beat -> 1.05x
+    expect(computeBpmMatchRate(140, 147)).toBeCloseTo(1.05, 3);
+    // Semitones: +12 -> 2.0x, 0 -> 1.0x, -12 -> 0.5x
+    expect(semitonesToPlaybackRate(0)).toBeCloseTo(1.0, 5);
+    expect(semitonesToPlaybackRate(12)).toBeCloseTo(2.0, 5);
+    expect(semitonesToPlaybackRate(-12)).toBeCloseTo(0.5, 5);
+  });
+
+  it('evaluates Camelot harmonic key compatibility for Mashup decks', () => {
+    expect(evaluateMashupKeyCompatibility('Am', 'A minor').status).toBe('perfect');
+    expect(evaluateMashupKeyCompatibility('Am', 'Em').status).toBe('compatible');
+    expect(evaluateMashupKeyCompatibility('Am', 'F#m').status).toBe('clash');
+    expect(evaluateMashupKeyCompatibility(null, 'Am').status).toBe('unknown');
+  });
+
+  it('clamps Clip Maker ranges safely and parses/formats mm:ss.d timestamps', () => {
+    expect(clampClipRange(-5, 0.1, 180)).toEqual({ startSec: 0, endSec: 0.5 });
+    expect(clampClipRange(179.9, 210, 180)).toEqual({ startSec: 179.5, endSec: 180 });
+    expect(clampClipRange(15.24, 45.76, 200)).toEqual({ startSec: 15.2, endSec: 45.8 });
+    expect(formatPreciseTime(75.4)).toBe('1:15.4');
+    expect(parsePreciseTime('1:15.4')).toBeCloseTo(75.4, 2);
+    expect(parsePreciseTime('42.5')).toBeCloseTo(42.5, 2);
+    expect(parsePreciseTime('1:99.0')).toBeNull();
+  });
+
+  it('matches Per-Device EQ profiles by deviceId first and normalized PipeWire label fallback', () => {
+    const profiles = [
+      {
+        deviceId: 'old-hash-111',
+        deviceLabel: 'HyperX Cloud Alpha S Analog Stereo (0951:16ed)',
+        presetId: 'bass',
+        bandsDb: [3, 2, 0, 0, 0, 0, 0, 1, 2, 2],
+        preampDb: -1,
+        bassBoostDb: 4,
+        replayGainEnabled: true,
+        limiterEnabled: true,
+        outputVolume: 0.72,
+        updatedAt: 1000,
+      },
+    ];
+    expect(normalizeDeviceLabel('HyperX Cloud Alpha S Analog Stereo (0951:16ed)')).toBe(
+      'hyperx cloud alpha s analog stereo'
+    );
+    expect(findMatchingDeviceProfile(profiles, 'old-hash-111', 'Other')?.presetId).toBe('bass');
+    // PipeWire rotated deviceId hash across reboot -> matches by normalized label!
+    expect(
+      findMatchingDeviceProfile(profiles, 'new-hash-999', 'HyperX Cloud Alpha S Analog Stereo (0951:16ED)')
+        ?.outputVolume
+    ).toBe(0.72);
+    expect(findMatchingDeviceProfile(profiles, 'unknown', 'System Default')).toBeNull();
+  });
+
+  it('filters library tracks with Smart Filters (BPM, Camelot Key, Quality, Audit Flags) and exports Smart Playlist rules', () => {
+    const t1 = makeTrack({
+      id: 'sf-1',
+      filePath: '/music/a.flac',
+      lossless: true,
+      codec: 'FLAC',
+      bpm: 142,
+      musicalKey: 'Am',
+      hasSyncedLyrics: true,
+      embeddedCoverKey: 'cov1',
+      juicewrldId: 'jw1',
+      eraCode: 'GBGR',
+      cuePoints: [{ slot: 1, timeSec: 12, label: 'Drop', color: '#f97316', createdAt: 1 }],
+    });
+    const t2 = makeTrack({
+      id: 'sf-2',
+      filePath: '/music/b.mp3',
+      lossless: false,
+      codec: 'MP3',
+      bitrate: 128,
+      bpm: 96,
+      musicalKey: 'C#m',
+      hasSyncedLyrics: false,
+      embeddedCoverKey: null,
+      customCoverKey: null,
+      customCoverUrl: null,
+      juicewrldId: null,
+      eraCode: null,
+      cuePoints: [],
+    });
+
+    const f1 = {
+      ...DEFAULT_SMART_FILTER,
+      bpmMin: 130,
+      bpmMax: 155,
+      musicalKey: '8A',
+      quality: 'lossless' as const,
+      audit: ['has-stems' as const, 'has-cues' as const],
+    };
+    expect(countActiveSmartFilters(f1)).toBe(5);
+    expect(filterTracksSmart([t1, t2], f1, new Set(['/music/a.flac'])).map((t) => t.id)).toEqual(['sf-1']);
+
+    const f2 = {
+      ...DEFAULT_SMART_FILTER,
+      quality: 'low' as const,
+      audit: ['missing-cover' as const, 'missing-lyrics' as const, 'untagged' as const],
+    };
+    expect(filterTracksSmart([t1, t2], f2).map((t) => t.id)).toEqual(['sf-2']);
+    expect(extractUniqueMusicalKeys([t1, t2]).length).toBe(2);
+
+    const rules = buildSmartPlaylistRulesFromFilter(f1, 'GBGR', 'leaked');
+    expect(rules.eras).toEqual(['GBGR']);
+    expect(rules.statuses).toEqual(['leaked']);
+    expect(rules.bpmMin).toBe(130);
+    expect(rules.losslessOnly).toBe(true);
+  });
+
+  it('inspects and non-destructively merges Vault Backup bundles (favorites, cue points, playlists, device profiles)', () => {
+    const localTrack = makeTrack({
+      id: 'bk-1',
+      filePath: '/music/lucid.flac',
+      isFavorite: false,
+      playCount: 4,
+      cuePoints: [{ slot: 1, timeSec: 10, label: 'Intro', color: '#f97316', createdAt: 1 }],
+    });
+    const incomingTrack = makeTrack({
+      id: 'bk-1',
+      filePath: '/music/lucid.flac',
+      isFavorite: true,
+      playCount: 9,
+      cuePoints: [{ slot: 2, timeSec: 45, label: 'Hook', color: '#38bdf8', createdAt: 2 }],
+    });
+    const incomingBundle = {
+      app: '999-vault-linux',
+      version: 2,
+      exportedAt: 1735000000000,
+      stores: {
+        library: { folders: ['/music/archive'], tracks: [incomingTrack] },
+        playlists: [
+          {
+            id: 'pl-1',
+            name: 'Night Drive',
+            description: '',
+            coverKey: null,
+            coverUrl: null,
+            trackIds: ['bk-1', 'bk-2'],
+            createdAt: 1,
+            updatedAt: 20,
+          },
+        ],
+        settings: {
+          eq: {
+            deviceProfiles: [
+              {
+                deviceId: 'dev-hd600',
+                deviceLabel: 'Sennheiser HD 600',
+                presetId: 'flat',
+                bandsDb: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                preampDb: 0,
+                bassBoostDb: 0,
+                replayGainEnabled: true,
+                limiterEnabled: true,
+                updatedAt: 5,
+              },
+            ],
+          },
+        },
+      },
+      lyrics: { 'bk-1': '[00:01.00]Hello' },
+    };
+
+    const preview = inspectBackupBundle(incomingBundle);
+    expect(preview.valid).toBe(true);
+    expect(preview.trackCount).toBe(1);
+    expect(preview.favoriteCount).toBe(1);
+    expect(preview.cuePointCount).toBe(1);
+    expect(preview.playlistCount).toBe(1);
+    expect(preview.deviceProfileCount).toBe(1);
+    expect(preview.lyricsCount).toBe(1);
+
+    const merged = mergeBackupBundle(
+      {
+        library: { folders: ['/music'], tracks: [localTrack] },
+        playlists: [
+          {
+            id: 'pl-1',
+            name: 'Night Drive',
+            description: '',
+            coverKey: null,
+            coverUrl: null,
+            trackIds: ['bk-1'],
+            createdAt: 1,
+            updatedAt: 10,
+          },
+        ],
+        settings: { eq: { deviceProfiles: [] } },
+      },
+      preview.bundle!
+    );
+
+    const mergedLib = merged.stores.library as { folders: string[]; tracks: typeof localTrack[] };
+    expect(mergedLib.folders).toEqual(['/music', '/music/archive']);
+    expect(mergedLib.tracks[0]?.isFavorite).toBe(true);
+    expect(mergedLib.tracks[0]?.playCount).toBe(9);
+    expect(mergedLib.tracks[0]?.cuePoints?.map((c) => c.slot)).toEqual([1, 2]);
+    const mergedPlaylists = merged.stores.playlists as Array<{ id: string; trackIds: string[] }>;
+    expect(mergedPlaylists[0]?.trackIds).toEqual(['bk-1', 'bk-2']);
+    const mergedEq = (merged.stores.settings as { eq: { deviceProfiles: Array<{ deviceId: string }> } }).eq;
+    expect(mergedEq.deviceProfiles.map((d) => d.deviceId)).toEqual(['dev-hd600']);
+  });
+});
+
 
 
 

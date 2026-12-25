@@ -82,6 +82,7 @@ export interface AudioTrack {
   featuredArtists?: string[];
   syncOffsetMs?: number;
   chapters?: TrackChapter[];
+  cuePoints?: TrackCuePoint[];
   notes: string[];
   snippetCount: number;
   customSnippets: TrackSnippet[];
@@ -98,6 +99,14 @@ export interface TrackChapter {
   timeSec: number;
   label: string;
   color?: string;
+  createdAt: number;
+}
+
+export interface TrackCuePoint {
+  slot: number; // 1..8
+  timeSec: number;
+  label: string;
+  color: string;
   createdAt: number;
 }
 
@@ -293,7 +302,7 @@ export interface StemsSetupProgress {
 }
 
 export type VocalCleanerLevel = 'light' | 'studio' | 'ultra';
-export type AudioExportFormat = 'wav' | 'flac';
+export type AudioExportFormat = 'wav' | 'flac' | 'mp3';
 
 export interface VocalCleanerConfig {
   enabled: boolean;

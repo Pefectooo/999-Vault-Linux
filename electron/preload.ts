@@ -68,6 +68,12 @@ const vaultApi = {
       lyricsRestored?: number;
       error?: string;
     }> => ipcRenderer.invoke('backup:restore'),
+    pickFile: (): Promise<{ ok: boolean; cancelled?: boolean; filePath?: string; data?: unknown; error?: string }> =>
+      ipcRenderer.invoke('backup:pickFile'),
+    applyBundle: (
+      bundle: unknown
+    ): Promise<{ ok: boolean; storesRestored?: number; lyricsRestored?: number; error?: string }> =>
+      ipcRenderer.invoke('backup:applyBundle', bundle),
   },
 
   notifications: {

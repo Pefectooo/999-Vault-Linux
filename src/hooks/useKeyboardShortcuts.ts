@@ -3,6 +3,7 @@ import { usePlayerStore } from '../stores/usePlayerStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { useUIStore } from '../stores/useUIStore';
 import { karaokeClock } from '../audio/KaraokeClock';
+import { formatDuration } from '../utils/format';
 
 export function useKeyboardShortcuts(): void {
   useEffect(() => {
@@ -27,8 +28,20 @@ export function useKeyboardShortcuts(): void {
           ui.dismissSplash();
         } else if (ui.contextMenu) {
           ui.closeContextMenu();
+        } else if (ui.shortcutsModalOpen) {
+          ui.setShortcutsModalOpen(false);
         } else if (ui.commandSearchOpen) {
           ui.setCommandSearchOpen(false);
+        } else if (ui.clipMakerModal.open) {
+          ui.closeClipMaker();
+        } else if (ui.studioFxOpen) {
+          ui.setStudioFxOpen(false);
+        } else if (ui.abCompareTrackIds) {
+          ui.closeAbCompare();
+        } else if (ui.smartPlaylistModal.open) {
+          ui.closeSmartPlaylistModal();
+        } else if (ui.lyricsSyncTrackId) {
+          ui.openLyricsSync(null);
         } else if (ui.coverPickerTrackId) {
           ui.openCoverPicker(null);
         } else if (ui.eqModalOpen) {
@@ -39,6 +52,8 @@ export function useKeyboardShortcuts(): void {
           ui.closeCustomRadioModal();
         } else if (ui.lyricCardModalOpen) {
           ui.setLyricCardModalOpen(false);
+        } else if (ui.cinemaOpen) {
+          ui.setCinemaOpen(false);
         } else if (ui.karaokeOpen) {
           ui.setKaraokeOpen(false);
         } else if (ui.queueOpen) {
@@ -51,34 +66,91 @@ export function useKeyboardShortcuts(): void {
 
       const player = usePlayerStore.getState();
       const ui = useUIStore.getState();
+      const lower = e.key.toLowerCase();
+
+      // Shortcuts Cheat Sheet (?)
+      if ((e.key === '?' || (e.shiftKey && e.key === '/')) && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        ui.setShortcutsModalOpen(!ui.shortcutsModalOpen);
+        return;
+      }
+
+      // 1-8 Hot Cue Points (disabled while CinemaVisualizer is open so 1-4 stay Cinema scene switches)
+      if (!ui.cinemaOpen && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const digitMatch = e.code.match(/^Digit([1-8])$/);
+        if (digitMatch && player.currentTrackId) {
+          e.preventDefault();
+          const slot = Number(digitMatch[1]) as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+          const lib = useLibraryStore.getState();
+          const track = lib.tracks.find((t) => t.id === player.currentTrackId);
+          if (track) {
+            const existing = (track.cuePoints ?? []).find((c) => c.slot === slot);
+            if (e.shiftKey || !existing) {
+              lib.setCuePoint(track.id, slot, player.currentTime);
+              ui.pushHudToast(`Zapisano Cue ${slot}`, formatDuration(player.currentTime), 'success');
+            } else {
+              player.seek(existing.timeSec);
+              ui.pushHudToast(`Cue ${slot}`, `${existing.label} · ${formatDuration(existing.timeSec)}`, 'info');
+            }
+          }
+          return;
+        }
+      }
 
       if (e.code === 'Space') {
         e.preventDefault();
         void player.togglePlayPause();
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        player.seek(Math.max(0, player.currentTime - 5));
-        ui.pushHudToast('Seek -5s', undefined, 'info');
+        if (e.shiftKey) {
+          void player.previous();
+          ui.pushHudToast('Poprzedni utwór', undefined, 'info');
+        } else {
+          player.seek(Math.max(0, player.currentTime - 5));
+          ui.pushHudToast('Przewiń -5s', undefined, 'info');
+        }
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
-        player.seek(Math.min(player.duration || player.currentTime + 5, player.currentTime + 5));
-        ui.pushHudToast('Seek +5s', undefined, 'info');
+        if (e.shiftKey) {
+          void player.next();
+          ui.pushHudToast('Następny utwór', undefined, 'info');
+        } else {
+          player.seek(Math.min(player.duration || player.currentTime + 5, player.currentTime + 5));
+          ui.pushHudToast('Przewiń +5s', undefined, 'info');
+        }
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         const nextVol = Math.min(1, player.volume + 0.05);
         player.setVolume(nextVol);
-        ui.pushHudToast('Volume', `${Math.round(nextVol * 100)}%`, 'info');
+        ui.pushHudToast('Głośność', `${Math.round(nextVol * 100)}%`, 'info');
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
         const nextVol = Math.max(0, player.volume - 0.05);
         player.setVolume(nextVol);
-        ui.pushHudToast('Volume', `${Math.round(nextVol * 100)}%`, 'info');
-      } else if (e.key.toLowerCase() === 'm' && !e.ctrlKey && !e.metaKey) {
+        ui.pushHudToast('Głośność', `${Math.round(nextVol * 100)}%`, 'info');
+      } else if (lower === 'm' && !e.ctrlKey && !e.metaKey) {
         player.toggleMute();
         const muted = usePlayerStore.getState().muted;
-        ui.pushHudToast(muted ? 'Muted' : 'Unmuted', muted ? undefined : `${Math.round(player.volume * 100)}%`, 'info');
-      } else if ((e.key.toLowerCase() === 'l' || e.key.toLowerCase() === 'f') && !e.ctrlKey && !e.metaKey) {
-        ui.setKaraokeOpen(!ui.karaokeOpen);
+        ui.pushHudToast(muted ? 'Wyciszono' : 'Dźwięk włączony', muted ? undefined : `${Math.round(player.volume * 100)}%`, 'info');
+      } else if ((lower === 'l' || lower === 'f') && !e.ctrlKey && !e.metaKey) {
+        if (!ui.cinemaOpen) {
+          ui.setKaraokeOpen(!ui.karaokeOpen);
+        }
+      } else if (lower === 'v' && !e.ctrlKey && !e.metaKey) {
+        ui.setCinemaOpen(!ui.cinemaOpen);
+      } else if (lower === 'x' && !e.ctrlKey && !e.metaKey) {
+        ui.setStudioFxOpen(!ui.studioFxOpen);
+      } else if (lower === 'q' && !e.ctrlKey && !e.metaKey) {
+        ui.setQueueOpen(!ui.queueOpen);
+      } else if (lower === 'c' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (player.currentTrackId) {
+          ui.openClipMaker(player.currentTrackId, player.loopA, player.loopB);
+        }
+      } else if (lower === 'r' && !e.ctrlKey && !e.metaKey) {
+        player.cycleRepeat();
+        const nextRepeat = usePlayerStore.getState().repeat;
+        const label = nextRepeat === 'one' ? 'Powtarzanie: Jeden' : nextRepeat === 'all' ? 'Powtarzanie: Wszystkie' : 'Powtarzanie: Wył.';
+        ui.pushHudToast(label, undefined, nextRepeat === 'off' ? 'info' : 'success');
       } else if (e.key === '[' && ui.karaokeOpen && player.currentTrackId) {
         e.preventDefault();
         const lib = useLibraryStore.getState();
@@ -95,24 +167,24 @@ export function useKeyboardShortcuts(): void {
         lib.setTrackSyncOffset(player.currentTrackId, nextMs);
         karaokeClock.setTrackSyncOffsetMs(nextMs);
         ui.pushHudToast('Sync Offset', `${nextMs >= 0 ? '+' : ''}${nextMs}ms`, 'info');
-      } else if (e.key.toLowerCase() === 's' && !e.ctrlKey && !e.metaKey) {
-        player.toggleSlowedReverb();
-        const next = usePlayerStore.getState().slowedReverb;
+      } else if (lower === 's' && !e.ctrlKey && !e.metaKey) {
+        player.toggleShuffle();
+        const nextShuffle = usePlayerStore.getState().shuffle;
         ui.pushHudToast(
-          next.enabled ? 'Slowed + Reverb ON' : 'Slowed + Reverb OFF',
-          next.enabled ? `${next.speed.toFixed(2)}x · ${Math.round(next.wetMix * 100)}%` : 'Normal 1.00x',
-          next.enabled ? 'success' : 'info'
+          nextShuffle ? 'Smart Shuffle WŁ.' : 'Smart Shuffle WYŁ.',
+          nextShuffle ? '50-track anti-repeat' : undefined,
+          nextShuffle ? 'success' : 'info'
         );
-      } else if (e.key.toLowerCase() === 'b' && !e.ctrlKey && !e.metaKey) {
+      } else if (lower === 'b' && !e.ctrlKey && !e.metaKey) {
         const res = player.cycleAbLoop();
         if (res.phase === 'A' && res.a !== null) {
-          ui.pushHudToast('A–B Loop: A Set', `${res.a.toFixed(1)}s`, 'info');
+          ui.pushHudToast('Pętla A–B: Ustawiono A', `${res.a.toFixed(1)}s`, 'info');
         } else if (res.phase === 'B' && res.a !== null && res.b !== null) {
-          ui.pushHudToast('A–B Loop ON', `${res.a.toFixed(1)}s → ${res.b.toFixed(1)}s`, 'success');
+          ui.pushHudToast('Pętla A–B WŁ.', `${res.a.toFixed(1)}s → ${res.b.toFixed(1)}s`, 'success');
         } else {
-          ui.pushHudToast('A–B Loop OFF', undefined, 'info');
+          ui.pushHudToast('Pętla A–B WYŁ.', undefined, 'info');
         }
-      } else if (e.key.toLowerCase() === 'i' && !e.ctrlKey && !e.metaKey) {
+      } else if (lower === 'i' && !e.ctrlKey && !e.metaKey) {
         if (player.currentTrackId) {
           ui.openSongInfo(player.currentTrackId);
         }

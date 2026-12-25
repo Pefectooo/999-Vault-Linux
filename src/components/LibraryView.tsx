@@ -18,10 +18,13 @@ import {
   MoreHorizontal,
   Download,
   Upload,
+  SlidersHorizontal,
+  Sparkles,
 } from 'lucide-react';
 import { useLibraryStore, type LibrarySortKey } from '../stores/useLibraryStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { usePlaylistStore } from '../stores/usePlaylistStore';
+import { useStemsStore } from '../stores/useStemsStore';
 import { useThemeStore } from '../stores/useThemeStore';
 import { useUIStore } from '../stores/useUIStore';
 import { ERA_STATIONS, getEraAccent } from '../constants/eras';
@@ -29,6 +32,15 @@ import { TrackRow } from './TrackRow';
 import { TrackCover } from './TrackCover';
 import { formatDuration } from '../utils/format';
 import { computeResponsiveGridMetrics } from '../utils/gridLayout';
+import {
+  buildSmartPlaylistRulesFromFilter,
+  countActiveSmartFilters,
+  DEFAULT_SMART_FILTER,
+  extractUniqueMusicalKeys,
+  filterTracksSmart,
+  type LibrarySmartFilterState,
+} from '../utils/libraryFilters';
+import type { LibraryAuditFilter, QualityFilter } from '../types';
 
 interface LibraryViewProps {
   favoritesOnly?: boolean;
@@ -68,6 +80,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
 
   const exportTracksAsM3u8 = usePlaylistStore((s) => s.exportTracksAsM3u8);
   const importPlaylistM3u8 = usePlaylistStore((s) => s.importPlaylistM3u8);
+  const createSmartPlaylist = usePlaylistStore((s) => s.createSmartPlaylist);
+  const cacheEntries = useStemsStore((s) => s.cacheEntries);
+  const refreshCacheEntries = useStemsStore((s) => s.refreshCacheEntries);
 
   const libraryViewMode = useThemeStore((s) => s.layout.libraryViewMode);
   const rowDensity = useThemeStore((s) => s.layout.rowDensity);
@@ -77,11 +92,51 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
   const openSongInfo = useUIStore((s) => s.openSongInfo);
   const openCoverPicker = useUIStore((s) => s.openCoverPicker);
   const openContextMenu = useUIStore((s) => s.openContextMenu);
+  const openPlaylist = useUIStore((s) => s.openPlaylist);
   const pushToast = useUIStore((s) => s.pushToast);
+
+  const [smartFilterOpen, setSmartFilterOpen] = useState(false);
+  const [smartFilter, setSmartFilter] = useState<LibrarySmartFilterState>(DEFAULT_SMART_FILTER);
+
+  useEffect(() => {
+    if (smartFilterOpen && cacheEntries.length === 0) {
+      void refreshCacheEntries();
+    }
+  }, [smartFilterOpen, cacheEntries.length, refreshCacheEntries]);
+
+  const stemsTrackPaths = useMemo(
+    () => new Set(cacheEntries.map((e) => e.sourceFilePath).filter(Boolean) as string[]),
+    [cacheEntries]
+  );
+
+  const musicalKeyOptions = useMemo(() => extractUniqueMusicalKeys(tracks), [tracks]);
+  const activeSmartFilterCount = useMemo(() => countActiveSmartFilters(smartFilter), [smartFilter]);
+
+  const toggleAuditFlag = (flag: LibraryAuditFilter) => {
+    setSmartFilter((prev) => ({
+      ...prev,
+      audit: prev.audit.includes(flag) ? prev.audit.filter((f) => f !== flag) : [...prev.audit, flag],
+    }));
+  };
+
+  const handleSaveAsSmartPlaylist = () => {
+    const rules = buildSmartPlaylistRulesFromFilter(smartFilter, eraFilter, statusFilter);
+    const parts: string[] = [];
+    if (eraFilter !== 'ALL') parts.push(eraFilter);
+    if (smartFilter.bpmMin !== null || smartFilter.bpmMax !== null) {
+      parts.push(`${smartFilter.bpmMin ?? 0}-${smartFilter.bpmMax ?? '∞'} BPM`);
+    }
+    if (smartFilter.musicalKey !== 'ALL') parts.push(smartFilter.musicalKey);
+    if (smartFilter.quality === 'lossless') parts.push('Lossless');
+    const name = parts.length > 0 ? `Smart · ${parts.join(' · ')}` : 'Moja Smart Playlista';
+    const pl = createSmartPlaylist(name, 'Utworzono z inteligentnych filtrów biblioteki', rules);
+    openPlaylist(pl.id);
+    pushToast('Zapisano Smart Playlistę', pl.name, 'success');
+  };
 
   const filteredTracks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const list = tracks.filter((t) => {
+    const baseList = tracks.filter((t) => {
       if (favoritesOnly && !t.isFavorite) return false;
       if (eraFilter !== 'ALL' && (t.eraCode ?? 'UNTAGGED').toUpperCase() !== eraFilter) {
         return false;
@@ -101,6 +156,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
       );
     });
 
+    const list =
+      activeSmartFilterCount > 0 ? filterTracksSmart(baseList, smartFilter, stemsTrackPaths) : baseList;
+
     const mult = sortDir === 'asc' ? 1 : -1;
     return [...list].sort((a, b) => {
       switch (sortKey) {
@@ -114,7 +172,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
         default: return a.title.localeCompare(b.title) * mult;
       }
     });
-  }, [tracks, favoritesOnly, searchQuery, eraFilter, statusFilter, sortKey, sortDir]);
+  }, [
+    tracks,
+    favoritesOnly,
+    searchQuery,
+    eraFilter,
+    statusFilter,
+    sortKey,
+    sortDir,
+    smartFilter,
+    activeSmartFilterCount,
+    stemsTrackPaths,
+  ]);
 
   const totalDuration = useMemo(
     () => filteredTracks.reduce((sum, t) => sum + (t.duration || 0), 0),
@@ -380,6 +449,25 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
           <option value="untagged">Untagged</option>
         </select>
 
+        {/* Smart Filters Toggle Button */}
+        <button
+          type="button"
+          onClick={() => setSmartFilterOpen((v) => !v)}
+          className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition whitespace-nowrap ${
+            smartFilterOpen || activeSmartFilterCount > 0
+              ? 'border-[var(--accent)]/60 bg-[var(--accent)]/15 text-white'
+              : 'border-[var(--border-subtle)] bg-white/[0.04] text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.08]'
+          }`}
+        >
+          <SlidersHorizontal size={13.5} style={activeSmartFilterCount > 0 ? { color: 'var(--accent)' } : undefined} />
+          <span>Filtry</span>
+          {activeSmartFilterCount > 0 && (
+            <span className="font-mono text-[11px] tabular-nums" style={{ color: 'var(--accent)' }}>
+              ({activeSmartFilterCount})
+            </span>
+          )}
+        </button>
+
         {/* Table / Grid Virtualized Toggle */}
         <div className="ml-auto flex items-center gap-1 p-1 rounded-xl bg-white/[0.05] border border-[var(--border-subtle)]">
           <button
@@ -417,6 +505,140 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
           </button>
         </div>
       </div>
+
+      {/* Collapsible Smart Library Filters Strip (BPM, Key/Camelot, Quality, Audit) */}
+      {smartFilterOpen && (
+        <div className="mb-4 p-4 rounded-2xl border border-white/[0.08] bg-white/[0.025] space-y-3">
+          <div className="flex flex-wrap items-center gap-3">
+            {/* BPM Range + Presets */}
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50">BPM</span>
+              <input
+                type="number"
+                min={40}
+                max={240}
+                placeholder="Min"
+                value={smartFilter.bpmMin ?? ''}
+                onChange={(e) =>
+                  setSmartFilter((p) => ({ ...p, bpmMin: e.target.value ? Number(e.target.value) : null }))
+                }
+                className="w-16 px-2 py-1 rounded-lg bg-black/40 border border-white/[0.1] text-xs font-mono text-white tabular-nums outline-none focus:border-[var(--accent)]"
+              />
+              <span className="text-white/35">–</span>
+              <input
+                type="number"
+                min={40}
+                max={240}
+                placeholder="Max"
+                value={smartFilter.bpmMax ?? ''}
+                onChange={(e) =>
+                  setSmartFilter((p) => ({ ...p, bpmMax: e.target.value ? Number(e.target.value) : null }))
+                }
+                className="w-16 px-2 py-1 rounded-lg bg-black/40 border border-white/[0.1] text-xs font-mono text-white tabular-nums outline-none focus:border-[var(--accent)]"
+              />
+              <div className="hidden md:flex items-center gap-1 ml-1">
+                {[
+                  { label: '<110', min: null, max: 110 },
+                  { label: '110–140', min: 110, max: 140 },
+                  { label: '140+', min: 140, max: null },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => setSmartFilter((p) => ({ ...p, bpmMin: preset.min, bpmMax: preset.max }))}
+                    className="px-2 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-[10.5px] font-mono text-white/75 transition"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Musical Key / Camelot */}
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50">Tonacja</span>
+              <select
+                value={smartFilter.musicalKey}
+                onChange={(e) => setSmartFilter((p) => ({ ...p, musicalKey: e.target.value }))}
+                className="px-2.5 py-1 rounded-lg bg-[#141720] border border-white/[0.1] text-xs text-white outline-none"
+              >
+                <option value="ALL">Wszystkie tonacje</option>
+                {musicalKeyOptions.map((k) => (
+                  <option key={k.value} value={k.value}>
+                    {k.label} ({k.count})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Quality Tier */}
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50">Jakość</span>
+              <select
+                value={smartFilter.quality}
+                onChange={(e) => setSmartFilter((p) => ({ ...p, quality: e.target.value as QualityFilter }))}
+                className="px-2.5 py-1 rounded-lg bg-[#141720] border border-white/[0.1] text-xs text-white outline-none"
+              >
+                <option value="ALL">Dowolna jakość</option>
+                <option value="lossless">Lossless (FLAC / WAV)</option>
+                <option value="320k">Wysoka (320 kbps)</option>
+                <option value="low">Standard / Niska (&lt;300k)</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Audit Toggles + Actions */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/[0.07]">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'missing-cover', label: 'Bez okładki' },
+                  { id: 'missing-lyrics', label: 'Bez .LRC' },
+                  { id: 'untagged', label: 'Bez tagów' },
+                  { id: 'has-stems', label: 'Ma AI Stems' },
+                  { id: 'has-cues', label: 'Ma Cue' },
+                ] as const
+              ).map((flag) => {
+                const active = smartFilter.audit.includes(flag.id);
+                return (
+                  <button
+                    key={flag.id}
+                    type="button"
+                    onClick={() => toggleAuditFlag(flag.id)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition whitespace-nowrap ${
+                      active
+                        ? 'border-[var(--accent)]/60 bg-[var(--accent)]/18 text-white'
+                        : 'border-white/[0.08] bg-white/[0.03] text-white/65 hover:text-white hover:bg-white/[0.07]'
+                    }`}
+                  >
+                    {flag.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-2">
+              {activeSmartFilterCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSmartFilter(DEFAULT_SMART_FILTER)}
+                  className="px-2.5 py-1 rounded-lg text-[11px] text-white/60 hover:text-white hover:bg-white/[0.08] transition"
+                >
+                  Wyczyść filtry
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleSaveAsSmartPlaylist}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] border border-white/[0.1] text-[11px] font-semibold text-white transition whitespace-nowrap"
+              >
+                <Sparkles size={12} style={{ color: 'var(--accent)' }} />
+                Zapisz jako Smart Playlistę
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Empty State vs Virtualized List / Grid */}
       {tracks.length === 0 && !scanning && !favoritesOnly ? (

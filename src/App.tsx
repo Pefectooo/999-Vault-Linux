@@ -32,6 +32,7 @@ import { SongInfoView } from './components/SongInfoView';
 import { StatsView } from './components/StatsView';
 import { VaultMapView } from './components/VaultMapView';
 import { StemsVaultView } from './components/StemsVaultView';
+import { MashupStudioView } from './components/MashupStudioView';
 import { SettingsView } from './components/SettingsView';
 import { PlayerBar } from './components/PlayerBar';
 import { KaraokeViewer } from './components/KaraokeViewer';
@@ -45,6 +46,8 @@ import { CoverPickerModal } from './components/CoverPickerModal';
 import { LyricsSyncModal } from './components/LyricsSyncModal';
 import { CustomRadioModal } from './components/CustomRadioModal';
 import { LyricCardModal } from './components/LyricCardModal';
+import { ClipMakerModal } from './components/ClipMakerModal';
+import { ShortcutsModal } from './components/ShortcutsModal';
 import { ContextMenu } from './components/ContextMenu';
 import { CommandSearchModal } from './components/CommandSearchModal';
 import { GeniusDrawer } from './components/GeniusDrawer';
@@ -200,6 +203,36 @@ const MainWorkspace: React.FC = () => {
     });
   }, [gcIntervalMinutes]);
 
+  // Auto-apply saved per-device EQ/Audio profile when headphones/speakers hot-plug
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.addEventListener) return;
+    const handleDeviceChange = async () => {
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const outputs = devices.filter((d) => d.kind === 'audiooutput');
+        const currentSinkId = useSettingsStore.getState().outputDeviceId || 'default';
+        const activeOut =
+          outputs.find((d) => d.deviceId === currentSinkId) ??
+          outputs.find((d) => d.deviceId === 'default') ??
+          outputs[0];
+        if (!activeOut) return;
+        const matched = useEqStore.getState().applyProfileForDevice(activeOut.deviceId, activeOut.label);
+        if (matched) {
+          if (typeof matched.outputVolume === 'number') {
+            usePlayerStore.getState().setVolume(matched.outputVolume);
+          }
+          useUIStore.getState().pushHudToast('Profil audio', matched.deviceLabel, 'info');
+        }
+      } catch {
+        // ignore permission/enumeration failures
+      }
+    };
+    navigator.mediaDevices.addEventListener('devicechange', handleDeviceChange);
+    return () => {
+      navigator.mediaDevices.removeEventListener('devicechange', handleDeviceChange);
+    };
+  }, []);
+
   return (
     <div className="relative h-screen w-screen flex flex-col overflow-hidden bg-[var(--bg-base)] text-[var(--text-primary)]">
       <AmbientCoverBackdrop />
@@ -233,6 +266,7 @@ const MainWorkspace: React.FC = () => {
           {activeView === 'stats' && <StatsView />}
           {activeView === 'vault-map' && <VaultMapView />}
           {activeView === 'stems-vault' && <StemsVaultView />}
+          {activeView === 'mashup' && <MashupStudioView />}
           {activeView === 'settings' && <SettingsView />}
         </main>
         {lyricsPanelPosition === 'right' && <LyricsPanel />}
@@ -252,6 +286,8 @@ const MainWorkspace: React.FC = () => {
       <LyricsSyncModal />
       <CustomRadioModal />
       <LyricCardModal />
+      <ClipMakerModal />
+      <ShortcutsModal />
       <CommandSearchModal />
       <GeniusDrawer />
       <ContextMenu />

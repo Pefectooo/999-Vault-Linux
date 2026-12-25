@@ -2,10 +2,13 @@ import { create } from 'zustand';
 import { vaultApi } from '../utils/vaultBridge';
 import { makeId } from '../utils/format';
 import { audioEngine, EQ_PRESETS } from '../audio/AudioEngine';
-import type { EqCustomPreset, EqualizerConfig, TransitionStyle } from '../types';
+import type { AudioDeviceProfile, EqCustomPreset, EqualizerConfig, TransitionStyle } from '../types';
+import { findMatchingDeviceProfile } from '../utils/deviceProfiles';
 
 interface EqState extends EqualizerConfig {
   customPresets: EqCustomPreset[];
+  deviceProfiles: AudioDeviceProfile[];
+  activeDeviceProfileLabel: string | null;
   hydrated: boolean;
 
   hydrate: () => Promise<void>;
@@ -15,6 +18,9 @@ interface EqState extends EqualizerConfig {
   applyPreset: (presetId: string) => void;
   saveCustomPreset: (name: string) => EqCustomPreset;
   deleteCustomPreset: (id: string) => void;
+  saveDeviceProfile: (deviceId: string, deviceLabel: string, outputVolume?: number) => AudioDeviceProfile;
+  deleteDeviceProfile: (deviceId: string) => void;
+  applyProfileForDevice: (deviceId: string, deviceLabel?: string) => AudioDeviceProfile | null;
   resetFlat: () => void;
 }
 
@@ -40,11 +46,16 @@ function syncEngine(s: EqualizerConfig): void {
 export const useEqStore = create<EqState>((set, get) => ({
   ...DEFAULT_EQ_CONFIG,
   customPresets: [],
+  deviceProfiles: [],
+  activeDeviceProfileLabel: null,
   hydrated: false,
 
   hydrate: async () => {
     const saved = await vaultApi.storage.read<{
-      eq?: Partial<EqualizerConfig> & { customPresets?: EqCustomPreset[] };
+      eq?: Partial<EqualizerConfig> & {
+        customPresets?: EqCustomPreset[];
+        deviceProfiles?: AudioDeviceProfile[];
+      };
       audio?: { eqConfig?: Partial<EqualizerConfig>; crossfadeSeconds?: number };
     }>('settings', {});
 
@@ -68,8 +79,9 @@ export const useEqStore = create<EqState>((set, get) => ({
     };
 
     const customPresets = Array.isArray(saved.eq?.customPresets) ? saved.eq.customPresets : [];
+    const deviceProfiles = Array.isArray(saved.eq?.deviceProfiles) ? saved.eq.deviceProfiles : [];
     syncEngine(next);
-    set({ ...next, customPresets, hydrated: true });
+    set({ ...next, customPresets, deviceProfiles, hydrated: true });
   },
 
   persist: async () => {
@@ -90,6 +102,7 @@ export const useEqStore = create<EqState>((set, get) => ({
         transitionStyle: s.transitionStyle,
         transitionLengthSec: s.transitionLengthSec,
         customPresets: s.customPresets,
+        deviceProfiles: s.deviceProfiles,
       },
     });
   },
@@ -168,6 +181,79 @@ export const useEqStore = create<EqState>((set, get) => ({
       presetId: prev.presetId === id ? 'flat' : prev.presetId,
     }));
     void get().persist();
+  },
+
+  saveDeviceProfile: (deviceId, deviceLabel, outputVolume) => {
+    const s = get();
+    const cleanId = deviceId || 'default';
+    const cleanLabel = deviceLabel.trim() || (cleanId === 'default' ? 'Domyślne wyjście' : cleanId);
+    const profile: AudioDeviceProfile = {
+      deviceId: cleanId,
+      deviceLabel: cleanLabel,
+      presetId: s.presetId,
+      bandsDb: [...s.bandsDb],
+      preampDb: s.preampDb,
+      bassBoostDb: s.bassBoostDb,
+      replayGainEnabled: s.replayGainEnabled,
+      limiterEnabled: s.limiterEnabled,
+      outputVolume: typeof outputVolume === 'number' ? Math.max(0, Math.min(1, outputVolume)) : undefined,
+      updatedAt: Date.now(),
+    };
+    set((prev) => ({
+      deviceProfiles: [
+        profile,
+        ...prev.deviceProfiles.filter(
+          (p) => p.deviceId !== cleanId && p.deviceLabel.toLowerCase() !== cleanLabel.toLowerCase()
+        ),
+      ],
+      activeDeviceProfileLabel: cleanLabel,
+    }));
+    void get().persist();
+    return profile;
+  },
+
+  deleteDeviceProfile: (deviceId) => {
+    set((prev) => {
+      const removed = prev.deviceProfiles.find((p) => p.deviceId === deviceId);
+      return {
+        deviceProfiles: prev.deviceProfiles.filter((p) => p.deviceId !== deviceId),
+        activeDeviceProfileLabel:
+          removed && prev.activeDeviceProfileLabel === removed.deviceLabel
+            ? null
+            : prev.activeDeviceProfileLabel,
+      };
+    });
+    void get().persist();
+  },
+
+  applyProfileForDevice: (deviceId, deviceLabel) => {
+    const match = findMatchingDeviceProfile(get().deviceProfiles, deviceId, deviceLabel);
+    if (!match) {
+      set({ activeDeviceProfileLabel: null });
+      return null;
+    }
+    const cur = get();
+    const next: EqualizerConfig = {
+      ...DEFAULT_EQ_CONFIG,
+      enabled: cur.enabled,
+      stereoPan: cur.stereoPan,
+      concertHallReverb: cur.concertHallReverb,
+      transitionStyle: cur.transitionStyle,
+      transitionLengthSec: cur.transitionLengthSec,
+      presetId: match.presetId,
+      preampDb: match.preampDb,
+      bassBoostDb: match.bassBoostDb,
+      replayGainEnabled: match.replayGainEnabled,
+      limiterEnabled: match.limiterEnabled,
+      bandsDb:
+        Array.isArray(match.bandsDb) && match.bandsDb.length === 10
+          ? [...match.bandsDb]
+          : [...DEFAULT_EQ_CONFIG.bandsDb],
+    };
+    syncEngine(next);
+    set({ ...next, activeDeviceProfileLabel: match.deviceLabel });
+    void get().persist();
+    return match;
   },
 
   resetFlat: () => {

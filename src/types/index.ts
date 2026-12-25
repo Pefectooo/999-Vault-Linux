@@ -92,6 +92,7 @@ export interface AudioTrack {
   featuredArtists?: string[];
   syncOffsetMs?: number;
   chapters?: TrackChapter[];
+  cuePoints?: TrackCuePoint[];
   notes: string[];
   snippetCount: number;
   customSnippets: TrackSnippet[];
@@ -109,6 +110,34 @@ export interface TrackChapter {
   label: string;
   color?: string;
   createdAt: number;
+}
+
+export interface TrackCuePoint {
+  slot: number; // 1..8
+  timeSec: number;
+  label: string;
+  color: string;
+  createdAt: number;
+}
+
+export type LibraryAuditFilter =
+  | 'missing-cover'
+  | 'missing-lyrics'
+  | 'untagged'
+  | 'has-stems'
+  | 'has-cues';
+
+export interface AudioDeviceProfile {
+  deviceId: string;
+  deviceLabel: string;
+  presetId: string;
+  bandsDb: number[];
+  preampDb: number;
+  bassBoostDb: number;
+  replayGainEnabled: boolean;
+  limiterEnabled: boolean;
+  outputVolume?: number;
+  updatedAt: number;
 }
 
 export interface LyricWord {
@@ -765,6 +794,7 @@ export type ActiveView =
   | 'games'
   | 'vault-map'
   | 'stems-vault'
+  | 'mashup'
   | 'playlist'
   | 'song-info'
   | 'stats'
@@ -890,7 +920,7 @@ export interface LyricsCacheEntry {
 export type StemPlaybackMode = 'full' | 'acapella' | 'instrumental' | 'custom';
 export type StemPerformanceMode = 'fast' | 'balanced' | 'studio';
 export type VocalCleanerLevel = 'light' | 'studio' | 'ultra';
-export type AudioExportFormat = 'wav' | 'flac';
+export type AudioExportFormat = 'wav' | 'flac' | 'mp3';
 
 export interface VocalCleanerConfig {
   enabled: boolean;

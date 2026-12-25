@@ -3,32 +3,35 @@ import {
   Home,
   Library,
   CalendarClock,
-  Film,
   Radio,
   BarChart3,
   Search,
   FolderPlus,
-  Gamepad2,
+  Mic2,
+  Layers,
+  HelpCircle,
 } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { useThemeStore } from '../stores/useThemeStore';
+import { VaultTooltip } from './VaultTooltip';
 import type { ActiveView } from '../types';
 
 const NAV_TABS: Array<{ id: ActiveView; label: string; icon: React.ReactNode }> = [
-  { id: 'home', label: 'Home Hub', icon: <Home size={14} /> },
-  { id: 'library', label: 'Library', icon: <Library size={14} /> },
+  { id: 'home', label: 'Start', icon: <Home size={14} /> },
+  { id: 'library', label: 'Biblioteka', icon: <Library size={14} /> },
+  { id: 'stems-vault', label: 'Stems', icon: <Mic2 size={14} /> },
+  { id: 'mashup', label: 'Mashup', icon: <Layers size={14} /> },
   { id: 'tracker', label: 'Tracker', icon: <CalendarClock size={14} /> },
-  { id: 'snippets', label: 'Snippets', icon: <Film size={14} /> },
   { id: 'radio', label: 'Radio', icon: <Radio size={14} /> },
-  { id: 'games', label: 'Vaultle', icon: <Gamepad2 size={14} /> },
-  { id: 'stats', label: 'Stats', icon: <BarChart3 size={14} /> },
+  { id: 'stats', label: 'Staty', icon: <BarChart3 size={14} /> },
 ];
 
 export const TopBar: React.FC = () => {
   const activeView = useUIStore((s) => s.activeView);
   const setActiveView = useUIStore((s) => s.setActiveView);
   const setCommandSearchOpen = useUIStore((s) => s.setCommandSearchOpen);
+  const setShortcutsModalOpen = useUIStore((s) => s.setShortcutsModalOpen);
   const pushToast = useUIStore((s) => s.pushToast);
 
   const scanning = useLibraryStore((s) => s.scanning);
@@ -43,7 +46,7 @@ export const TopBar: React.FC = () => {
 
   const handleImport = async () => {
     const added = await addFoldersAndScan();
-    if (added > 0) pushToast('Library scanned', `Added ${added} Linux folder(s)`, 'success');
+    if (added > 0) pushToast('Biblioteka przeskanowana', `Dodano ${added} folder(ów)`, 'success');
   };
 
   return (
@@ -62,7 +65,7 @@ export const TopBar: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveView('home')}
-          className="flex items-center gap-2 shrink-0 group px-1"
+          className="flex items-center gap-2 shrink-0 group px-1 whitespace-nowrap"
         >
           <span className="font-bold tracking-tight text-[15px] text-white group-hover:opacity-90 transition whitespace-nowrap">
             999 Vault
@@ -72,69 +75,85 @@ export const TopBar: React.FC = () => {
         <div className="w-6 shrink-0" />
       )}
 
-      {/* Center: Sleek Dark-Glass Navigation Pill with Frosted White Active Tab */}
+      {/* Center: Clear Labeled Navigation Bar with Instant Tooltips */}
       <nav
-        aria-label="Primary navigation"
-        className="flex items-center gap-1 p-1 rounded-full bg-white/[0.045] backdrop-blur-xl border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+        aria-label="Nawigacja główna"
+        className="flex items-center gap-0.5 p-1 rounded-full bg-white/[0.045] backdrop-blur-xl border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] overflow-x-auto max-w-full"
       >
         {NAV_TABS.map((tab) => {
           const active =
             activeView === tab.id || (tab.id === 'library' && activeView === 'favorites');
           return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveView(tab.id)}
-              title={tab.label}
-              className={`flex items-center gap-1.5 ${
-                isCompact || isMinimal ? 'px-2.5 py-1' : 'px-3.5 py-1.5'
-              } rounded-full text-xs font-semibold transition-all duration-200 ${
-                active
-                  ? 'bg-white/[0.14] text-white shadow-[0_2px_10px_rgba(0,0,0,0.32),inset_0_1px_0_rgba(255,255,255,0.16)]'
-                  : 'text-white/55 hover:text-white/95 hover:bg-white/[0.06]'
-              }`}
-              style={
-                active && accentButtonStyle === 'outline'
-                  ? { border: '1px solid var(--accent)', color: '#ffffff' }
-                  : undefined
-              }
-            >
-              {tab.icon}
-              {active && <span className="whitespace-nowrap pr-0.5">{tab.label}</span>}
-            </button>
+            <VaultTooltip key={tab.id} label={tab.label} placement="bottom">
+              <button
+                type="button"
+                onClick={() => setActiveView(tab.id)}
+                className={`flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                  isCompact || isMinimal ? 'px-2.5 py-1' : 'px-3 py-1.5'
+                } rounded-full text-xs font-semibold transition-all duration-200 ${
+                  active
+                    ? 'bg-white/[0.15] text-white shadow-[0_2px_10px_rgba(0,0,0,0.32),inset_0_1px_0_rgba(255,255,255,0.16)]'
+                    : 'text-white/60 hover:text-white hover:bg-white/[0.06]'
+                }`}
+                style={
+                  active && accentButtonStyle === 'outline'
+                    ? { border: '1px solid var(--accent)', color: '#ffffff' }
+                    : undefined
+                }
+              >
+                {tab.icon}
+                <span className={`${active ? 'inline' : 'hidden xl:inline'} whitespace-nowrap`}>
+                  {tab.label}
+                </span>
+              </button>
+            </VaultTooltip>
           );
         })}
       </nav>
 
-      {/* Right: Translucent Search Pill & Crisp White Import Audio Pill */}
-      <div className="flex items-center gap-2 shrink-0">
-        <button
-          type="button"
-          onClick={() => setCommandSearchOpen(true)}
-          className={`flex items-center gap-2 ${
-            isMinimal ? 'p-1.5' : 'px-3.5 py-1.5'
-          } rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-white/65 hover:text-white text-xs transition`}
-          title="Command Palette (Ctrl+K)"
-        >
-          <Search size={13} />
-          {!isMinimal && !isCompact && <span className="hidden lg:inline">Search...</span>}
-          {!isMinimal && (
-            <kbd className="hidden md:inline px-1.5 py-[1px] text-[9.5px] rounded-md bg-white/[0.08] text-white/55 font-mono">
-              Ctrl+K
-            </kbd>
-          )}
-        </button>
-
-        {!isMinimal && (
+      {/* Right: Shortcuts Help, Command Palette & Import Audio */}
+      <div className="flex items-center gap-1.5 shrink-0">
+        <VaultTooltip label="Ściągawka skrótów klawiszowych" shortcut="?" placement="bottom">
           <button
             type="button"
-            onClick={() => void handleImport()}
-            disabled={scanning}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white text-[#0a0b0e] hover:bg-white/90 shadow-[0_4px_16px_rgba(0,0,0,0.28)] transition disabled:opacity-50"
+            onClick={() => setShortcutsModalOpen(true)}
+            className="p-2 rounded-full bg-white/[0.05] hover:bg-white/[0.11] border border-white/[0.08] text-white/65 hover:text-white transition shrink-0"
+            aria-label="Skróty klawiszowe"
           >
-            <FolderPlus size={13} />
-            <span className="hidden sm:inline">{scanning ? 'Scanning...' : 'Import Audio'}</span>
+            <HelpCircle size={14} />
           </button>
+        </VaultTooltip>
+
+        <VaultTooltip label="Paleta komend i szybkie wyszukiwanie" shortcut="Ctrl+K" placement="bottom">
+          <button
+            type="button"
+            onClick={() => setCommandSearchOpen(true)}
+            className={`flex items-center gap-2 whitespace-nowrap shrink-0 ${
+              isMinimal ? 'p-1.5' : 'px-3 py-1.5'
+            } rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-white/70 hover:text-white text-xs transition`}
+          >
+            <Search size={13} />
+            {!isMinimal && !isCompact && <span className="hidden lg:inline">Szukaj...</span>}
+            {!isMinimal && (
+              <kbd className="hidden md:inline px-1.5 py-[1px] text-[9.5px] rounded-md bg-white/[0.08] text-white/60 font-mono">
+                Ctrl+K
+              </kbd>
+            )}
+          </button>
+        </VaultTooltip>
+
+        {!isMinimal && (
+          <VaultTooltip label="Dodaj foldery z muzyką do biblioteki" placement="bottom">
+            <button
+              type="button"
+              onClick={() => void handleImport()}
+              disabled={scanning}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white text-[#0a0b0e] hover:bg-white/90 shadow-[0_4px_16px_rgba(0,0,0,0.28)] transition disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <FolderPlus size={13} />
+              <span className="hidden sm:inline">{scanning ? 'Skanowanie...' : 'Importuj'}</span>
+            </button>
+          </VaultTooltip>
         )}
       </div>
     </header>

@@ -279,26 +279,46 @@ function registerIpcHandlers(): void {
     'dialog:saveAudioFile',
     async (_e, defaultName: string, wavBytes: Uint8Array, format: AudioExportFormat) => {
       const wantFlac = format === 'flac';
+      const wantMp3 = format === 'mp3';
       const safeBase = (defaultName.replace(/[/\\?%*:|"<>]/g, '_') || '999-vault-export').replace(
-        /\.(wav|flac)$/i,
+        /\.(wav|flac|mp3)$/i,
         ''
       );
-      const ext = wantFlac ? 'flac' : 'wav';
+      const ext = wantFlac ? 'flac' : wantMp3 ? 'mp3' : 'wav';
       const res = await dialog.showSaveDialog({
-        title: wantFlac ? 'Export Lossless FLAC Audio' : 'Export 16-bit WAV Audio',
+        title: wantFlac
+          ? 'Export Lossless FLAC Audio'
+          : wantMp3
+            ? 'Export MP3 320 kbps Audio'
+            : 'Export 16-bit WAV Audio',
         defaultPath: `${safeBase}.${ext}`,
         filters: wantFlac
           ? [
               { name: 'FLAC Lossless Audio', extensions: ['flac'] },
+              { name: 'MP3 320 kbps Audio', extensions: ['mp3'] },
               { name: 'WAV Audio', extensions: ['wav'] },
             ]
-          : [{ name: 'WAV Audio', extensions: ['wav'] }],
+          : wantMp3
+            ? [
+                { name: 'MP3 320 kbps Audio', extensions: ['mp3'] },
+                { name: 'FLAC Lossless Audio', extensions: ['flac'] },
+                { name: 'WAV Audio', extensions: ['wav'] },
+              ]
+            : [{ name: 'WAV Audio', extensions: ['wav'] }],
       });
       if (res.canceled || !res.filePath) return null;
 
       const outputPath = res.filePath;
-      const shouldEncodeFlac = wantFlac && !outputPath.toLowerCase().endsWith('.wav');
-      if (!shouldEncodeFlac) {
+      const lowerOut = outputPath.toLowerCase();
+      const targetExt = lowerOut.endsWith('.wav')
+        ? 'wav'
+        : lowerOut.endsWith('.mp3')
+          ? 'mp3'
+          : lowerOut.endsWith('.flac')
+            ? 'flac'
+            : ext;
+
+      if (targetExt === 'wav') {
         await fs.writeFile(outputPath, Buffer.from(wavBytes));
         return outputPath;
       }
@@ -306,12 +326,13 @@ function registerIpcHandlers(): void {
       const tmpWav = path.join(os.tmpdir(), `999-vault-export-${Date.now()}-${Math.random().toString(36).slice(2)}.wav`);
       try {
         await fs.writeFile(tmpWav, Buffer.from(wavBytes));
+        const ffmpegArgs =
+          targetExt === 'mp3'
+            ? ['-y', '-hide_banner', '-loglevel', 'error', '-i', tmpWav, '-c:a', 'libmp3lame', '-b:a', '320k', outputPath]
+            : ['-y', '-hide_banner', '-loglevel', 'error', '-i', tmpWav, '-c:a', 'flac', '-compression_level', '5', outputPath];
+
         const encodedOk = await new Promise<boolean>((resolve) => {
-          const child = spawn(
-            'ffmpeg',
-            ['-y', '-hide_banner', '-loglevel', 'error', '-i', tmpWav, '-c:a', 'flac', '-compression_level', '5', outputPath],
-            { shell: false, stdio: 'ignore' }
-          );
+          const child = spawn('ffmpeg', ffmpegArgs, { shell: false, stdio: 'ignore' });
           const timer = setTimeout(() => {
             child.kill('SIGKILL');
             resolve(false);
@@ -328,8 +349,8 @@ function registerIpcHandlers(): void {
         if (encodedOk) {
           return outputPath;
         }
-        // Automatic fallback to WAV if ffmpeg is unavailable
-        const fallbackWav = outputPath.replace(/\.flac$/i, '.wav');
+        // Automatic fallback to WAV if ffmpeg or codec is unavailable
+        const fallbackWav = outputPath.replace(/\.(flac|mp3)$/i, '.wav');
         await fs.writeFile(fallbackWav, Buffer.from(wavBytes));
         return fallbackWav;
       } finally {
@@ -433,6 +454,39 @@ function registerIpcHandlers(): void {
       const raw = await fs.readFile(res.filePaths[0], 'utf8');
       const parsed = JSON.parse(raw) as unknown;
       const result = await restoreFullBackup(parsed);
+      if (result.ok && result.folders.length > 0) {
+        setAllowedLibraryRoots(result.folders);
+      }
+      return {
+        ok: result.ok,
+        storesRestored: result.storesRestored,
+        lyricsRestored: result.lyricsRestored,
+        error: result.error,
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle('backup:pickFile', async () => {
+    try {
+      const res = await dialog.showOpenDialog({
+        title: 'Wybierz kopię zapasową 999 Vault (.json)',
+        properties: ['openFile'],
+        filters: [{ name: 'JSON Backup', extensions: ['json'] }],
+      });
+      if (res.canceled || !res.filePaths[0]) return { ok: false, cancelled: true };
+      const raw = await fs.readFile(res.filePaths[0], 'utf8');
+      const parsed = JSON.parse(raw) as unknown;
+      return { ok: true, filePath: res.filePaths[0], data: parsed };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle('backup:applyBundle', async (_e, bundle: unknown) => {
+    try {
+      const result = await restoreFullBackup(bundle);
       if (result.ok && result.folders.length > 0) {
         setAllowedLibraryRoots(result.folders);
       }

@@ -1,8 +1,19 @@
 import { create } from 'zustand';
 import { vaultApi } from '../utils/vaultBridge';
-import type { AlternateCover, AudioTrack, QualityFilter, ScanProgress, TrackSnippet } from '../types';
+import type { AlternateCover, AudioTrack, QualityFilter, ScanProgress, TrackCuePoint, TrackSnippet } from '../types';
 
 export type LibrarySortKey = 'title' | 'artist' | 'album' | 'era' | 'duration' | 'bitrate' | 'addedAt' | 'playCount';
+
+export const CUE_SLOT_COLORS: Record<1 | 2 | 3 | 4 | 5 | 6 | 7 | 8, string> = {
+  1: '#ef4444', // Red
+  2: '#f97316', // Orange
+  3: '#eab308', // Yellow
+  4: '#22c55e', // Green
+  5: '#06b6d4', // Cyan
+  6: '#3b82f6', // Blue
+  7: '#a855f7', // Purple
+  8: '#ec4899', // Pink
+};
 
 interface LibraryState {
   folders: string[];
@@ -39,6 +50,9 @@ interface LibraryState {
   addChapter: (trackId: string, timeSec: number, label: string, color?: string) => void;
   updateChapter: (trackId: string, chapterId: string, patch: { label?: string; timeSec?: number; color?: string }) => void;
   deleteChapter: (trackId: string, chapterId: string) => void;
+  setCuePoint: (trackId: string, slot: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8, timeSec: number, label?: string) => void;
+  deleteCuePoint: (trackId: string, slot: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8) => void;
+  clearCuePoints: (trackId: string) => void;
   removeTrack: (trackId: string, deleteFromDisk?: boolean) => Promise<boolean>;
   incrementPlayCount: (trackId: string) => void;
   getTrackById: (trackId: string | null) => AudioTrack | undefined;
@@ -337,6 +351,45 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
           ? { ...t, chapters: (t.chapters ?? []).filter((c) => c.id !== chapterId) }
           : t
       ),
+    }));
+    schedulePersist(() => get().persist());
+  },
+
+  setCuePoint: (trackId, slot, timeSec, label) => {
+    const cleanTime = Math.max(0, Math.round(timeSec * 100) / 100);
+    set((state) => ({
+      tracks: state.tracks.map((t) => {
+        if (t.id !== trackId) return t;
+        const existing = t.cuePoints ?? [];
+        const prev = existing.find((c) => c.slot === slot);
+        const nextCue: TrackCuePoint = {
+          slot,
+          timeSec: cleanTime,
+          label: label?.trim() || prev?.label || `Cue ${slot}`,
+          color: prev?.color || CUE_SLOT_COLORS[slot],
+          createdAt: prev?.createdAt ?? Date.now(),
+        };
+        const updated = [...existing.filter((c) => c.slot !== slot), nextCue].sort((a, b) => a.slot - b.slot);
+        return { ...t, cuePoints: updated };
+      }),
+    }));
+    schedulePersist(() => get().persist());
+  },
+
+  deleteCuePoint: (trackId, slot) => {
+    set((state) => ({
+      tracks: state.tracks.map((t) =>
+        t.id === trackId
+          ? { ...t, cuePoints: (t.cuePoints ?? []).filter((c) => c.slot !== slot) }
+          : t
+      ),
+    }));
+    schedulePersist(() => get().persist());
+  },
+
+  clearCuePoints: (trackId) => {
+    set((state) => ({
+      tracks: state.tracks.map((t) => (t.id === trackId ? { ...t, cuePoints: [] } : t)),
     }));
     schedulePersist(() => get().persist());
   },

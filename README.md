@@ -6,32 +6,36 @@ A native Linux desktop audio player, studio DSP workstation, and archive compani
 
 ## Highlights & Features
 
-### Native Local Audio Engine
+### Native Local Audio Engine & Per-Device EQ Profiles
 - **Zero-copy native streaming** via custom `vault-audio://` protocol (FLAC, WAV, MP3, M4A, OGG, OPUS) with fast virtualized browsing for libraries with thousands of tracks.
 - **True Loudness Normalization (-14 LUFS) & Equal-Power Crossfade**: Per-track EBU R128 loudness analysis via `ffmpeg` cached in the local vault for consistent playback volume, paired with smooth equal-power (`cos`/`sin`) crossfades across standard tracks and active AI Stems.
-- **Persistent Spotify-style playback history** (unlimited Previous track traversal), Smart Shuffle with 50-track anti-repeat & Rare Gems weighting, A-B loop points, Sleep Timer with 10s fade-out, and Smart Silence Trimmer (`-55 dB` leading/trailing silence auto-skip).
-- **10-Band Parametric Equalizer & Slowed + Reverb DSP** with procedural convolution reverb, customizable speed/decay/wet mix, and per-device audio output routing.
+- **Interactive Waveform with 8 Cue Points & Draggable A–B Loop**: Drop up to 8 color-coded Cue pins (`1–8` to jump, `Shift+1–8` to set), drag A/B loop handles directly on the waveform, and send any A–B selection straight to Clip Maker in one click.
+- **10-Band Parametric Equalizer, Slowed + Reverb & Per-Device Audio Profiles**: Procedural convolution reverb, customizable speed/decay/wet mix, plus automatic **Per-Device EQ / Volume Profiles** that remember your headphones vs. speakers over PipeWire / PulseAudio hot-plug events.
+- **Persistent Spotify-style playback history** (unlimited Previous track traversal), Smart Shuffle with 50-track anti-repeat & Rare Gems weighting, Sleep Timer with 10s fade-out, and Smart Silence Trimmer (`-55 dB` leading/trailing silence auto-skip).
 
-### AI Vocal Isolator, Vocal Cleaner & Stems Vault
+### AI Vocal Isolator, Vocal Cleaner, Mashup Studio & Stems Vault
 - **One-click Linux setup** in **Settings → AI Stems**: automatically provisions an isolated Python `venv` in `~/.config/999-vault-linux/venv`, detects **NVIDIA CUDA** and **AMD ROCm GPUs** — including native **ROCm 7.2** builds for **RDNA 4 (`gfx1200` / `gfx1201`, RX 9060 XT / RX 9070 XT)**, automatic `HSA_OVERRIDE_GFX_VERSION` for RDNA2/RDNA3 consumer cards, live GPU compute kernel verification, automatic Python 3.12 provisioning on Python 3.14 distros, and safe multi-threaded CPU fallback — and downloads RoFormer weights to `~/.config/999-vault-linux/models/`.
 - **Fast GPU Inference & Multi-Mode Per-Song Versions**: configurable **Fast** (`FP16 --use_autocast · Batch 4 · Overlap 2`), **Balanced** (`FP16 · Batch 4 · Overlap 4`), and **Studio Max** (`FP32 · Batch 2 · Overlap 8`) modes with automatic conservative-GPU and CPU safety fallback, live active device indicator (`AMD GPU` / `CUDA GPU` / `CPU`), and **multi-version per-track caching** — separate a song quickly in Fast/Balanced first, then generate and keep an additional **Studio Max** version of the exact same song and switch between cached versions instantly.
 - **Hybrid Acapella Vocal Cleaner (Live DSP + AI De-Reverb)**: Instant ON/OFF vocal polish toggle with 3 cleanliness tiers (**Lekki**, **Studio**, **Ultra Dry** — high-pass sub cut, bleed notch, presence polish, de-esser, soft-knee bleed gate, and brickwall limiter) running exclusively on the isolated vocal bus, plus optional local **AI De-Reverb** (`dereverb_mel_band_roformer_anvuew_sdr_19.1729.ckpt`) cached per song as `vocals_dry.flac` with instant live hot-swapping.
+- **Mashup Studio (2-Track Vocal + Beat Mixer)**: Dedicated dual-deck mixer pairing **Deck A (Vocals)** from one track with **Deck B (Instrumental)** from another — automatically loads cached AI stems (with 1-click AI separation), matches half-time/double-time **BPM**, checks **Camelot harmonic key compatibility**, adjusts semitone pitch & millisecond beat-grid alignment, applies Vocal Cleaner DSP + crossfader, and renders offline to **FLAC**, **MP3 320 kbps**, or **WAV**.
 - **Stems Vault & Background Batch Queue**: Dedicated **Stems Vault** sidebar view displaying all disk-cached stem songs, cached quality modes, AI De-Reverb status, and disk usage (`MB`), plus a sequential **Batch AI Stems Queue** to separate multiple tracks or entire playlists in the background while you keep listening.
 - **Millisecond-accurate dual-stem playback & Apple Music Sing controls**: Seamlessly switches the active song into phase-locked Vocals + Instrumental Web Audio tracks routed through the full DSP chain (Slowed + Reverb, 10-band EQ, Studio FX, and KaraokeClock), with quick **Full Mix / Acapella / Instrumental** modes and a smooth **0–100% Vocal Volume** slider in the Player Bar, Fullscreen Karaoke, and Studio FX Lab.
 
-### Studio FX Lab, Offline WAV/FLAC Export & Command Palette (`Ctrl+K`)
-- Real-time Web Audio effects: **8D Spatial Orbit**, **Nightcore / Sped-Up**, **Vinyl / Cassette Lo-Fi** (warm saturation + procedural crackle), and integrated **AI Vocal Isolator & Vocal Cleaner**.
-- **Offline Lossless WAV & FLAC Renderer**: Export your **Active Mix**, **Cleaned Acapella Vocal** (with live Vocal Cleaner DSP + soft-floor gate + optional AI De-Reverb baked in), or **Instrumental** to 16-bit WAV or lossless FLAC (`ffmpeg`).
-- **Upgraded `Ctrl+K` Command Palette**: Full keyboard navigation (`↑`/`↓`/`Enter`/`Esc`), `>` command-only and `#` era/producer prefix filters, and instant triggers for Acapella/Instrumental, Vocal Cleaner, AI De-Reverb, Studio Max, Stems Vault, Loudness Normalization, and Crossfade.
+### Clip Maker, Studio FX Lab & Command Palette (`Ctrl+K`)
+- **Clip Maker (`C`)**: Zoomed interactive waveform trimmer with draggable Start/End handles, precise `mm:ss.d` inputs, quick duration presets (`15s` / `30s` / `60s` / `From A–B Loop`), Fade-In/Fade-Out, Full/Vocals/Instrumental source selector, offline export to **FLAC / MP3 320 kbps / WAV**, and 1-click **Save as Snippet** into the Snippets Vault.
+- **Studio FX Lab & Offline Renderer**: Real-time Web Audio effects (**8D Spatial Orbit**, **Nightcore / Sped-Up**, **Vinyl / Cassette Lo-Fi**) and offline export of Active Mix, Cleaned Acapella Vocal, or Instrumental to **FLAC**, **MP3 320 kbps**, or **WAV**.
+- **Upgraded `Ctrl+K` Command Palette & Keyboard Shortcuts Cheat Sheet (`?`)**: Instant searchable shortcut reference (`?`), responsive global tooltips on every icon button, and `Ctrl+K` quick actions (`>` commands, `#` era/producer filter) covering Mashup Studio, Clip Maker, AI Stems, Cue Points, Device EQ Profiles, and Backups.
 
 ### Cinema Visualizer (Fullscreen / Second Monitor)
-- Dedicated 60fps canvas visualizer with **Spinning Vinyl**, **Retro Cassette Deck**, and **Live Frequency Spectrum** scenes, optional synced lyrics stage, and quick access to Studio FX Lab and Equalizer right from fullscreen.
+- Dedicated 60fps canvas visualizer with **Spinning Vinyl**, **Retro Cassette Deck**, and **Live Frequency Spectrum** scenes, optional synced lyrics stage with collision-free HUD clearance, and quick access to Studio FX Lab and Equalizer right from fullscreen.
 
 ### Fullscreen Karaoke & Live Lyrics
 - Sub-millisecond interpolated `KaraokeClock` supporting word-by-word and syllable-paced `.LRC` syncing, 16 curated visual presets, 3-dot instrumental countdown breaks, per-song persistent sync offset (`[` / `]`), interactive `.LRC` retiming drawer, and sidecar `.lrc` batch sync.
 - Integrated **Up Next**, **Lyrics**, **Notes & Genius Annotations**, and clickable **Credits** panels.
 
-### Archive, Discovery & Games
+### Archive, Smart Filters, Backup & Games
+- **Smart Library Filters**: Filter your local library by **BPM range** (with hip-hop/trap presets), **Camelot Key**, **Audio Quality** (`Lossless`, `320k`, `Standard/Low`), and **Audit Flags** (`Missing Cover`, `Missing .LRC`, `Untagged`, `Has AI Stems`, `Has Cue Points`), and save any active filter as a live **Smart Playlist**.
+- **Vault Backup & Restore with Preview + Merge**: Inspect any `.json` backup before restoring (tracks, favorites, playlists, Cue points, chapters, lyrics, EQ device profiles) and choose non-destructive **Merge** or full **Replace**.
 - **Chronological Tracker & Timeline**: Live `juicewrld.io` catalog matched against your local vault with clickable credits, studio locations, and date filters.
 - **Vault Completionist Map & Same-Night Studio Explorer**: Track Era & Producer completion percentages, collector badges, and discover songs recorded on the exact same night or studio.
 - **Smart Playlists & DJ Harmonic Sorting**: Dynamic rule-based playlists plus Camelot Wheel BPM/Key harmonic ordering.
