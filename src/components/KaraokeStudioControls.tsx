@@ -62,7 +62,13 @@ export const KaraokeStudioControls: React.FC<KaraokeStudioControlsProps> = ({
             Live Studio Preview
           </div>
           <div
-            className="mx-auto flex flex-col items-center text-center"
+            className={`mx-auto flex flex-col ${
+              karaoke.alignment === 'left'
+                ? 'items-start text-left'
+                : karaoke.alignment === 'right'
+                  ? 'items-end text-right'
+                  : 'items-center text-center'
+            }`}
             style={{
               maxWidth: `${karaoke.maxLineWidthPct}%`,
               gap: `${Math.min(20, Math.round(karaoke.lineGapPx * 0.65))}px`,
@@ -107,7 +113,9 @@ export const KaraokeStudioControls: React.FC<KaraokeStudioControlsProps> = ({
                     : undefined,
                 textShadow: [
                   karaoke.activeGlowPx > 0 ? `0 0 ${karaoke.activeGlowPx}px var(--karaoke-glow)` : '',
-                  karaoke.dropShadowPx > 0 ? `0 4px ${karaoke.dropShadowPx}px rgba(0,0,0,0.8)` : '',
+                  karaoke.dropShadowPx > 0
+                    ? `0 ${karaoke.shadowOffsetY ?? 4}px ${karaoke.dropShadowPx}px ${karaoke.shadowColor || '#000000'}`
+                    : '',
                 ]
                   .filter(Boolean)
                   .join(', ') || undefined,
@@ -273,8 +281,21 @@ export const KaraokeStudioControls: React.FC<KaraokeStudioControlsProps> = ({
           </div>
           <div className={compact ? 'col-span-2' : ''}>
             <label className="block text-[11px] text-[var(--text-secondary)] mb-1">Alignment</label>
-            <div className="flex items-center justify-center py-2 px-3 rounded-xl bg-white/[0.06] border border-[var(--border-subtle)] text-[11px] font-semibold text-white">
-              Centered (Always)
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white/[0.04] border border-[var(--border-subtle)]">
+              {(['left', 'center', 'right'] as const).map((al) => (
+                <button
+                  key={al}
+                  type="button"
+                  onClick={() => karaoke.updateConfig({ alignment: al })}
+                  className={`py-1 rounded-lg text-[11px] font-semibold capitalize transition ${
+                    (karaoke.alignment ?? 'center') === al
+                      ? 'bg-white text-black'
+                      : 'text-[var(--text-muted)] hover:text-white'
+                  }`}
+                >
+                  {al}
+                </button>
+              ))}
             </div>
           </div>
         </div>
@@ -389,6 +410,9 @@ export const KaraokeStudioControls: React.FC<KaraokeStudioControlsProps> = ({
               <option value="cover-orbs">Cover + Ambient Orbs</option>
               <option value="blurred-cover">Adaptive Blurred Cover</option>
               <option value="audio-orbs">Audio-Reactive Orbs</option>
+              <option value="audio-waveform">Live Audio Waveform</option>
+              <option value="floating-particles">Floating Particles</option>
+              <option value="bass-pulse-rings">Bass Pulse Rings</option>
               <option value="dynamic-aura">Dynamic Era Aura</option>
               <option value="vinyl-spotlight">Vinyl Spotlight</option>
               <option value="gradient-mesh">Gradient Mesh</option>
@@ -472,11 +496,19 @@ export const KaraokeStudioControls: React.FC<KaraokeStudioControlsProps> = ({
             <input type="range" min={0} max={40} step={1} value={karaoke.activeGlowPx} onChange={(e) => karaoke.updateConfig({ activeGlowPx: parseInt(e.target.value, 10) })} className="vault-slider w-full" />
           </div>
           <div>
-            <div className="flex justify-between text-[11px] mb-1"><span>Drop Shadow Depth</span><span className="font-mono">{karaoke.dropShadowPx}px</span></div>
+            <div className="flex justify-between text-[11px] mb-1"><span>Drop Shadow Depth</span><span className="font-mono tabular-nums">{karaoke.dropShadowPx}px</span></div>
             <input type="range" min={0} max={28} step={1} value={karaoke.dropShadowPx} onChange={(e) => karaoke.updateConfig({ dropShadowPx: parseInt(e.target.value, 10) })} className="vault-slider w-full" />
           </div>
           <div>
-            <div className="flex justify-between text-[11px] mb-1"><span>Outline Stroke</span><span className="font-mono">{karaoke.outlineStrokePx}px</span></div>
+            <div className="flex justify-between text-[11px] mb-1"><span>Shadow Offset Y</span><span className="font-mono tabular-nums">{karaoke.shadowOffsetY ?? 4}px</span></div>
+            <input type="range" min={-12} max={20} step={1} value={karaoke.shadowOffsetY ?? 4} onChange={(e) => karaoke.updateConfig({ shadowOffsetY: parseInt(e.target.value, 10) })} className="vault-slider w-full" />
+          </div>
+          <div>
+            <div className="flex justify-between text-[11px] mb-1"><span>Gradient Angle</span><span className="font-mono tabular-nums">{karaoke.gradientAngleDeg ?? 90}°</span></div>
+            <input type="range" min={0} max={360} step={5} value={karaoke.gradientAngleDeg ?? 90} onChange={(e) => karaoke.updateConfig({ gradientAngleDeg: parseInt(e.target.value, 10) })} className="vault-slider w-full" />
+          </div>
+          <div>
+            <div className="flex justify-between text-[11px] mb-1"><span>Outline Stroke</span><span className="font-mono tabular-nums">{karaoke.outlineStrokePx}px</span></div>
             <input type="range" min={0} max={3} step={0.5} value={karaoke.outlineStrokePx} onChange={(e) => karaoke.updateConfig({ outlineStrokePx: parseFloat(e.target.value) })} className="vault-slider w-full" />
           </div>
           <div>
@@ -567,6 +599,7 @@ export const KaraokeStudioControls: React.FC<KaraokeStudioControlsProps> = ({
               ['inactiveTextColor', 'Inactive Text'],
               ['pillBgColor', 'Pill Backdrop'],
               ['strokeColor', 'Stroke'],
+              ['shadowColor', 'Drop Shadow'],
             ] as const
           ).map(([key, label]) => (
             <label

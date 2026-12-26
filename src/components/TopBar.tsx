@@ -56,7 +56,7 @@ export const TopBar: React.FC = () => {
         isCompact || isMinimal ? 'h-[48px]' : 'h-[58px]'
       }`}
       style={{
-        background: 'color-mix(in srgb, var(--bg-elevated) 62%, transparent)',
+        background: 'color-mix(in srgb, var(--bg-elevated) calc(var(--topbar-opacity, 0.62) * 100%), transparent)',
         backdropFilter: 'blur(var(--glass-blur, 26px)) saturate(1.32)',
         WebkitBackdropFilter: 'blur(var(--glass-blur, 26px)) saturate(1.32)',
       }}
@@ -99,7 +99,9 @@ export const TopBar: React.FC = () => {
                 style={
                   active && accentButtonStyle === 'outline'
                     ? { border: '1px solid var(--accent)', color: '#ffffff' }
-                    : undefined
+                    : active && accentButtonStyle === 'gradient'
+                      ? { background: 'var(--accent-gradient)', color: 'var(--accent-contrast)' }
+                      : undefined
                 }
               >
                 {tab.icon}

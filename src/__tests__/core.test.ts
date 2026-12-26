@@ -51,6 +51,8 @@ import {
   computeCamelotDistance,
   sortTracksHarmonically,
   evaluateSmartPlaylist,
+  scoreAutoMixPair,
+  pickBestAutoMixCandidate,
 } from '../utils/harmonicMix';
 import {
   normalizeExactDate,
@@ -67,7 +69,20 @@ import {
   parsePreciseTime,
 } from '../audio/mashupMath';
 import { normalizeDeviceLabel, findMatchingDeviceProfile } from '../utils/deviceProfiles';
-import { inspectBackupBundle, mergeBackupBundle } from '../utils/vaultBackup';
+import {
+  inspectBackupBundle,
+  mergeBackupBundle,
+  isBackupOverdue,
+  formatBackupAge,
+} from '../utils/vaultBackup';
+import {
+  DEFAULT_SHORTCUT_BINDINGS,
+  formatBindingKeys,
+  matchesKeyEvent,
+  findBindingConflict,
+} from '../stores/useShortcutsStore';
+import { computeDailyGoalProgress, computeVaultAchievements } from '../utils/achievements';
+import { sortPlaylistTracks } from '../utils/playlistSort';
 import {
   DEFAULT_SMART_FILTER,
   countActiveSmartFilters,
@@ -121,6 +136,8 @@ import {
 import {
   groupPlaysIntoSessions,
   computeRangeStats,
+  computeActivityHeatmap,
+  computeVaultDeepStats,
 } from '../utils/historyAnalytics';
 import { useUndoStore } from '../stores/useUndoStore';
 import { usePinsStore } from '../stores/usePinsStore';
@@ -3064,6 +3081,247 @@ describe('Undo Store & Sidebar Pins Store', () => {
     expect(usePinsStore.getState().isPinned('playlist', 'pl_1')).toBe(false);
   });
 });
+
+describe('Expanded Per-Song Lyrics Sync Offset (±60s) & Deep Vault Analytics', () => {
+  it('supports large per-song lyrics offsets up to ±60,000ms in KaraokeClock', () => {
+    const clock = new KaraokeClock();
+    clock.setTrackSyncOffsetMs(24500);
+    expect(clock.getTrackSyncOffsetMs()).toBe(24500);
+    clock.setTrackSyncOffsetMs(-42000);
+    expect(clock.getTrackSyncOffsetMs()).toBe(-42000);
+    clock.setTrackSyncOffsetMs(95000);
+    expect(clock.getTrackSyncOffsetMs()).toBe(60000);
+    clock.setTrackSyncOffsetMs(-80000);
+    expect(clock.getTrackSyncOffsetMs()).toBe(-60000);
+  });
+
+  it('computes 16-week activity heatmap intensity levels and totals accurately', () => {
+    const now = new Date(2026, 11, 25); // Dec 25, 2026
+    const heat = computeActivityHeatmap(
+      {
+        '2026-12-25': { seconds: 3600, plays: 12 },
+        '2026-12-24': { seconds: 1800, plays: 6 },
+        '2026-12-20': { seconds: 300, plays: 1 },
+      },
+      16,
+      now
+    );
+    expect(heat.activeDays).toBe(3);
+    expect(heat.totalSeconds).toBe(5700);
+    expect(heat.totalPlays).toBe(19);
+    const todayCell = heat.cells.find((c) => c.dateKey === '2026-12-25');
+    const midCell = heat.cells.find((c) => c.dateKey === '2026-12-24');
+    const lowCell = heat.cells.find((c) => c.dateKey === '2026-12-20');
+    expect(todayCell?.level).toBe(4);
+    expect(midCell?.level).toBe(3);
+    expect(lowCell?.level).toBe(1);
+  });
+
+  it('computes deep vault stats (era mastery, ratings, custom tags, formats, runtime buckets, milestones)', () => {
+    const now = Date.UTC(2026, 11, 25, 18, 0, 0);
+    const vaultTracks: AudioTrack[] = [
+      makeTrack({
+        id: 'v1',
+        title: 'Rental',
+        eraCode: 'OUT',
+        codec: 'FLAC',
+        filePath: '/vault/Rental.flac',
+        fileSize: 40_000_000,
+        duration: 245,
+        rating: 5,
+        userTags: ['Grail', 'Late Night'],
+        dspProfile: {
+          slowedReverb: { enabled: true, speed: 0.82, tapePitchShift: true, wetMix: 0.4, decay: 3.2 },
+          savedAt: now,
+        },
+      }),
+      makeTrack({
+        id: 'v2',
+        title: '734 (Session Edit)',
+        eraCode: 'GBGR',
+        codec: 'MP3',
+        bitrate: 320000,
+        filePath: '/vault/734_session.mp3',
+        fileSize: 22_000_000,
+        duration: 620,
+        rating: 4,
+        userTags: ['Grail'],
+        versionLabel: 'Session Edit',
+      }),
+      makeTrack({
+        id: 'v3',
+        title: 'Intro Snippet',
+        eraCode: 'GBGR',
+        codec: 'MP3',
+        bitrate: 192000,
+        filePath: '/vault/intro.mp3',
+        fileSize: 2_500_000,
+        duration: 75,
+      }),
+    ];
+
+    const log: VerifiedPlayEntry[] = [
+      { id: 'l1', trackId: 'v1', title: 'Rental', artist: 'Juice WRLD', eraCode: 'OUT', playedAt: now - 300_000, durationSec: 245 },
+      { id: 'l2', trackId: 'v1', title: 'Rental', artist: 'Juice WRLD', eraCode: 'OUT', playedAt: now, durationSec: 245 },
+      { id: 'l3', trackId: 'v2', title: '734 (Session Edit)', artist: 'Juice WRLD', eraCode: 'GBGR', playedAt: now - 7_200_000, durationSec: 620 },
+    ];
+
+    const deep = computeVaultDeepStats(
+      vaultTracks,
+      log,
+      { v1: 2, v2: 1 },
+      { v1: 490, v2: 620 },
+      [
+        { eraCode: 'GBGR', name: 'Goodbye & Good Riddance' },
+        { eraCode: 'OUT', name: 'Outsiders' },
+        { eraCode: 'DRFL', name: 'Death Race for Love' },
+      ],
+      { totalSeconds: 1110, totalPlays: 3, longestStreak: 4 }
+    );
+
+    expect(deep.sessions.totalSessions).toBe(2);
+    expect(deep.sessions.obsessedTrack?.track.id).toBe('v1');
+    expect(deep.sessions.repeatRatePct).toBe(50);
+
+    const gbgr = deep.eraMastery.find((e) => e.eraCode === 'GBGR');
+    const out = deep.eraMastery.find((e) => e.eraCode === 'OUT');
+    expect(gbgr?.ownedCount).toBe(2);
+    expect(gbgr?.playedCount).toBe(1);
+    expect(gbgr?.completionPct).toBe(50);
+    expect(out?.completionPct).toBe(100);
+
+    expect(deep.ratings.ratedCount).toBe(2);
+    expect(deep.ratings.unratedCount).toBe(1);
+    expect(deep.ratings.avgRating).toBe(4.5);
+
+    expect(deep.topTags[0]).toEqual({ tag: 'Grail', tracksCount: 2, plays: 3 });
+    expect(deep.formats.some((f) => f.id === 'flac' && f.count === 1)).toBe(true);
+    expect(deep.formats.some((f) => f.id === 'mp3_320' && f.count === 1)).toBe(true);
+    expect(deep.enrichment.dspProfilesCount).toBe(1);
+    expect(deep.enrichment.sessionEditsCount).toBe(1);
+    expect(deep.milestones).toHaveLength(5);
+  });
+});
+
+describe('karaoke trailing-word spillover repair', () => {
+  it('pulls spilled lowercase trailing pronoun back onto previous line in both line-synced and word-synced LRC', () => {
+    const lineSynced = [
+      "[00:12.00]Least somebody gon' take it, hate to waste",
+      '[00:14.20]it Wasted, GTA love, bitches wasted',
+    ].join('\n');
+    const parsedLine = parseLrc(lineSynced, 'sidecar');
+    expect(parsedLine.lines[0]?.text).toBe("Least somebody gon' take it, hate to waste it");
+    expect(parsedLine.lines[1]?.text).toBe('Wasted, GTA love, bitches wasted');
+
+    const wordSynced = [
+      "[00:12.00]<00:12.00>Least <00:12.30>somebody <00:12.70>gon' <00:13.00>take <00:13.20>it, <00:13.50>hate <00:13.80>to <00:14.00>waste",
+      '[00:14.15]<00:14.15>it <00:14.40>Wasted, <00:15.00>GTA <00:15.50>love, <00:16.00>bitches <00:16.50>wasted',
+    ].join('\n');
+    const parsedWord = parseLrc(wordSynced, 'sidecar');
+    expect(parsedWord.lines[0]?.text).toBe("Least somebody gon' take it, hate to waste it");
+    expect(parsedWord.lines[0]?.words?.at(-1)?.text).toBe('it');
+    expect(parsedWord.lines[1]?.text).toBe('Wasted, GTA love, bitches wasted');
+    expect(parsedWord.lines[1]?.words?.[0]?.text).toBe('Wasted,');
+  });
+});
+
+describe('Auto-Mix DJ harmonic scoring & lookahead', () => {
+  it('scores harmonic Camelot + BPM pairs higher and picks the smoothest queue candidate', () => {
+    const current = makeTrack({ id: 'cur', title: 'Current', bpm: 140, musicalKey: 'A minor' });
+    const clash = makeTrack({ id: 'clash', title: 'Clash', bpm: 92, musicalKey: 'F# major' });
+    const smooth = makeTrack({ id: 'smooth', title: 'Smooth', bpm: 142, musicalKey: 'E minor' });
+
+    const scoreSmooth = scoreAutoMixPair(current, smooth);
+    const scoreClash = scoreAutoMixPair(current, clash);
+    expect(scoreSmooth.score).toBeGreaterThan(scoreClash.score);
+
+    const picked = pickBestAutoMixCandidate(current, [
+      { track: clash, queueIdx: 1 },
+      { track: smooth, queueIdx: 2 },
+    ]);
+    expect(picked?.track.id).toBe('smooth');
+    expect(picked?.pair.score).toBeGreaterThanOrEqual(70);
+  });
+});
+
+describe('Custom keyboard shortcuts remapper helpers', () => {
+  it('formats bindings, matches key events, and detects conflicts accurately', () => {
+    expect(formatBindingKeys({ code: 'KeyK', ctrl: true })).toEqual(['Ctrl', 'K']);
+    expect(formatBindingKeys({ code: 'Space' })).toEqual(['Space']);
+
+    const ev = { code: 'KeyK', ctrlKey: true, metaKey: false, shiftKey: false, altKey: false } as KeyboardEvent;
+    expect(matchesKeyEvent(ev, { code: 'KeyK', ctrl: true })).toBe(true);
+    expect(matchesKeyEvent(ev, { code: 'KeyK', ctrl: false })).toBe(false);
+
+    const conflict = findBindingConflict(DEFAULT_SHORTCUT_BINDINGS, 'toggleAutoMix', { code: 'Space' });
+    expect(conflict).toBe('playPause');
+    expect(findBindingConflict(DEFAULT_SHORTCUT_BINDINGS, 'playPause', { code: 'Space' })).toBeNull();
+  });
+});
+
+describe('Daily listening goals & 999 Vault achievements', () => {
+  it('computes daily goal progress and unlocks verified achievements accurately', () => {
+    const now = new Date(2026, 4, 15, 14, 0, 0);
+    const dailyActivity: Record<string, { seconds: number; plays: number }> = {
+      '2026-05-15': { seconds: 2100, plays: 8 },
+      '2026-05-14': { seconds: 1900, plays: 6 },
+    };
+    const goal = computeDailyGoalProgress(dailyActivity, 30, now);
+    expect(goal.todayMin).toBe(35);
+    expect(goal.met).toBe(true);
+    expect(goal.pct).toBe(100);
+    expect(goal.daysMetLast14).toBe(2);
+
+    const tracks = [
+      makeTrack({ id: 'a1', title: 'One', codec: 'FLAC', filePath: '/v/1.flac', rating: 5 }),
+      makeTrack({ id: 'a2', title: 'Two', codec: 'MP3', filePath: '/v/2.mp3' }),
+    ];
+    const achievements = computeVaultAchievements(
+      {
+        totalSeconds: 40_000,
+        totalPlays: 120,
+        trackPlays: { a1: 120 },
+        eraSeconds: { GBGR: 2000, DRFL: 2000, OUT: 2000, WOD: 2000, LND: 2000 },
+        dailyActivity,
+        verifiedPlayLog: [],
+      },
+      tracks
+    );
+    expect(achievements.length).toBe(12);
+    expect(achievements.find((a) => a.id === 'first-verified-play')?.unlocked).toBe(true);
+    expect(achievements.find((a) => a.id === 'century-club')?.unlocked).toBe(true);
+    expect(achievements.find((a) => a.id === 'ten-hours')?.unlocked).toBe(true);
+    expect(achievements.find((a) => a.id === 'era-archivist')?.unlocked).toBe(true);
+    expect(achievements.find((a) => a.id === 'vault-explorer')?.unlocked).toBe(true);
+    expect(achievements.find((a) => a.id === 'club-999')?.unlocked).toBe(false);
+  });
+});
+
+describe('Per-playlist sort & Auto-Backup reminder helpers', () => {
+  it('sorts playlist tracks cleanly across title, bpm, and rating', () => {
+    const t1 = makeTrack({ id: 'p1', title: 'Beta', bpm: 150, rating: 3 });
+    const t2 = makeTrack({ id: 'p2', title: 'Alpha', bpm: 110, rating: 5 });
+    const t3 = makeTrack({ id: 'p3', title: 'Gamma', bpm: 130, rating: 4 });
+
+    expect(sortPlaylistTracks([t1, t2, t3], 'title', 'asc').map((t) => t.id)).toEqual(['p2', 'p1', 'p3']);
+    expect(sortPlaylistTracks([t1, t2, t3], 'bpm', 'desc').map((t) => t.id)).toEqual(['p1', 'p3', 'p2']);
+    expect(sortPlaylistTracks([t1, t2, t3], 'rating', 'desc').map((t) => t.id)).toEqual(['p2', 'p3', 'p1']);
+  });
+
+  it('detects overdue Vault backups and formats backup age cleanly', () => {
+    const now = 1_750_000_000_000;
+    const tenDaysAgo = now - 10 * 24 * 60 * 60 * 1000;
+
+    expect(isBackupOverdue(null, 14, now)).toBe(true);
+    expect(isBackupOverdue(null, 0, now)).toBe(false);
+    expect(isBackupOverdue(tenDaysAgo, 7, now)).toBe(true);
+    expect(isBackupOverdue(tenDaysAgo, 14, now)).toBe(false);
+    expect(formatBackupAge(null, now)).toBe('Never backed up');
+    expect(formatBackupAge(now - 3600_000, now)).toBe('Backed up today');
+    expect(formatBackupAge(tenDaysAgo, now)).toBe('Backed up 10 days ago');
+  });
+});
+
 
 
 

@@ -56,6 +56,11 @@ export const QueueDrawer: React.FC = () => {
   const setQueueOrder = usePlayerStore((s) => s.setQueueOrder);
   const stopAfterCurrentTrack = usePlayerStore((s) => s.stopAfterCurrentTrack);
   const toggleStopAfterCurrentTrack = usePlayerStore((s) => s.toggleStopAfterCurrentTrack);
+  const autoMixEnabled = usePlayerStore((s) => s.autoMixEnabled);
+  const autoMixCrossfadeSec = usePlayerStore((s) => s.autoMixCrossfadeSec);
+  const autoMixLastTransition = usePlayerStore((s) => s.autoMixLastTransition);
+  const toggleAutoMix = usePlayerStore((s) => s.toggleAutoMix);
+  const setAutoMixCrossfadeSec = usePlayerStore((s) => s.setAutoMixCrossfadeSec);
   const tracks = useLibraryStore((s) => s.tracks);
   const createPlaylist = usePlaylistStore((s) => s.createPlaylist);
 
@@ -245,14 +250,34 @@ export const QueueDrawer: React.FC = () => {
               <Shuffle size={13} />
             </button>
           </VaultTooltip>
-          <VaultTooltip label="Harmonic Mix (Sort by Camelot Key & BPM)">
+          <VaultTooltip label={autoMixEnabled ? `Auto-Mix DJ Active (${autoMixCrossfadeSec}s harmonic fade)` : 'Enable Auto-Mix DJ (Camelot Key & BPM Transitions)'}>
+            <button
+              type="button"
+              onClick={() => {
+                const on = toggleAutoMix();
+                pushToast(
+                  on ? 'Auto-Mix DJ Enabled' : 'Auto-Mix DJ Disabled',
+                  on ? `Smooth ${autoMixCrossfadeSec}s Camelot & BPM transitions active.` : undefined,
+                  'info'
+                );
+              }}
+              className={`flex items-center gap-1 px-2 py-1.5 rounded-lg text-[10.5px] font-semibold transition whitespace-nowrap ${
+                autoMixEnabled
+                  ? 'bg-emerald-500/20 border border-emerald-400/40 text-emerald-200'
+                  : 'bg-white/[0.07] hover:bg-white/[0.14] text-white'
+              }`}
+            >
+              <Disc3 size={12.5} style={{ color: autoMixEnabled ? '#34d399' : 'var(--accent)' }} />
+              <span>DJ</span>
+            </button>
+          </VaultTooltip>
+          <VaultTooltip label="Harmonic Sort Queue Now (Camelot Key & BPM)">
             <button
               type="button"
               disabled={queueIds.length < 2}
               onClick={handleHarmonicQueue}
               className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] text-[10.5px] font-semibold text-white disabled:opacity-35 transition whitespace-nowrap"
             >
-              <Disc3 size={12.5} style={{ color: 'var(--accent)' }} />
               <span>Mix</span>
             </button>
           </VaultTooltip>
@@ -311,6 +336,33 @@ export const QueueDrawer: React.FC = () => {
           </VaultTooltip>
         </div>
       </div>
+
+      {autoMixEnabled && (
+        <div className="px-4 py-2.5 border-b border-[var(--border-subtle)] bg-emerald-500/[0.07] space-y-1.5 shrink-0">
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="font-semibold text-emerald-300 flex items-center gap-1.5">
+              <Disc3 size={12} className="animate-spin" style={{ animationDuration: '5s' }} />
+              Auto-Mix DJ Active
+            </span>
+            <span className="font-mono tabular-nums text-white/75">{autoMixCrossfadeSec}s fade</span>
+          </div>
+          <input
+            type="range"
+            min={4}
+            max={12}
+            step={1}
+            value={autoMixCrossfadeSec}
+            onChange={(e) => setAutoMixCrossfadeSec(parseInt(e.target.value, 10))}
+            className="vault-slider w-full"
+          />
+          {autoMixLastTransition && (
+            <div className="text-[10.5px] text-white/65 font-mono tabular-nums truncate">
+              Last cue: {autoMixLastTransition.fromCamelot || '—'} → {autoMixLastTransition.toCamelot || '—'}
+              {autoMixLastTransition.toBpm ? ` · ${autoMixLastTransition.toBpm} BPM` : ''} · {autoMixLastTransition.compatibilityLabel}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Pinned Now Playing Card */}
       {nowPlayingTrack && (

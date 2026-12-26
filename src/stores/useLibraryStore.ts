@@ -427,7 +427,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
 
   setTrackSyncOffset: (trackId, offsetMs) => {
-    const clamped = Math.max(-3000, Math.min(3000, Math.round(offsetMs)));
+    const clamped = Math.max(-60000, Math.min(60000, Math.round(offsetMs)));
     set((state) => ({
       tracks: state.tracks.map((t) =>
         t.id === trackId ? { ...t, syncOffsetMs: clamped } : t

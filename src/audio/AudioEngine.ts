@@ -672,20 +672,34 @@ class AudioEngineImpl {
   private startStemSyncGuard(): void {
     if (this.stemSyncTimer !== null) return;
     this.stemSyncTimer = window.setInterval(() => {
-      if (!this.stemsActive) return;
+      if (!this.stemsActive || this.stemSwapInFlight) return;
       const inst = this.stemInstAudio;
       const vox = this.stemVocalsAudio;
-      if (inst.paused) return;
-      if (vox.paused && inst.readyState >= 2 && vox.readyState >= 2) {
-        vox.currentTime = inst.currentTime;
+      if (inst.paused || inst.seeking || vox.seeking) return;
+      if (inst.readyState < 2 || vox.readyState < 2) return;
+      if (vox.paused && this.loadedStemVocalsUrl) {
+        const voxDur = Number.isFinite(vox.duration) && vox.duration > 0.1 ? vox.duration : inst.currentTime + 1;
+        const clamped = Math.max(0, Math.min(voxDur - 0.05, inst.currentTime));
+        try {
+          vox.currentTime = clamped;
+        } catch {
+          // ignore
+        }
         void vox.play().catch(() => {});
         return;
       }
       const drift = Math.abs(vox.currentTime - inst.currentTime);
-      if (drift > 0.024) {
-        vox.currentTime = inst.currentTime;
+      // 65ms tolerance prevents Chromium FLAC Range-request thrashing while staying tightly locked
+      if (drift > 0.065) {
+        const voxDur = Number.isFinite(vox.duration) && vox.duration > 0.1 ? vox.duration : inst.currentTime + 1;
+        const clamped = Math.max(0, Math.min(voxDur - 0.05, inst.currentTime));
+        try {
+          vox.currentTime = clamped;
+        } catch {
+          // ignore
+        }
       }
-    }, 350);
+    }, 450);
   }
 
   private stopStemSyncGuard(): void {
@@ -767,6 +781,8 @@ class AudioEngineImpl {
     const v = Number.isFinite(value) ? value : 0;
     const tc = Number.isFinite(timeConstant) && timeConstant > 0.001 ? timeConstant : 0.015;
     try {
+      // Cancel any pending linearRamp/curve so an earlier fade-out can never override this target
+      this.safeCancelParam(param, now);
       param.setTargetAtTime(v, now, tc);
     } catch {
       try {
@@ -881,8 +897,33 @@ class AudioEngineImpl {
     this.applyLoudnessNormToNode();
   }
 
+  private clampToMediaDuration(audio: HTMLAudioElement, targetSec: number): number {
+    const safeTarget = Number.isFinite(targetSec) ? Math.max(0, targetSec) : 0;
+    const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+    if (dur <= 0) return safeTarget;
+    return Math.max(0, Math.min(Math.max(0, dur - 0.06), safeTarget));
+  }
+
+  private async playMediaReliable(audio: HTMLAudioElement): Promise<void> {
+    if (this.ctx && this.ctx.state !== 'running') {
+      await this.ctx.resume().catch(() => {});
+    }
+    try {
+      await audio.play();
+    } catch (err) {
+      const isAbort = err instanceof DOMException && err.name === 'AbortError';
+      if (!isAbort) throw err;
+      // Chromium often throws transient AbortError right after load/seek; wait briefly and retry once
+      await new Promise((r) => window.setTimeout(r, 55));
+      if (audio.readyState < 2) {
+        await this.waitForMediaReady(audio, 4000).catch(() => {});
+      }
+      await audio.play();
+    }
+  }
+
   private waitForMediaReady(audio: HTMLAudioElement, timeoutMs = 9000): Promise<void> {
-    if (audio.readyState >= 2) return Promise.resolve();
+    if (audio.readyState >= 2 && !audio.error) return Promise.resolve();
     return new Promise((resolve, reject) => {
       let done = false;
       const cleanup = () => {
@@ -916,16 +957,15 @@ class AudioEngineImpl {
   }
 
   private seekMediaExact(audio: HTMLAudioElement, targetSec: number): Promise<void> {
-    const safeTarget = Number.isFinite(targetSec) ? Math.max(0, targetSec) : 0;
-    const dur = Number.isFinite(audio.duration) ? audio.duration : safeTarget;
-    const clamped = Math.max(0, Math.min(dur > 0.05 ? dur - 0.02 : safeTarget, safeTarget));
-    if (Math.abs(audio.currentTime - clamped) < 0.008) return Promise.resolve();
+    const clamped = this.clampToMediaDuration(audio, targetSec);
+    if (Math.abs(audio.currentTime - clamped) < 0.015 && !audio.seeking) return Promise.resolve();
     return new Promise((resolve) => {
       let settled = false;
       const finish = () => {
         if (settled) return;
         settled = true;
         audio.removeEventListener('seeked', finish);
+        audio.removeEventListener('canplay', finish);
         window.clearTimeout(timer);
         resolve();
       };
@@ -1002,13 +1042,25 @@ class AudioEngineImpl {
       this.stemTrackId === trackId &&
       this.loadedStemVocalsUrl === vocalsUrl &&
       this.loadedStemInstUrl === instrumentalUrl &&
-      Boolean(this.stemInstAudio.getAttribute('src'))
+      Boolean(this.stemInstAudio.getAttribute('src')) &&
+      !this.stemInstAudio.error &&
+      !this.stemVocalsAudio.error
     ) {
       if (this.stemBusGain) {
         this.safeSetTarget(this.stemBusGain.gain, 1, ctx.currentTime, 0.015);
       }
       this.setStemMix(this.stemVocalLevel, this.stemInstLevel);
       this.applyVocalCleanerToNodes();
+      // Self-heal if vocals element drifted into paused state while instrumental is playing
+      if (!this.stemInstAudio.paused && this.stemVocalsAudio.paused) {
+        const clamped = this.clampToMediaDuration(this.stemVocalsAudio, this.stemInstAudio.currentTime || 0);
+        try {
+          this.stemVocalsAudio.currentTime = clamped;
+        } catch {
+          // ignore
+        }
+        void this.playMediaReliable(this.stemVocalsAudio).catch(() => {});
+      }
       return true;
     }
 
@@ -1020,7 +1072,8 @@ class AudioEngineImpl {
       this.stemTrackId === trackId &&
       this.loadedStemInstUrl === instrumentalUrl &&
       this.loadedStemVocalsUrl !== vocalsUrl &&
-      Boolean(this.stemInstAudio.getAttribute('src'))
+      Boolean(this.stemInstAudio.getAttribute('src')) &&
+      !this.stemInstAudio.error
     ) {
       const prevVocalsUrl = this.loadedStemVocalsUrl;
       const wasPlaying = !this.stemInstAudio.paused;
@@ -1045,12 +1098,14 @@ class AudioEngineImpl {
         await this.seekMediaExact(this.stemVocalsAudio, currentPos);
         if (token !== this.stemSwapToken) return false;
 
-        if (wasPlaying || !this.stemInstAudio.paused) {
-          this.stemVocalsAudio.currentTime = this.stemInstAudio.currentTime || currentPos;
-          await this.stemVocalsAudio.play().catch(() => {});
-          if (Math.abs(this.stemVocalsAudio.currentTime - this.stemInstAudio.currentTime) > 0.012) {
-            this.stemVocalsAudio.currentTime = this.stemInstAudio.currentTime;
+        const shouldPlayNow = this.stemSwapIntendedPlaying ?? (wasPlaying || !this.stemInstAudio.paused);
+        if (shouldPlayNow || !this.stemInstAudio.paused) {
+          const liveTarget = this.clampToMediaDuration(this.stemVocalsAudio, this.stemInstAudio.currentTime || currentPos);
+          if (Math.abs(this.stemVocalsAudio.currentTime - liveTarget) > 0.06) {
+            await this.seekMediaExact(this.stemVocalsAudio, liveTarget);
           }
+          if (token !== this.stemSwapToken) return false;
+          await this.playMediaReliable(this.stemVocalsAudio).catch(() => {});
         }
         this.loadedStemVocalsUrl = vocalsUrl;
         if (this.stemVocalsGain) {
@@ -1070,10 +1125,10 @@ class AudioEngineImpl {
               this.applyDeckPlaybackRate(this.stemVocalsAudio);
               this.stemVocalsAudio.load();
               await this.waitForMediaReady(this.stemVocalsAudio, 4000);
-              const pos = this.stemInstAudio.currentTime || 0;
-              this.stemVocalsAudio.currentTime = pos;
+              const pos = this.clampToMediaDuration(this.stemVocalsAudio, this.stemInstAudio.currentTime || 0);
+              await this.seekMediaExact(this.stemVocalsAudio, pos);
               if (!this.stemInstAudio.paused) {
-                await this.stemVocalsAudio.play().catch(() => {});
+                await this.playMediaReliable(this.stemVocalsAudio).catch(() => {});
               }
               this.loadedStemVocalsUrl = prevVocalsUrl;
             } catch {
@@ -1154,28 +1209,44 @@ class AudioEngineImpl {
 
       if (token !== this.stemSwapToken) return false;
 
+      // Honour any user play/pause click that occurred while stems were loading
+      const shouldPlay = this.stemSwapIntendedPlaying ?? wasPlaying;
+
       // Set requested stem mix levels before bringing stem bus up
       const now = ctx.currentTime;
       if (this.stemVocalsGain && this.stemInstGain && this.stemBusGain) {
         this.safeSetValue(this.stemVocalsGain.gain, this.stemVocalLevel, now);
         this.safeSetValue(this.stemInstGain.gain, this.stemInstLevel, now);
-        this.safeSetValue(this.stemBusGain.gain, wasPlaying ? 0.0001 : 1, now);
+        this.safeSetValue(this.stemBusGain.gain, shouldPlay ? 0.0001 : 1, now);
       }
 
-      if (wasPlaying) {
-        // Compensate for exact milliseconds elapsed during stem seek
+      if (shouldPlay) {
+        // Compensate for elapsed seek time only if drift is noticeable; avoid unnecessary re-seek right before play()
         const elapsedSec = ((performance.now() - perfBeforeSeek) / 1000) * rate;
-        const livePos = swappingBetweenStemVariants
+        const rawLivePos = swappingBetweenStemVariants
           ? initialPos + elapsedSec
           : !activeDeck.audio.paused && activeDeck.audio.currentTime > 0
             ? activeDeck.audio.currentTime
             : initialPos + elapsedSec;
-        this.stemInstAudio.currentTime = livePos;
-        this.stemVocalsAudio.currentTime = livePos;
+
+        const instTarget = this.clampToMediaDuration(this.stemInstAudio, rawLivePos);
+        const voxTarget = this.clampToMediaDuration(this.stemVocalsAudio, rawLivePos);
+
+        const reseeks: Promise<void>[] = [];
+        if (Math.abs(this.stemInstAudio.currentTime - instTarget) > 0.08) {
+          reseeks.push(this.seekMediaExact(this.stemInstAudio, instTarget));
+        }
+        if (Math.abs(this.stemVocalsAudio.currentTime - voxTarget) > 0.08) {
+          reseeks.push(this.seekMediaExact(this.stemVocalsAudio, voxTarget));
+        }
+        if (reseeks.length > 0) {
+          await Promise.all(reseeks);
+          if (token !== this.stemSwapToken) return false;
+        }
 
         await Promise.all([
-          this.stemInstAudio.play(),
-          this.stemVocalsAudio.play().catch(() => {}),
+          this.playMediaReliable(this.stemInstAudio),
+          this.playMediaReliable(this.stemVocalsAudio).catch(() => {}),
         ]);
 
         if (token !== this.stemSwapToken) {
@@ -1184,9 +1255,16 @@ class AudioEngineImpl {
           return false;
         }
 
-        // Micro-align vocals to instrumental immediately after playback lock
-        if (Math.abs(this.stemVocalsAudio.currentTime - this.stemInstAudio.currentTime) > 0.012) {
-          this.stemVocalsAudio.currentTime = this.stemInstAudio.currentTime;
+        // Only nudge vocals if noticeably out of sync after lock
+        if (Math.abs(this.stemVocalsAudio.currentTime - this.stemInstAudio.currentTime) > 0.045) {
+          try {
+            this.stemVocalsAudio.currentTime = this.clampToMediaDuration(
+              this.stemVocalsAudio,
+              this.stemInstAudio.currentTime
+            );
+          } catch {
+            // ignore
+          }
         }
 
         const swapNow = ctx.currentTime;
@@ -1215,7 +1293,7 @@ class AudioEngineImpl {
           }, 36);
         }
 
-        this.emitClock('play', this.stemInstAudio.currentTime || livePos, rate);
+        this.emitClock('play', this.stemInstAudio.currentTime || instTarget, rate);
         this.callbacks.onPlayStateChange?.(true);
       } else {
         this.stemsActive = true;
@@ -1235,7 +1313,8 @@ class AudioEngineImpl {
       return true;
     } catch (err) {
       if (token === this.stemSwapToken) {
-        this.recoverToActiveDeckAfterStemError(wasPlaying, capturedPos);
+        const shouldRecoverPlaying = this.stemSwapIntendedPlaying ?? wasPlaying;
+        this.recoverToActiveDeckAfterStemError(shouldRecoverPlaying, capturedPos);
         this.callbacks.onError?.(
           err instanceof Error ? err.message : 'Unable to switch vocal stems; reverted to original track.'
         );
@@ -1254,19 +1333,26 @@ class AudioEngineImpl {
     this.stemVocalLevel = Number.isFinite(vocalLevel) ? Math.max(0, Math.min(1, vocalLevel)) : 1.0;
     this.stemInstLevel = Number.isFinite(instLevel) ? Math.max(0, Math.min(1, instLevel)) : 1.0;
     if (!this.ctx || !this.stemVocalsGain || !this.stemInstGain) return;
-    if (this.ctx.state === 'suspended') {
+    if (this.ctx.state !== 'running') {
       void this.ctx.resume().catch(() => {});
     }
     const now = this.ctx.currentTime;
     this.safeSetTarget(this.stemVocalsGain.gain, this.stemVocalLevel, now, 0.015);
     this.safeSetTarget(this.stemInstGain.gain, this.stemInstLevel, now, 0.015);
+    if (this.stemsActive && !this.stemSwapInFlight && this.stemBusGain) {
+      this.safeSetTarget(this.stemBusGain.gain, 1, now, 0.015);
+    }
   }
 
   public isStemsActive(): boolean {
     return this.stemsActive;
   }
 
-  public disableStems(): void {
+  public isStemSwapInFlight(): boolean {
+    return this.stemSwapInFlight;
+  }
+
+  public disableStems(unloadElements = false): void {
     this.stemSwapToken++;
     this.stemSwapInFlight = false;
     this.stemSwapIntendedPlaying = null;
@@ -1279,13 +1365,17 @@ class AudioEngineImpl {
     this.loadedStemInstUrl = null;
     this.stemVocalsAudio.pause();
     this.stemInstAudio.pause();
-    if (this.stemVocalsAudio.getAttribute('src')) {
-      this.stemVocalsAudio.removeAttribute('src');
-      this.stemVocalsAudio.load();
-    }
-    if (this.stemInstAudio.getAttribute('src')) {
-      this.stemInstAudio.removeAttribute('src');
-      this.stemInstAudio.load();
+    // Avoid repeated removeAttribute('src') + load() on active MediaElementAudioSourceNode elements
+    // during track switches (which can stall Chromium's Linux audio pipeline); unload only on full stop/GC.
+    if (unloadElements) {
+      if (this.stemVocalsAudio.getAttribute('src')) {
+        this.stemVocalsAudio.removeAttribute('src');
+        this.stemVocalsAudio.load();
+      }
+      if (this.stemInstAudio.getAttribute('src')) {
+        this.stemInstAudio.removeAttribute('src');
+        this.stemInstAudio.load();
+      }
     }
     if (this.ctx) {
       const now = this.ctx.currentTime;
@@ -1445,7 +1535,7 @@ class AudioEngineImpl {
 
   public async loadAndPlay(url: string, startPosition = 0, allowTransition = false): Promise<void> {
     const ctx = this.ensureGraph();
-    if (ctx.state === 'suspended') {
+    if (ctx.state !== 'running') {
       await ctx.resume().catch(() => {});
     }
 
@@ -1454,6 +1544,7 @@ class AudioEngineImpl {
 
     const canTransitionFromStems =
       stemsWerePlaying &&
+      !this.stemSwapInFlight &&
       allowTransition &&
       this.transitionStyle !== 'gapless' &&
       this.transitionLengthSec > 0;
@@ -1463,8 +1554,10 @@ class AudioEngineImpl {
       return;
     }
 
-    if (wasStems) {
-      this.disableStems();
+    // ALWAYS cancel any active or in-flight stem swap so a slow stem load from the
+    // previous track can NEVER hijack, mute, or pause the newly loaded track!
+    if (wasStems || this.stemSwapInFlight || this.loadedStemInstUrl || this.loadedStemVocalsUrl) {
+      this.disableStems(false);
     }
 
     const canTransition =
@@ -1487,13 +1580,15 @@ class AudioEngineImpl {
     this.unloadDeck(inactive);
     this.resetDeckFilter(active);
     this.resetDeckFilter(inactive);
+    const now = ctx.currentTime;
+    if (this.stemBusGain) {
+      this.safeSetValue(this.stemBusGain.gain, 0, now);
+    }
     if (inactive.gain) {
-      inactive.gain.gain.cancelScheduledValues(ctx.currentTime);
-      inactive.gain.gain.setValueAtTime(0, ctx.currentTime);
+      this.safeSetValue(inactive.gain.gain, 0, now);
     }
     if (active.gain) {
-      active.gain.gain.cancelScheduledValues(ctx.currentTime);
-      active.gain.gain.setValueAtTime(1, ctx.currentTime);
+      this.safeSetValue(active.gain.gain, 1, now);
     }
 
     active.audio.pause();
@@ -1516,15 +1611,16 @@ class AudioEngineImpl {
     }
 
     try {
-      await active.audio.play();
+      await this.playMediaReliable(active.audio);
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
       this.callbacks.onError?.(err instanceof Error ? err.message : 'Playback failed');
     }
   }
 
   public async loadPaused(url: string, startPosition = 0): Promise<void> {
-    if (this.stemsActive) {
-      this.disableStems();
+    if (this.stemsActive || this.stemSwapInFlight || this.loadedStemInstUrl || this.loadedStemVocalsUrl) {
+      this.disableStems(false);
     }
     this.cancelTransition();
 
@@ -1533,15 +1629,17 @@ class AudioEngineImpl {
     this.unloadDeck(inactive);
 
     if (this.ctx) {
+      const now = this.ctx.currentTime;
       this.resetDeckFilter(active);
       this.resetDeckFilter(inactive);
+      if (this.stemBusGain) {
+        this.safeSetValue(this.stemBusGain.gain, 0, now);
+      }
       if (inactive.gain) {
-        inactive.gain.gain.cancelScheduledValues(this.ctx.currentTime);
-        inactive.gain.gain.setValueAtTime(0, this.ctx.currentTime);
+        this.safeSetValue(inactive.gain.gain, 0, now);
       }
       if (active.gain) {
-        active.gain.gain.cancelScheduledValues(this.ctx.currentTime);
-        active.gain.gain.setValueAtTime(1, this.ctx.currentTime);
+        this.safeSetValue(active.gain.gain, 1, now);
       }
     }
 
@@ -1818,6 +1916,9 @@ class AudioEngineImpl {
     if (ctx.state !== 'running') {
       await ctx.resume().catch(() => {});
     }
+    if (this.stemSwapInFlight) {
+      this.stemSwapIntendedPlaying = true;
+    }
     const now = ctx.currentTime;
     if (this.masterGain) {
       const targetVol = this.muted ? 0 : this.volume * this.fadeMultiplier * this.previewDuckMultiplier;
@@ -1828,9 +1929,11 @@ class AudioEngineImpl {
     }
 
     if (this.stemsActive) {
-      if (!this.stemInstAudio.getAttribute('src')) {
-        // Stem element lost its source; recover cleanly to primary deck
-        this.disableStems();
+      if (!this.stemInstAudio.getAttribute('src') || this.stemInstAudio.error || this.stemVocalsAudio.error) {
+        // Stem element lost its source or errored; recover cleanly to primary deck
+        const pos = Number.isFinite(this.stemInstAudio.currentTime) ? this.stemInstAudio.currentTime : 0;
+        this.recoverToActiveDeckAfterStemError(true, pos);
+        return;
       } else {
         if (this.stemBusGain) this.safeSetTarget(this.stemBusGain.gain, 1, now, 0.015);
         if (this.stemVocalsGain) this.safeSetTarget(this.stemVocalsGain.gain, this.stemVocalLevel, now, 0.015);
@@ -1838,19 +1941,22 @@ class AudioEngineImpl {
         const activeDeck = this.getActiveDeck();
         if (activeDeck.gain) this.safeSetValue(activeDeck.gain.gain, 0, now);
 
-        const pos = this.stemInstAudio.currentTime || 0;
+        const pos = this.clampToMediaDuration(this.stemInstAudio, this.stemInstAudio.currentTime || 0);
         if (this.stemVocalsAudio.getAttribute('src')) {
           try {
-            this.stemVocalsAudio.currentTime = pos;
+            const vPos = this.clampToMediaDuration(this.stemVocalsAudio, pos);
+            if (Math.abs(this.stemVocalsAudio.currentTime - vPos) > 0.04) {
+              this.stemVocalsAudio.currentTime = vPos;
+            }
           } catch {
             // ignore
           }
         }
         try {
           await Promise.all([
-            this.stemInstAudio.play(),
+            this.playMediaReliable(this.stemInstAudio),
             this.stemVocalsAudio.getAttribute('src')
-              ? this.stemVocalsAudio.play().catch(() => {})
+              ? this.playMediaReliable(this.stemVocalsAudio).catch(() => {})
               : Promise.resolve(),
           ]);
           return;
@@ -1873,13 +1979,26 @@ class AudioEngineImpl {
     if (this.stemBusGain && !this.isTransitioning) {
       this.safeSetValue(this.stemBusGain.gain, 0, now);
     }
-    await active.audio.play().catch((err) => {
+    // Self-heal if active deck media element entered an error state
+    if (active.audio.error) {
+      const resumePos = Number.isFinite(active.audio.currentTime) ? active.audio.currentTime : 0;
+      active.audio.src = active.loadedUrl;
+      active.audio.load();
+      await this.waitForMediaReady(active.audio, 5000).catch(() => {});
+      if (resumePos > 0) {
+        await this.seekMediaExact(active.audio, resumePos);
+      }
+    }
+    await this.playMediaReliable(active.audio).catch((err) => {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       this.callbacks.onError?.(err instanceof Error ? err.message : 'Play failed');
     });
   }
 
   public pause(): void {
+    if (this.stemSwapInFlight) {
+      this.stemSwapIntendedPlaying = false;
+    }
     if (this.stemsActive) {
       this.stemInstAudio.pause();
       this.stemVocalsAudio.pause();
@@ -1892,7 +2011,7 @@ class AudioEngineImpl {
   }
 
   public stop(): void {
-    this.disableStems();
+    this.disableStems(true);
     this.cancelTransition();
     this.stopSilenceMonitor();
     this.silenceMachine.reset();

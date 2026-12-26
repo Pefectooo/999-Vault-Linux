@@ -78,6 +78,7 @@ export const Sidebar: React.FC = () => {
   const removePlaylistPin = usePinsStore((s) => s.removePlaylistPin);
 
   const sidebarWidth = useThemeStore((s) => s.layout.sidebarWidth);
+  const topBarStyle = useThemeStore((s) => s.layout.topBarStyle);
   const sidebarLayout = useThemeStore((s) => s.sidebarLayout);
   const [pinsOpen, setPinsOpen] = useState(true);
   const [erasOpen, setErasOpen] = useState(true);
@@ -99,20 +100,32 @@ export const Sidebar: React.FC = () => {
   if (sidebarWidth === 'hidden') return null;
   const favCount = tracks.filter((t) => t.isFavorite).length;
 
-  const collectionItems: Array<{ id: ActiveView; label: string; icon: React.ReactNode; badge?: number }> = [
-    { id: 'home', label: 'Home Hub', icon: <Home size={16} /> },
-    { id: 'library', label: 'All Local Tracks', icon: <Library size={16} />, badge: tracks.length || undefined },
+  const uniqueCollectionItems: Array<{ id: ActiveView; label: string; icon: React.ReactNode; badge?: number }> = [
     { id: 'favorites', label: 'Favorites', icon: <Heart size={16} />, badge: favCount || undefined },
-    { id: 'stems-vault', label: 'Stems Vault', icon: <Mic2 size={16} />, badge: stemsQueueActive || stemsCacheCount || undefined },
-    { id: 'mashup', label: 'Mashup Studio', icon: <Layers size={16} /> },
-    { id: 'tracker', label: 'Tracker & Timeline', icon: <CalendarClock size={16} /> },
     { id: 'snippets', label: 'Snippets Vault', icon: <Film size={16} /> },
-    { id: 'radio', label: 'Smart Radio', icon: <Radio size={16} /> },
     { id: 'games', label: '999 Vaultle', icon: <Gamepad2 size={16} /> },
     { id: 'vault-map', label: 'Vault Map', icon: <MapIcon size={16} /> },
-    { id: 'stats', label: 'Listening Stats', icon: <BarChart3 size={16} /> },
     { id: 'history', label: 'Listening History', icon: <History size={16} /> },
   ];
+
+  // If the Top Bar is hidden, restore primary navigation items so no workspace view is ever unreachable
+  const collectionItems: Array<{ id: ActiveView; label: string; icon: React.ReactNode; badge?: number }> =
+    topBarStyle === 'hidden'
+      ? [
+          { id: 'home', label: 'Home Hub', icon: <Home size={16} /> },
+          { id: 'library', label: 'All Local Tracks', icon: <Library size={16} />, badge: tracks.length || undefined },
+          { id: 'favorites', label: 'Favorites', icon: <Heart size={16} />, badge: favCount || undefined },
+          { id: 'stems-vault', label: 'Stems Vault', icon: <Mic2 size={16} />, badge: stemsQueueActive || stemsCacheCount || undefined },
+          { id: 'mashup', label: 'Mashup Studio', icon: <Layers size={16} /> },
+          { id: 'tracker', label: 'Tracker & Timeline', icon: <CalendarClock size={16} /> },
+          { id: 'snippets', label: 'Snippets Vault', icon: <Film size={16} /> },
+          { id: 'radio', label: 'Smart Radio', icon: <Radio size={16} /> },
+          { id: 'games', label: '999 Vaultle', icon: <Gamepad2 size={16} /> },
+          { id: 'vault-map', label: 'Vault Map', icon: <MapIcon size={16} /> },
+          { id: 'stats', label: 'Listening Stats', icon: <BarChart3 size={16} /> },
+          { id: 'history', label: 'Listening History', icon: <History size={16} /> },
+        ]
+      : uniqueCollectionItems;
 
   const handleCreatePlaylist = (e: React.FormEvent) => {
     e.preventDefault();
@@ -143,14 +156,14 @@ export const Sidebar: React.FC = () => {
         compact ? 'px-2' : 'px-3'
       } ${
         floating
-          ? 'my-2.5 ml-2.5 rounded-2xl border border-white/[0.08] shadow-2xl'
-          : 'border-r border-white/[0.06]'
+          ? 'my-2.5 ml-2.5 rounded-[var(--radius-ui)] border border-[var(--border-subtle)] shadow-2xl'
+          : 'border-r border-[var(--border-subtle)]'
       }`}
       style={{
-        width: compact ? '68px' : sidebarWidth === 'wide' ? '296px' : 'var(--sidebar-w, 236px)',
+        width: compact ? '68px' : 'var(--sidebar-w, 236px)',
         background: floating
-          ? 'color-mix(in srgb, var(--bg-elevated) 78%, transparent)'
-          : 'color-mix(in srgb, var(--bg-surface) 52%, transparent)',
+          ? 'color-mix(in srgb, var(--bg-elevated) calc(var(--sidebar-opacity, 0.72) * 100%), transparent)'
+          : 'color-mix(in srgb, var(--bg-surface) calc(var(--sidebar-opacity, 0.56) * 100%), transparent)',
         backdropFilter: 'blur(var(--glass-blur, 24px)) saturate(1.25)',
         WebkitBackdropFilter: 'blur(var(--glass-blur, 24px)) saturate(1.25)',
       }}

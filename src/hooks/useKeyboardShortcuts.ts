@@ -3,12 +3,17 @@ import { usePlayerStore } from '../stores/usePlayerStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { useUIStore } from '../stores/useUIStore';
 import { useUndoStore } from '../stores/useUndoStore';
+import { useShortcutsStore, matchesKeyEvent } from '../stores/useShortcutsStore';
 import { karaokeClock } from '../audio/KaraokeClock';
 import { formatDuration } from '../utils/format';
 
 export function useKeyboardShortcuts(): void {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // Never intercept while the user is actively recording a new shortcut binding
+      const shortcutsState = useShortcutsStore.getState();
+      if (shortcutsState.recordingAction !== null) return;
+
       const target = e.target as HTMLElement | null;
       const isInput =
         target?.tagName === 'INPUT' ||
@@ -16,7 +21,10 @@ export function useKeyboardShortcuts(): void {
         target?.tagName === 'SELECT' ||
         Boolean(target?.isContentEditable);
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      const { bindings } = shortcutsState;
+
+      // Command Search works even inside inputs when bound with Ctrl/Meta
+      if (matchesKeyEvent(e, bindings.openSearch) && (bindings.openSearch.ctrl || !isInput)) {
         e.preventDefault();
         const ui = useUIStore.getState();
         ui.setCommandSearchOpen(!ui.commandSearchOpen);
@@ -81,12 +89,123 @@ export function useKeyboardShortcuts(): void {
 
       const player = usePlayerStore.getState();
       const ui = useUIStore.getState();
-      const lower = e.key.toLowerCase();
 
-      // Shortcuts Cheat Sheet (?)
-      if ((e.key === '?' || (e.shiftKey && e.key === '/')) && !e.ctrlKey && !e.metaKey) {
+      // Custom Remappable Shortcuts
+      if (matchesKeyEvent(e, bindings.openShortcuts)) {
         e.preventDefault();
         ui.setShortcutsModalOpen(!ui.shortcutsModalOpen);
+        return;
+      }
+      if (matchesKeyEvent(e, bindings.playPause)) {
+        e.preventDefault();
+        void player.togglePlayPause();
+        return;
+      }
+      if (matchesKeyEvent(e, bindings.nextTrack)) {
+        e.preventDefault();
+        void player.next();
+        ui.pushHudToast('Next Track', undefined, 'info');
+        return;
+      }
+      if (matchesKeyEvent(e, bindings.prevTrack)) {
+        e.preventDefault();
+        void player.previous();
+        ui.pushHudToast('Previous Track', undefined, 'info');
+        return;
+      }
+      if (matchesKeyEvent(e, bindings.seekForward)) {
+        e.preventDefault();
+        player.seek(Math.min(player.duration || player.currentTime + 5, player.currentTime + 5));
+        ui.pushHudToast('Seek +5s', undefined, 'info');
+        return;
+      }
+      if (matchesKeyEvent(e, bindings.seekBackward)) {
+        e.preventDefault();
+        player.seek(Math.max(0, player.currentTime - 5));
+        ui.pushHudToast('Seek -5s', undefined, 'info');
+        return;
+      }
+      if (matchesKeyEvent(e, bindings.volumeUp)) {
+        e.preventDefault();
+        const nextVol = Math.min(1, player.volume + 0.05);
+        player.setVolume(nextVol);
+        ui.pushHudToast('Volume', `${Math.round(nextVol * 100)}%`, 'info');
+        return;
+      }
+      if (matchesKeyEvent(e, bindings.volumeDown)) {
+        e.preventDefault();
+        const nextVol = Math.max(0, player.volume - 0.05);
+        player.setVolume(nextVol);
+        ui.pushHudToast('Volume', `${Math.round(nextVol * 100)}%`, 'info');
+        return;
+      }
+      if (matchesKeyEvent(e, bindings.toggleMute)) {
+        e.preventDefault();
+        player.toggleMute();
+        const muted = usePlayerStore.getState().muted;
+        ui.pushHudToast(muted ? 'Muted' : 'Unmuted', muted ? undefined : `${Math.round(player.volume * 100)}%`, 'info');
+        return;
+      }
+      if (matchesKeyEvent(e, bindings.toggleLike)) {
+        e.preventDefault();
+        if (player.currentTrackId) {
+          const lib = useLibraryStore.getState();
+          const tr = lib.getTrackById(player.currentTrackId);
+          lib.toggleFavorite(player.currentTrackId);
+          ui.pushHudToast(tr?.isFavorite ? 'Removed from Favorites' : 'Added to Favorites', tr?.title, 'info');
+        }
+        return;
+      }
+      if (matchesKeyEvent(e, bindings.toggleKaraoke)) {
+        e.preventDefault();
+        if (!ui.cinemaOpen) {
+          ui.setKaraokeOpen(!ui.karaokeOpen);
+        }
+        return;
+      }
+      if (matchesKeyEvent(e, bindings.toggleQueue)) {
+        e.preventDefault();
+        ui.setQueueOpen(!ui.queueOpen);
+        return;
+      }
+      if (matchesKeyEvent(e, bindings.toggleEq)) {
+        e.preventDefault();
+        ui.setEqModalOpen(!ui.eqModalOpen);
+        return;
+      }
+      if (matchesKeyEvent(e, bindings.toggleSlowed)) {
+        e.preventDefault();
+        player.toggleSlowedReverb();
+        const on = usePlayerStore.getState().slowedReverb.enabled;
+        ui.pushHudToast(on ? 'Slowed + Reverb ON' : 'Slowed + Reverb OFF', undefined, on ? 'success' : 'info');
+        return;
+      }
+      if (matchesKeyEvent(e, bindings.toggleLoopAB)) {
+        e.preventDefault();
+        const res = player.cycleAbLoop();
+        if (res.phase === 'A' && res.a !== null) {
+          ui.pushHudToast('A–B Loop: Point A Set', `${res.a.toFixed(1)}s`, 'info');
+        } else if (res.phase === 'B' && res.a !== null && res.b !== null) {
+          ui.pushHudToast('A–B Loop ON', `${res.a.toFixed(1)}s → ${res.b.toFixed(1)}s`, 'success');
+        } else {
+          ui.pushHudToast('A–B Loop OFF', undefined, 'info');
+        }
+        return;
+      }
+      if (matchesKeyEvent(e, bindings.toggleStopAfter)) {
+        e.preventDefault();
+        const armed = player.toggleStopAfterCurrentTrack();
+        ui.pushHudToast(armed ? 'Stop After Current Track' : 'Stop After Track Cleared', undefined, 'info');
+        return;
+      }
+      if (matchesKeyEvent(e, bindings.toggleAutoMix)) {
+        e.preventDefault();
+        const on = player.toggleAutoMix();
+        ui.pushHudToast(
+          on ? 'Auto-Mix DJ Enabled' : 'Auto-Mix DJ Off',
+          on ? `${player.autoMixCrossfadeSec}s harmonic crossfade` : undefined,
+          on ? 'success' : 'info'
+        );
         return;
       }
 
@@ -112,77 +231,25 @@ export function useKeyboardShortcuts(): void {
         }
       }
 
-      if (e.code === 'Space') {
-        e.preventDefault();
-        void player.togglePlayPause();
-      } else if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        if (e.shiftKey) {
-          void player.previous();
-          ui.pushHudToast('Previous Track', undefined, 'info');
-        } else {
-          player.seek(Math.max(0, player.currentTime - 5));
-          ui.pushHudToast('Seek -5s', undefined, 'info');
-        }
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        if (e.shiftKey) {
-          void player.next();
-          ui.pushHudToast('Next Track', undefined, 'info');
-        } else {
-          player.seek(Math.min(player.duration || player.currentTime + 5, player.currentTime + 5));
-          ui.pushHudToast('Seek +5s', undefined, 'info');
-        }
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        const nextVol = Math.min(1, player.volume + 0.05);
-        player.setVolume(nextVol);
-        ui.pushHudToast('Volume', `${Math.round(nextVol * 100)}%`, 'info');
-      } else if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        const nextVol = Math.max(0, player.volume - 0.05);
-        player.setVolume(nextVol);
-        ui.pushHudToast('Volume', `${Math.round(nextVol * 100)}%`, 'info');
-      } else if (lower === 'm' && !e.ctrlKey && !e.metaKey) {
-        player.toggleMute();
-        const muted = usePlayerStore.getState().muted;
-        ui.pushHudToast(muted ? 'Muted' : 'Unmuted', muted ? undefined : `${Math.round(player.volume * 100)}%`, 'info');
-      } else if ((lower === 'l' || lower === 'f') && !e.ctrlKey && !e.metaKey) {
-        if (!ui.cinemaOpen) {
-          ui.setKaraokeOpen(!ui.karaokeOpen);
-        }
-      } else if (lower === 'v' && !e.ctrlKey && !e.metaKey) {
+      const lower = e.key.toLowerCase();
+
+      // Secondary fixed utility keys (non-conflicting with custom bindings above)
+      if (lower === 'l' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (!ui.cinemaOpen) ui.setKaraokeOpen(!ui.karaokeOpen);
+      } else if (lower === 'v' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         ui.setCinemaOpen(!ui.cinemaOpen);
-      } else if (lower === 'x' && !e.ctrlKey && !e.metaKey) {
+      } else if (lower === 'x' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         ui.setStudioFxOpen(!ui.studioFxOpen);
-      } else if (lower === 'q' && !e.ctrlKey && !e.metaKey) {
-        ui.setQueueOpen(!ui.queueOpen);
       } else if (lower === 'c' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (player.currentTrackId) {
           ui.openClipMaker(player.currentTrackId, player.loopA, player.loopB);
         }
-      } else if (lower === 'r' && !e.ctrlKey && !e.metaKey) {
+      } else if (lower === 'r' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         player.cycleRepeat();
         const nextRepeat = usePlayerStore.getState().repeat;
         const label = nextRepeat === 'one' ? 'Repeat: One' : nextRepeat === 'all' ? 'Repeat: All' : 'Repeat: Off';
         ui.pushHudToast(label, undefined, nextRepeat === 'off' ? 'info' : 'success');
-      } else if (e.key === '[' && ui.karaokeOpen && player.currentTrackId) {
-        e.preventDefault();
-        const lib = useLibraryStore.getState();
-        const active = lib.tracks.find((t) => t.id === player.currentTrackId);
-        const nextMs = Math.max(-5000, Math.min(5000, (active?.syncOffsetMs ?? 0) - 50));
-        lib.setTrackSyncOffset(player.currentTrackId, nextMs);
-        karaokeClock.setTrackSyncOffsetMs(nextMs);
-        ui.pushHudToast('Sync Offset', `${nextMs >= 0 ? '+' : ''}${nextMs}ms`, 'info');
-      } else if (e.key === ']' && ui.karaokeOpen && player.currentTrackId) {
-        e.preventDefault();
-        const lib = useLibraryStore.getState();
-        const active = lib.tracks.find((t) => t.id === player.currentTrackId);
-        const nextMs = Math.max(-5000, Math.min(5000, (active?.syncOffsetMs ?? 0) + 50));
-        lib.setTrackSyncOffset(player.currentTrackId, nextMs);
-        karaokeClock.setTrackSyncOffsetMs(nextMs);
-        ui.pushHudToast('Sync Offset', `${nextMs >= 0 ? '+' : ''}${nextMs}ms`, 'info');
-      } else if (lower === 's' && !e.ctrlKey && !e.metaKey) {
+      } else if (lower === 's' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
         player.toggleShuffle();
         const nextShuffle = usePlayerStore.getState().shuffle;
         ui.pushHudToast(
@@ -190,16 +257,25 @@ export function useKeyboardShortcuts(): void {
           nextShuffle ? '50-track anti-repeat' : undefined,
           nextShuffle ? 'success' : 'info'
         );
-      } else if (lower === 'b' && !e.ctrlKey && !e.metaKey) {
-        const res = player.cycleAbLoop();
-        if (res.phase === 'A' && res.a !== null) {
-          ui.pushHudToast('A–B Loop: Point A Set', `${res.a.toFixed(1)}s`, 'info');
-        } else if (res.phase === 'B' && res.a !== null && res.b !== null) {
-          ui.pushHudToast('A–B Loop ON', `${res.a.toFixed(1)}s → ${res.b.toFixed(1)}s`, 'success');
-        } else {
-          ui.pushHudToast('A–B Loop OFF', undefined, 'info');
-        }
-      } else if (lower === 'i' && !e.ctrlKey && !e.metaKey) {
+      } else if ((e.key === '[' || e.key === '{') && ui.karaokeOpen && player.currentTrackId) {
+        e.preventDefault();
+        const lib = useLibraryStore.getState();
+        const active = lib.tracks.find((t) => t.id === player.currentTrackId);
+        const step = e.shiftKey ? 500 : 50;
+        const nextMs = Math.max(-60000, Math.min(60000, (active?.syncOffsetMs ?? 0) - step));
+        lib.setTrackSyncOffset(player.currentTrackId, nextMs);
+        karaokeClock.setTrackSyncOffsetMs(nextMs);
+        ui.pushHudToast('Sync Offset', `${nextMs >= 0 ? '+' : ''}${nextMs}ms`, 'info');
+      } else if ((e.key === ']' || e.key === '}') && ui.karaokeOpen && player.currentTrackId) {
+        e.preventDefault();
+        const lib = useLibraryStore.getState();
+        const active = lib.tracks.find((t) => t.id === player.currentTrackId);
+        const step = e.shiftKey ? 500 : 50;
+        const nextMs = Math.max(-60000, Math.min(60000, (active?.syncOffsetMs ?? 0) + step));
+        lib.setTrackSyncOffset(player.currentTrackId, nextMs);
+        karaokeClock.setTrackSyncOffsetMs(nextMs);
+        ui.pushHudToast('Sync Offset', `${nextMs >= 0 ? '+' : ''}${nextMs}ms`, 'info');
+      } else if (lower === 'i' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (player.currentTrackId) {
           ui.openSongInfo(player.currentTrackId);
         }

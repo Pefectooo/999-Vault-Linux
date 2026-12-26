@@ -30,6 +30,9 @@ const EXTRA_KARAOKE_DEFAULTS = {
   autoHideControls: true,
   showHoverTimestamps: true,
   lookaheadPrewarm: true,
+  gradientAngleDeg: 90,
+  shadowColor: '#000000',
+  shadowOffsetY: 4,
 };
 
 function stripPresetMeta(p: KaraokePreset): Omit<KaraokeConfig, 'presetId' | 'timingOffsetMs' | 'vocalPacingMultiplier'> {
@@ -120,7 +123,24 @@ export const useKaraokeStore = create<KaraokeState>((set, get) => ({
           saved.karaoke.visibleLinesMode === 'full'
             ? saved.karaoke.visibleLinesMode
             : DEFAULT_STATE.visibleLinesMode,
-        alignment: 'center',
+        alignment:
+          saved.karaoke.alignment === 'left' ||
+          saved.karaoke.alignment === 'right' ||
+          saved.karaoke.alignment === 'center'
+            ? saved.karaoke.alignment
+            : DEFAULT_STATE.alignment,
+        gradientAngleDeg:
+          typeof saved.karaoke.gradientAngleDeg === 'number'
+            ? Math.max(0, Math.min(360, saved.karaoke.gradientAngleDeg))
+            : DEFAULT_STATE.gradientAngleDeg,
+        shadowColor:
+          typeof saved.karaoke.shadowColor === 'string' && saved.karaoke.shadowColor
+            ? saved.karaoke.shadowColor
+            : DEFAULT_STATE.shadowColor,
+        shadowOffsetY:
+          typeof saved.karaoke.shadowOffsetY === 'number'
+            ? Math.max(-12, Math.min(20, saved.karaoke.shadowOffsetY))
+            : DEFAULT_STATE.shadowOffsetY,
         customPresets: Array.isArray(saved.karaoke.customPresets) ? saved.karaoke.customPresets : [],
       });
     }
@@ -150,13 +170,12 @@ export const useKaraokeStore = create<KaraokeState>((set, get) => ({
     set({
       presetId: p.id,
       ...stripPresetMeta(p),
-      alignment: 'center',
     });
     void get().persist();
   },
 
   updateConfig: (patch) => {
-    set({ ...patch, alignment: 'center' });
+    set({ ...patch });
     void get().persist();
   },
 
@@ -216,6 +235,9 @@ export const useKaraokeStore = create<KaraokeState>((set, get) => ({
       blurAmountPx: s.blurAmountPx,
       activeTextColor: s.activeTextColor,
       gradientEndColor: s.gradientEndColor,
+      gradientAngleDeg: s.gradientAngleDeg,
+      shadowColor: s.shadowColor,
+      shadowOffsetY: s.shadowOffsetY,
       wordHighlightColor: s.wordHighlightColor,
       inactiveTextColor: s.inactiveTextColor,
       pillBgColor: s.pillBgColor,

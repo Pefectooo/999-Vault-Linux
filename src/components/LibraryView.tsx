@@ -962,8 +962,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
           {isTableMode && (
             <div className={`grid items-center gap-3 px-4 py-2.5 border-b border-[var(--border-subtle)] bg-black/20 ${
               libraryViewMode === 'compact-table'
-                ? 'grid-cols-[36px_minmax(0,1fr)_90px_68px_138px]'
-                : 'grid-cols-[40px_minmax(180px,2.4fr)_minmax(110px,1.25fr)_90px_62px_142px]'
+                ? 'grid-cols-[36px_minmax(0,1fr)_90px_84px_138px]'
+                : 'grid-cols-[40px_minmax(180px,2.4fr)_minmax(110px,1.25fr)_90px_88px_142px]'
             }`}>
               <div className="flex items-center justify-center">
                 {selectionMode || selectedIds.size > 0 ? (
@@ -1042,6 +1042,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ favoritesOnly = false 
                         selectionMode={selectionMode || selectedIds.size > 0}
                         onToggleSelect={(e) => toggleSelectTrackAt(row.index, e)}
                         onPlay={() => void playOrToggleTrack(track, filteredTracks)}
+                        onSeekPlay={(sec) => {
+                          const player = usePlayerStore.getState();
+                          if (player.currentTrackId === track.id) {
+                            player.seek(sec);
+                            if (!player.isPlaying) void player.togglePlayPause();
+                          } else {
+                            void player.playTrack(track, filteredTracks).then(() => {
+                              usePlayerStore.getState().seek(sec);
+                            });
+                          }
+                        }}
                         onInfo={() => openSongInfo(track.id)}
                         onCoverPicker={() => openCoverPicker(track.id)}
                         onToggleFavorite={() => toggleFavorite(track.id)}

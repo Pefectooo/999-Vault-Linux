@@ -3,7 +3,7 @@ import { vaultApi } from '../utils/vaultBridge';
 import { makeId } from '../utils/format';
 import { evaluateSmartPlaylist } from '../utils/harmonicMix';
 import { useLibraryStore } from './useLibraryStore';
-import type { AudioTrack, Playlist, SmartPlaylistRules } from '../types';
+import type { AudioTrack, Playlist, PlaylistSortBy, PlaylistViewMode, SmartPlaylistRules } from '../types';
 
 interface PlaylistState {
   playlists: Playlist[];
@@ -15,6 +15,10 @@ interface PlaylistState {
   createSmartPlaylist: (name: string, description: string, rules: SmartPlaylistRules) => Playlist;
   updateSmartPlaylistRules: (id: string, name: string, description: string, rules: SmartPlaylistRules) => void;
   updatePlaylist: (id: string, patch: Partial<Pick<Playlist, 'name' | 'description' | 'coverKey' | 'coverUrl'>>) => void;
+  setPlaylistViewPrefs: (
+    id: string,
+    prefs: Partial<{ sortBy: PlaylistSortBy; sortDir: 'asc' | 'desc'; viewMode: PlaylistViewMode }>
+  ) => void;
   deletePlaylist: (id: string) => void;
   addTrackToPlaylist: (playlistId: string, trackId: string) => void;
   removeTrackFromPlaylist: (playlistId: string, index: number) => void;
@@ -93,6 +97,15 @@ export const usePlaylistStore = create<PlaylistState>((set, get) => ({
   updatePlaylist: (id, patch) => {
     set((s) => ({
       playlists: s.playlists.map((p) => (p.id === id ? { ...p, ...patch, updatedAt: Date.now() } : p)),
+    }));
+    void get().persist();
+  },
+
+  setPlaylistViewPrefs: (id, prefs) => {
+    set((s) => ({
+      playlists: s.playlists.map((p) =>
+        p.id === id ? { ...p, ...prefs, updatedAt: Date.now() } : p
+      ),
     }));
     void get().persist();
   },

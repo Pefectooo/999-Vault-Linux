@@ -4,6 +4,7 @@ import { formatDuration } from '../utils/format';
 import { getEraAccent } from '../constants/eras';
 import { previewAudioController } from '../audio/PreviewAudioController';
 import { TrackCover } from './TrackCover';
+import { MiniRowWaveform } from './MiniRowWaveform';
 import type { AudioTrack } from '../types';
 
 export type TrackRowDensity = 'compact' | 'comfortable' | 'spacious';
@@ -14,6 +15,7 @@ interface TrackRowProps {
   isCurrent: boolean;
   isPlaying: boolean;
   onPlay: () => void;
+  onSeekPlay?: (seconds: number) => void;
   onInfo: () => void;
   onCoverPicker: () => void;
   onToggleFavorite?: () => void;
@@ -42,6 +44,7 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(
     isCurrent,
     isPlaying,
     onPlay,
+    onSeekPlay,
     onInfo,
     onCoverPicker,
     onToggleFavorite,
@@ -107,8 +110,8 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(
         }}
         className={`group grid items-center gap-3 px-4 rounded-xl cursor-pointer select-none transition-colors ${heightClass} ${
           compact
-            ? 'grid-cols-[36px_minmax(0,1fr)_90px_68px_138px]'
-            : 'grid-cols-[40px_minmax(180px,2.4fr)_minmax(110px,1.25fr)_90px_62px_142px]'
+            ? 'grid-cols-[36px_minmax(0,1fr)_90px_84px_138px]'
+            : 'grid-cols-[40px_minmax(180px,2.4fr)_minmax(110px,1.25fr)_90px_88px_142px]'
         } ${
           selected
             ? 'bg-[var(--accent)]/15 ring-1 ring-inset ring-[var(--accent)]/45 text-[var(--text-primary)]'
@@ -235,9 +238,24 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(
           )}
         </div>
 
-        {/* Duration */}
-        <div className="text-xs font-mono text-[var(--text-muted)] text-right tabular-nums">
-          {formatDuration(track.duration)}
+        {/* Duration / Hover Interactive Mini Waveform */}
+        <div className="relative flex items-center justify-end h-7">
+          <span
+            className={`text-xs font-mono text-[var(--text-muted)] text-right tabular-nums transition-opacity ${
+              onSeekPlay ? 'group-hover:opacity-0' : ''
+            }`}
+          >
+            {formatDuration(track.duration)}
+          </span>
+          {onSeekPlay && (
+            <div className="absolute inset-0 flex items-center opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+              <MiniRowWaveform
+                track={track}
+                isCurrent={isCurrent}
+                onSeekPlay={onSeekPlay}
+              />
+            </div>
+          )}
         </div>
 
         {/* Inline hover actions + persistent favorite indicator */}

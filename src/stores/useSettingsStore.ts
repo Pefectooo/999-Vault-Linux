@@ -19,6 +19,9 @@ interface SettingsState {
   watcherStatus: { enabled: boolean; watchingCount: number; folders: string[]; lastEventAt: number | null; error: string | null };
   resumeSessionOnLaunch: boolean;
   autoPlayOnResume: boolean;
+  autoBackupEnabled: boolean;
+  backupReminderDays: 0 | 7 | 14 | 30;
+  lastBackupAt: number | null;
   dbPath: string;
   gcIntervalMinutes: number;
   memoryStats: MemoryStats | null;
@@ -39,6 +42,9 @@ interface SettingsState {
   setFolderWatcherEnabled: (enabled: boolean) => Promise<void>;
   setResumeSessionOnLaunch: (enabled: boolean) => void;
   setAutoPlayOnResume: (enabled: boolean) => void;
+  setAutoBackupEnabled: (enabled: boolean) => void;
+  setBackupReminderDays: (days: 0 | 7 | 14 | 30) => void;
+  markBackupCompleted: (timestamp?: number) => void;
   refreshWatcherStatus: () => Promise<void>;
   setGcIntervalMinutes: (minutes: number) => void;
   refreshIntegrationStatuses: () => Promise<void>;
@@ -78,6 +84,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   watcherStatus: { enabled: false, watchingCount: 0, folders: [], lastEventAt: null, error: null },
   resumeSessionOnLaunch: true,
   autoPlayOnResume: false,
+  autoBackupEnabled: true,
+  backupReminderDays: 14,
+  lastBackupAt: null,
   dbPath: '~/.config/999-vault-linux/vault-db.json',
   gcIntervalMinutes: 10,
   memoryStats: null,
@@ -98,6 +107,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         folderWatcherEnabled?: boolean;
         resumeSessionOnLaunch?: boolean;
         autoPlayOnResume?: boolean;
+        autoBackupEnabled?: boolean;
+        backupReminderDays?: 0 | 7 | 14 | 30;
+        lastBackupAt?: number | null;
         gcIntervalMinutes?: number;
       };
     }>('settings', {});
@@ -106,6 +118,10 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     if (g) {
       const trimmerOn = Boolean(g.silenceTrimmerEnabled);
       audioEngine.setSilenceTrimmerEnabled(trimmerOn);
+      const validDays: Array<0 | 7 | 14 | 30> = [0, 7, 14, 30];
+      const reminderDays = validDays.includes(g.backupReminderDays as 0 | 7 | 14 | 30)
+        ? (g.backupReminderDays as 0 | 7 | 14 | 30)
+        : 14;
       set({
         geniusToken: g.geniusToken ?? '',
         mprisEnabled: g.mprisEnabled ?? true,
@@ -118,6 +134,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         folderWatcherEnabled: g.folderWatcherEnabled ?? true,
         resumeSessionOnLaunch: g.resumeSessionOnLaunch ?? true,
         autoPlayOnResume: Boolean(g.autoPlayOnResume),
+        autoBackupEnabled: g.autoBackupEnabled ?? true,
+        backupReminderDays: reminderDays,
+        lastBackupAt: typeof g.lastBackupAt === 'number' ? g.lastBackupAt : null,
         gcIntervalMinutes: typeof g.gcIntervalMinutes === 'number' ? g.gcIntervalMinutes : 10,
         dbPath,
       });
@@ -149,6 +168,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         folderWatcherEnabled: s.folderWatcherEnabled,
         resumeSessionOnLaunch: s.resumeSessionOnLaunch,
         autoPlayOnResume: s.autoPlayOnResume,
+        autoBackupEnabled: s.autoBackupEnabled,
+        backupReminderDays: s.backupReminderDays,
+        lastBackupAt: s.lastBackupAt,
         gcIntervalMinutes: s.gcIntervalMinutes,
       },
     });
@@ -256,6 +278,21 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
 
   setAutoPlayOnResume: (autoPlayOnResume) => {
     set({ autoPlayOnResume });
+    void get().persist();
+  },
+
+  setAutoBackupEnabled: (autoBackupEnabled) => {
+    set({ autoBackupEnabled });
+    void get().persist();
+  },
+
+  setBackupReminderDays: (backupReminderDays) => {
+    set({ backupReminderDays, autoBackupEnabled: backupReminderDays > 0 });
+    void get().persist();
+  },
+
+  markBackupCompleted: (timestamp = Date.now()) => {
+    set({ lastBackupAt: timestamp });
     void get().persist();
   },
 

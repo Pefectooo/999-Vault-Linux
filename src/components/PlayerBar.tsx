@@ -60,6 +60,11 @@ export const PlayerBar: React.FC = () => {
   const toggleMute = usePlayerStore((s) => s.toggleMute);
   const stopAfterCurrentTrack = usePlayerStore((s) => s.stopAfterCurrentTrack);
   const toggleStopAfterCurrentTrack = usePlayerStore((s) => s.toggleStopAfterCurrentTrack);
+  const autoMixEnabled = usePlayerStore((s) => s.autoMixEnabled);
+  const autoMixCrossfadeSec = usePlayerStore((s) => s.autoMixCrossfadeSec);
+  const toggleAutoMix = usePlayerStore((s) => s.toggleAutoMix);
+  const setAutoMixCrossfadeSec = usePlayerStore((s) => s.setAutoMixCrossfadeSec);
+  const sleepTimerMode = usePlayerStore((s) => s.sleepTimerMode);
 
   const track = useLibraryStore((s) => s.tracks.find((t) => t.id === currentTrackId));
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite);
@@ -96,6 +101,8 @@ export const PlayerBar: React.FC = () => {
     studioFx.spatial8DEnabled ||
     studioFx.nightcoreEnabled ||
     studioFx.lofiEnabled;
+  const overflowToolsActive =
+    studioFxActive || eqEnabled || cinemaOpen || stopAfterCurrentTrack || autoMixEnabled || sleepTimerMode !== 'off';
 
   const eraAccent = getEraAccent(track?.eraCode);
   const dock = getPlayerDockAppearance(playerDockStyle, false);
@@ -133,8 +140,8 @@ export const PlayerBar: React.FC = () => {
           </div>
         )}
 
-        {/* Left Zone: Cover, title/artist, Heart & Song Info */}
-        <div className="flex items-center gap-2.5 min-w-0 justify-self-start w-full">
+        {/* Left Zone: Cover, title/artist, Heart & Song Info grouped tightly on the left */}
+        <div className="flex items-center gap-2.5 min-w-0 justify-self-start max-w-full">
           <VaultTooltip label={track ? 'Change Cover Art' : 'No track loaded'}>
             <button
               type="button"
@@ -153,7 +160,7 @@ export const PlayerBar: React.FC = () => {
             </button>
           </VaultTooltip>
 
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 max-w-[180px] lg:max-w-[220px] xl:max-w-[260px]">
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate leading-tight">
                 {track ? track.title : 'Ready to Play'}
@@ -179,18 +186,18 @@ export const PlayerBar: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-0.5 shrink-0">
+          <div className="flex items-center gap-0.5 ml-1 shrink-0">
             <VaultTooltip label={track?.isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}>
               <button
                 type="button"
                 disabled={!track}
                 onClick={() => track && toggleFavorite(track.id)}
-                className={`p-1.5 rounded-lg hover:bg-white/[0.08] disabled:opacity-30 transition ${
+                className={`h-8 w-8 inline-flex items-center justify-center rounded-lg hover:bg-white/[0.08] disabled:opacity-30 transition ${
                   track?.isFavorite ? 'text-rose-400' : 'text-[var(--text-muted)] hover:text-rose-300'
                 }`}
                 aria-label={track?.isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}
               >
-                <Heart size={14} fill={track?.isFavorite ? 'currentColor' : 'none'} />
+                <Heart size={15} fill={track?.isFavorite ? 'currentColor' : 'none'} />
               </button>
             </VaultTooltip>
 
@@ -199,10 +206,10 @@ export const PlayerBar: React.FC = () => {
                 type="button"
                 disabled={!track}
                 onClick={() => track && openSongInfo(track.id)}
-                className="hidden sm:flex p-1.5 rounded-lg hover:bg-white/[0.08] text-[var(--text-muted)] hover:text-white disabled:opacity-30 transition"
+                className="hidden sm:inline-flex h-8 w-8 items-center justify-center rounded-lg hover:bg-white/[0.08] text-[var(--text-muted)] hover:text-white disabled:opacity-30 transition"
                 aria-label="Track Info"
               >
-                <Info size={14} />
+                <Info size={15} />
               </button>
             </VaultTooltip>
           </div>
@@ -290,8 +297,8 @@ export const PlayerBar: React.FC = () => {
           <WaveformSeekbar variant={ultraSlim ? 'slim' : 'default'} />
         </div>
 
-        {/* Right Zone: Clean, non-crowded controls + responsive Studio Tools overflow so Volume NEVER disappears */}
-        <div className="flex items-center justify-end gap-1 min-w-0">
+        {/* Right Zone: Uniform h-8 alignment — Vocals, S+R, 3-dots Studio Menu, Mini-Player, Queue, Volume, Fullscreen */}
+        <div className="flex items-center justify-end gap-1.5 min-w-0 justify-self-end">
           {stopAfterCurrentTrack && (
             <VaultTooltip label="Stop After Current Track armed — click to cancel">
               <button
@@ -300,100 +307,43 @@ export const PlayerBar: React.FC = () => {
                   toggleStopAfterCurrentTrack();
                   pushHudToast('Stop After Track Cleared', undefined, 'info');
                 }}
-                className="flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/18 border border-amber-400/35 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/28 transition shrink-0"
+                className="h-8 inline-flex items-center justify-center gap-1 px-2 rounded-lg bg-amber-500/18 border border-amber-400/35 text-[10.5px] font-semibold leading-none text-amber-200 hover:bg-amber-500/28 transition shrink-0"
               >
-                <Square size={9.5} fill="currentColor" />
+                <Square size={10} fill="currentColor" />
                 <span className="hidden xl:inline">Stop After</span>
               </button>
             </VaultTooltip>
           )}
+
           <VocalIsolatorControl compact popoverPlacement="up" popoverAlign="right" />
           <SlowedReverbControl compact popoverAlign="right" />
 
-          {/* Expanded desktop tools on 2xl+ screens */}
-          <div className="hidden 2xl:flex items-center gap-0.5 shrink-0">
-            <SleepTimerControl popoverAlign="right" />
-
-            <VaultTooltip label="Cut Audio Clip (Clip Maker)" shortcut="C">
-              <button
-                type="button"
-                disabled={!track}
-                onClick={() => track && openClipMaker(track.id)}
-                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-white hover:bg-white/[0.08] disabled:opacity-30 transition"
-                aria-label="Clip Maker"
-              >
-                <Scissors size={14} />
-              </button>
-            </VaultTooltip>
-
-            <VaultTooltip label="Studio FX Lab (8D, Lo-Fi, Nightcore, Export)" shortcut="X">
-              <button
-                type="button"
-                onClick={() => setStudioFxOpen(true)}
-                className="p-1.5 rounded-lg hover:bg-white/[0.08] transition"
-                style={{ color: studioFxActive ? 'var(--accent)' : 'var(--text-muted)' }}
-                aria-label="Studio FX Lab"
-              >
-                <SlidersHorizontal size={14.5} />
-              </button>
-            </VaultTooltip>
-
-            <VaultTooltip label="10-Band Equalizer & DSP">
-              <button
-                type="button"
-                onClick={() => setEqModalOpen(true)}
-                className="p-1.5 rounded-lg hover:bg-white/[0.08] transition"
-                style={{ color: eqEnabled ? 'var(--accent)' : 'var(--text-muted)' }}
-                aria-label="Equalizer"
-              >
-                <Sliders size={14.5} />
-              </button>
-            </VaultTooltip>
-
-            <VaultTooltip label="Fullscreen Cinema Visualizer" shortcut="V">
-              <button
-                type="button"
-                onClick={() => setCinemaOpen(!cinemaOpen)}
-                className="p-1.5 rounded-lg hover:bg-white/[0.08] transition"
-                style={{ color: cinemaOpen ? 'var(--accent)' : 'var(--text-muted)' }}
-                aria-label="Cinema Visualizer"
-              >
-                <Disc3 size={14.5} />
-              </button>
-            </VaultTooltip>
-
-            <VaultTooltip label="Floating Mini-Player">
-              <button
-                type="button"
-                onClick={() => void handleToggleMini()}
-                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-white hover:bg-white/[0.08] transition"
-                aria-label="Mini-Player"
-              >
-                <PictureInPicture2 size={14.5} />
-              </button>
-            </VaultTooltip>
-          </div>
-
-          {/* Compact Studio Tools overflow menu on < 2xl widths to prevent crowding */}
-          <div className="relative 2xl:hidden shrink-0" ref={toolsRef}>
-            <VaultTooltip label="More Studio Tools (FX, EQ, Clip, Cinema)">
+          {/* Always-available 3-dots Studio Tools overflow menu */}
+          <div className="relative inline-flex items-center shrink-0" ref={toolsRef}>
+            <VaultTooltip label="More Studio Tools (Sleep Timer, Clip, FX, EQ, Visualizer)">
               <button
                 type="button"
                 onClick={() => setToolsOpen((v) => !v)}
-                className={`p-1.5 rounded-lg transition ${
-                  toolsOpen || studioFxActive || eqEnabled
+                className={`relative h-8 w-8 inline-flex items-center justify-center rounded-lg transition ${
+                  toolsOpen
                     ? 'bg-white/[0.12] text-white'
                     : 'text-[var(--text-muted)] hover:text-white hover:bg-white/[0.08]'
                 }`}
-                style={studioFxActive || eqEnabled ? { color: 'var(--accent)' } : undefined}
+                style={overflowToolsActive ? { color: 'var(--accent)' } : undefined}
                 aria-label="More Studio Tools"
               >
                 <MoreHorizontal size={15} />
+                {overflowToolsActive && (
+                  <span
+                    className="pointer-events-none absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full"
+                    style={{ background: 'var(--accent)' }}
+                  />
+                )}
               </button>
             </VaultTooltip>
 
             {toolsOpen && (
-              <div className="vault-popover absolute right-0 bottom-full mb-2.5 w-60 p-2 z-50 space-y-1">
+              <div className="vault-popover absolute right-0 bottom-full mb-2.5 w-64 p-2 z-50 space-y-1 animate-pop-in">
                 <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-white/45">
                   Studio Tools
                 </div>
@@ -423,7 +373,11 @@ export const PlayerBar: React.FC = () => {
                     <SlidersHorizontal size={14} style={studioFxActive ? { color: 'var(--accent)' } : undefined} />
                     Studio FX Lab
                   </span>
-                  <kbd className="text-[10px] font-mono text-white/45">X</kbd>
+                  {studioFxActive ? (
+                    <span className="text-[10px] text-emerald-400 font-semibold">ON</span>
+                  ) : (
+                    <kbd className="text-[10px] font-mono text-white/45">X</kbd>
+                  )}
                 </button>
                 <button
                   type="button"
@@ -455,15 +409,6 @@ export const PlayerBar: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => void handleToggleMini()}
-                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs text-white/85 hover:bg-white/[0.08] transition"
-                >
-                  <span className="flex items-center gap-2">
-                    <PictureInPicture2 size={14} /> Mini-Player
-                  </span>
-                </button>
-                <button
-                  type="button"
                   onClick={() => {
                     const nextArmed = !stopAfterCurrentTrack;
                     toggleStopAfterCurrentTrack();
@@ -482,6 +427,47 @@ export const PlayerBar: React.FC = () => {
                   </span>
                   {stopAfterCurrentTrack && <span className="text-[10px] text-amber-300 font-semibold">ON</span>}
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextOn = toggleAutoMix();
+                    pushHudToast(
+                      nextOn ? 'Auto-Mix DJ Enabled' : 'Auto-Mix DJ Off',
+                      nextOn ? `${autoMixCrossfadeSec}s harmonic crossfade` : undefined,
+                      'info'
+                    );
+                  }}
+                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs text-white/85 hover:bg-white/[0.08] transition"
+                >
+                  <span className="flex items-center gap-2">
+                    <Disc3 size={13} style={autoMixEnabled ? { color: 'var(--accent)' } : undefined} />
+                    Auto-Mix DJ
+                  </span>
+                  {autoMixEnabled ? (
+                    <span className="text-[10px] text-emerald-400 font-semibold font-mono tabular-nums">
+                      {autoMixCrossfadeSec}s ON
+                    </span>
+                  ) : (
+                    <span className="text-[10px] text-white/40">OFF</span>
+                  )}
+                </button>
+                {autoMixEnabled && (
+                  <div className="px-2.5 py-1.5 rounded-lg bg-white/[0.04] space-y-1">
+                    <div className="flex items-center justify-between text-[10.5px] text-white/65">
+                      <span>DJ Crossfade</span>
+                      <span className="font-mono tabular-nums text-white">{autoMixCrossfadeSec}s</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={4}
+                      max={12}
+                      step={1}
+                      value={autoMixCrossfadeSec}
+                      onChange={(e) => setAutoMixCrossfadeSec(parseInt(e.target.value, 10))}
+                      className="vault-slider w-full"
+                    />
+                  </div>
+                )}
                 <div className="pt-1 border-t border-white/[0.08] flex items-center justify-between px-2.5 py-1.5">
                   <span className="text-[11px] text-white/60">Sleep Timer</span>
                   <SleepTimerControl popoverAlign="right" />
@@ -490,40 +476,43 @@ export const PlayerBar: React.FC = () => {
             )}
           </div>
 
+          <span className="h-4 w-px bg-white/10 mx-0.5 shrink-0" aria-hidden="true" />
+
+          <VaultTooltip label="Floating Mini-Player">
+            <button
+              type="button"
+              onClick={() => void handleToggleMini()}
+              className="h-8 w-8 inline-flex items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-white hover:bg-white/[0.08] transition shrink-0"
+              aria-label="Mini-Player"
+            >
+              <PictureInPicture2 size={15} />
+            </button>
+          </VaultTooltip>
+
           <VaultTooltip label="Playback Queue" shortcut="Q">
             <button
               type="button"
               onClick={() => setQueueOpen(!queueOpen)}
-              className="p-1.5 rounded-lg hover:bg-white/[0.08] transition shrink-0"
+              className="h-8 w-8 inline-flex items-center justify-center rounded-lg hover:bg-white/[0.08] transition shrink-0"
               style={{ color: queueOpen ? 'var(--accent)' : 'var(--text-muted)' }}
               aria-label="Playback Queue"
             >
-              <ListMusic size={14.5} />
+              <ListMusic size={15} />
             </button>
           </VaultTooltip>
 
-          <VaultTooltip label="Fullscreen Karaoke Mode" shortcut="F">
-            <button
-              type="button"
-              onClick={() => setKaraokeOpen(!karaokeOpen)}
-              className="p-1.5 rounded-lg hover:bg-white/[0.08] transition shrink-0"
-              style={{ color: karaokeOpen ? 'var(--accent)' : 'var(--text-muted)' }}
-              aria-label="Fullscreen Karaoke"
-            >
-              <Maximize2 size={14} />
-            </button>
-          </VaultTooltip>
+          <span className="hidden md:inline-block h-4 w-px bg-white/10 mx-0.5 shrink-0" aria-hidden="true" />
 
-          {/* Volume stays visible from md+ widths */}
-          <div className="hidden md:flex items-center gap-1.5 ml-1 pl-1.5 border-l border-white/[0.07] shrink-0">
+          {/* Volume Slider */}
+          <div className="hidden md:flex items-center gap-1.5 shrink-0">
             <VaultTooltip label={muted ? 'Unmute' : 'Mute'} shortcut="M">
               <button
                 type="button"
                 onClick={toggleMute}
-                className="p-1 rounded-lg text-[var(--text-muted)] hover:text-white transition"
+                className="h-8 w-8 inline-flex items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-white hover:bg-white/[0.08] transition"
                 aria-label={muted ? 'Unmute' : 'Mute'}
               >
-                {muted || volume === 0 ? <VolumeX size={14} /> : <Volume2 size={14} />}
+                {muted || volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
               </button>
             </VaultTooltip>
             <input
@@ -537,6 +526,19 @@ export const PlayerBar: React.FC = () => {
               aria-label="Volume"
             />
           </div>
+
+          {/* Fullscreen Karaoke positioned to the right of the Volume Slider */}
+          <VaultTooltip label="Fullscreen Karaoke Mode" shortcut="F">
+            <button
+              type="button"
+              onClick={() => setKaraokeOpen(!karaokeOpen)}
+              className="h-8 w-8 inline-flex items-center justify-center rounded-lg hover:bg-white/[0.08] transition shrink-0"
+              style={{ color: karaokeOpen ? 'var(--accent)' : 'var(--text-muted)' }}
+              aria-label="Fullscreen Karaoke"
+            >
+              <Maximize2 size={15} />
+            </button>
+          </VaultTooltip>
         </div>
       </footer>
     </div>

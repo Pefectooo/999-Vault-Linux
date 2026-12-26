@@ -606,19 +606,19 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
   const alignClass = popoverAlign === 'right' ? 'right-0' : 'left-0';
 
   return (
-    <div ref={rootRef} className="relative shrink-0">
+    <div ref={rootRef} className="relative inline-flex items-center shrink-0">
       {isRunning && job ? (
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          className="relative overflow-hidden flex items-center gap-1.5 px-2.5 py-1 rounded-xl border border-white/15 bg-white/[0.07] hover:bg-white/[0.12] text-[11px] font-medium text-white transition whitespace-nowrap"
+          className="relative overflow-hidden h-8 inline-flex items-center justify-center gap-1.5 px-2.5 rounded-lg border border-white/15 bg-white/[0.07] hover:bg-white/[0.12] text-[11px] font-semibold leading-none text-white transition whitespace-nowrap"
           title={`AI Vocal Isolator: ${job.stage} (${job.pct}%)`}
         >
           <span
             className="pointer-events-none absolute inset-y-0 left-0 opacity-25 transition-all duration-300"
             style={{ width: `${Math.max(5, job.pct)}%`, background: 'var(--accent)' }}
           />
-          <Loader2 size={12} className="relative animate-spin shrink-0" style={{ color: 'var(--accent)' }} />
+          <Loader2 size={13} className="relative animate-spin shrink-0" style={{ color: 'var(--accent)' }} />
           <span className="relative font-mono tabular-nums">
             {compact ? `${job.pct}%` : `${job.stage.replace(/\.\.\.$/, '')} ${job.pct}%`}
           </span>
@@ -628,23 +628,27 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
           type="button"
           disabled={!track}
           onClick={() => setOpen((v) => !v)}
-          className={`flex items-center gap-1.5 rounded-xl transition disabled:opacity-35 whitespace-nowrap ${
+          className={`h-8 inline-flex items-center justify-center gap-1.5 rounded-lg transition disabled:opacity-35 whitespace-nowrap leading-none ${
             compact || modeShortLabel
-              ? 'px-2.5 py-1.5 border text-xs'
-              : 'p-1.5 hover:bg-white/[0.08]'
+              ? 'px-2.5 border text-[11px] font-semibold'
+              : 'w-8 border border-transparent hover:bg-white/[0.08]'
           } ${
             isModifiedMix
-              ? 'border-[var(--accent)]/50 bg-[var(--accent)]/15 text-white'
+              ? 'border-[var(--accent)]/55 bg-[var(--accent)]/15 text-white'
               : compact
-                ? 'bg-white/[0.07] hover:bg-white/[0.13] border-white/10 text-white'
+                ? 'bg-white/[0.05] hover:bg-white/[0.11] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-white'
                 : 'border-transparent'
           }`}
           style={!compact && !isModifiedMix ? { color: cachedEntry ? 'var(--accent)' : 'var(--text-muted)' } : undefined}
           title="AI Vocal Isolator (BS-RoFormer / Mel-Band RoFormer)"
         >
-          {isCurrentActive && vocalPct === 0 ? <MicOff size={14} /> : <Mic2 size={14} />}
+          {isCurrentActive && vocalPct === 0 ? (
+            <MicOff size={14} className="shrink-0" />
+          ) : (
+            <Mic2 size={14} className="shrink-0" />
+          )}
           {(compact || modeShortLabel) && (
-            <span className="text-[11px] font-semibold tabular-nums">
+            <span className="text-[11px] font-semibold leading-none tabular-nums">
               {modeShortLabel ?? 'Vocals'}
             </span>
           )}

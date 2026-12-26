@@ -278,3 +278,31 @@ export function mergeBackupBundle(
     lyrics: incoming.lyrics ?? {},
   };
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Returns true if the Vault backup is overdue according to the user's reminder interval.
+ */
+export function isBackupOverdue(
+  lastBackupAt: number | null,
+  reminderDays: number,
+  nowMs = Date.now()
+): boolean {
+  if (!reminderDays || reminderDays <= 0) return false;
+  if (!lastBackupAt || lastBackupAt <= 0) return true;
+  return nowMs - lastBackupAt >= reminderDays * DAY_MS;
+}
+
+/**
+ * Human-readable age string for the last completed Vault backup.
+ */
+export function formatBackupAge(lastBackupAt: number | null, nowMs = Date.now()): string {
+  if (!lastBackupAt || lastBackupAt <= 0) return 'Never backed up';
+  const diffMs = Math.max(0, nowMs - lastBackupAt);
+  const days = Math.floor(diffMs / DAY_MS);
+  if (days === 0) return 'Backed up today';
+  if (days === 1) return 'Backed up 1 day ago';
+  return `Backed up ${days} days ago`;
+}
+

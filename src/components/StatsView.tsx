@@ -21,6 +21,14 @@ import {
   ArrowUpRight,
   Sliders,
   History,
+  Star,
+  Tag,
+  Trophy,
+  Repeat,
+  Layers,
+  Activity,
+  Target,
+  Lock,
 } from 'lucide-react';
 import { useStatsStore } from '../stores/useStatsStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
@@ -37,10 +45,16 @@ import {
   computeSonicAndVaultAnalytics,
   getLocalDateKey,
 } from '../utils/statsHelpers';
-import { computeRangeStats, type StatsTimeRange } from '../utils/historyAnalytics';
+import {
+  computeActivityHeatmap,
+  computeRangeStats,
+  computeVaultDeepStats,
+  type StatsTimeRange,
+} from '../utils/historyAnalytics';
+import { computeDailyGoalProgress, computeVaultAchievements } from '../utils/achievements';
 import { TrackCover } from './TrackCover';
 import { WrappedCardModal } from './WrappedCardModal';
-import type { GameModeId } from '../types';
+import type { GameModeId, VaultAchievement } from '../types';
 
 const ERA_BY_CODE = new Map(
   ERA_STATIONS.flatMap((e) => (e.eraCode ? [[e.eraCode, e] as const] : []))
@@ -62,9 +76,12 @@ export const StatsView: React.FC = () => {
   const statusPlays = useStatsStore((s) => s.statusPlays);
   const dailyActivity = useStatsStore((s) => s.dailyActivity);
   const verifiedPlayLog = useStatsStore((s) => s.verifiedPlayLog);
+  const dailyGoalMinutes = useStatsStore((s) => s.dailyGoalMinutes);
+  const setDailyGoalMinutes = useStatsStore((s) => s.setDailyGoalMinutes);
   const resetStats = useStatsStore((s) => s.resetStats);
 
   const tracks = useLibraryStore((s) => s.tracks);
+  const setUserTagFilter = useLibraryStore((s) => s.setUserTagFilter);
   const playTrack = usePlayerStore((s) => s.playTrack);
   const openTrackerWithFilter = useUIStore((s) => s.openTrackerWithFilter);
   const setActiveView = useUIStore((s) => s.setActiveView);
@@ -75,6 +92,7 @@ export const StatsView: React.FC = () => {
   const [activityDays, setActivityDays] = useState<14 | 30>(14);
   const [topTrackSort, setTopTrackSort] = useState<'plays' | 'time'>('plays');
   const [timeRange, setTimeRange] = useState<StatsTimeRange>('all');
+  const [achievementFilter, setAchievementFilter] = useState<'all' | VaultAchievement['category']>('all');
 
   const trackById = useMemo(() => new Map(tracks.map((t) => [t.id, t])), [tracks]);
 
@@ -207,6 +225,77 @@ export const StatsView: React.FC = () => {
     };
   }, [gameStats]);
 
+  const heatmap = useMemo(() => computeActivityHeatmap(dailyActivity, 16), [dailyActivity]);
+
+  const eraCatalog = useMemo(
+    () =>
+      ERA_STATIONS.flatMap((e) => (e.eraCode ? [{ eraCode: e.eraCode, name: e.name }] : [])),
+    []
+  );
+
+  const deepStats = useMemo(
+    () =>
+      computeVaultDeepStats(
+        tracks,
+        rangeStats.filteredLog,
+        trackPlays,
+        trackSeconds,
+        eraCatalog,
+        { totalSeconds, totalPlays, longestStreak }
+      ),
+    [tracks, rangeStats.filteredLog, trackPlays, trackSeconds, eraCatalog, totalSeconds, totalPlays, longestStreak]
+  );
+
+  const dailyGoal = useMemo(
+    () => computeDailyGoalProgress(dailyActivity, dailyGoalMinutes),
+    [dailyActivity, dailyGoalMinutes]
+  );
+
+  const achievements = useMemo(
+    () =>
+      computeVaultAchievements(
+        {
+          totalSeconds,
+          totalPlays,
+          trackPlays,
+          eraSeconds,
+          dailyActivity,
+          verifiedPlayLog,
+        },
+        tracks
+      ),
+    [totalSeconds, totalPlays, trackPlays, eraSeconds, dailyActivity, verifiedPlayLog, tracks]
+  );
+
+  const unlockedAchievementCount = useMemo(
+    () => achievements.filter((a) => a.unlocked).length,
+    [achievements]
+  );
+
+  const visibleAchievements = useMemo(
+    () =>
+      achievementFilter === 'all'
+        ? achievements
+        : achievements.filter((a) => a.category === achievementFilter),
+    [achievements, achievementFilter]
+  );
+
+  const handleReplayLongestSession = () => {
+    const sess = deepStats.sessions.longestSession;
+    if (!sess) return;
+    const queue = sess.uniqueTrackIds
+      .map((id) => trackById.get(id))
+      .filter((t): t is NonNullable<typeof t> => Boolean(t));
+    if (queue.length > 0) {
+      void playTrack(queue[0]!, queue);
+    }
+  };
+
+  const handleOpenTagInLibrary = (tag: string) => {
+    setUserTagFilter(tag);
+    setActiveView('library');
+  };
+
   const topEraCode = topEras[0]?.era ?? null;
   const topEraName = topEraCode ? (ERA_BY_CODE.get(topEraCode)?.name ?? topEraCode) : '—';
   const topProducerName = topProducers[0]?.name ?? '—';
@@ -219,7 +308,8 @@ export const StatsView: React.FC = () => {
     timeRange === '7d' ? 'Last 7 Days' : timeRange === '30d' ? 'Last 30 Days' : timeRange === '1y' ? 'Last 12 Months' : 'All-Time';
 
   return (
-    <div className="px-6 md:px-8 py-6 pb-20 space-y-6 max-w-6xl mx-auto">
+    <div className="h-full overflow-y-auto">
+      <div className="vault-view-pad pb-24 space-y-6 max-w-6xl mx-auto">
       {/* Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
@@ -279,11 +369,11 @@ export const StatsView: React.FC = () => {
           <button
             type="button"
             onClick={() => setWrappedOpen(true)}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition hover:brightness-110"
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition hover:brightness-110 whitespace-nowrap shrink-0"
             style={{ background: 'var(--accent-btn-bg)', color: 'var(--accent-btn-color)' }}
           >
             <Sparkles size={13} />
-            <span>Export Wrapped Card</span>
+            <span>Interactive Wrapped</span>
           </button>
 
           {confirmReset ? (
@@ -375,6 +465,79 @@ export const StatsView: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Daily Listening Goal Tracker */}
+      <section className="vault-glass rounded-2xl border p-5 flex flex-col md:flex-row items-start md:items-center justify-between gap-5">
+        <div className="flex items-center gap-4 min-w-0">
+          <div className="relative w-16 h-16 shrink-0">
+            <svg viewBox="0 0 64 64" className="w-16 h-16 -rotate-90">
+              <circle
+                cx="32"
+                cy="32"
+                r="26"
+                fill="none"
+                stroke="rgba(255,255,255,0.08)"
+                strokeWidth="5"
+              />
+              <circle
+                cx="32"
+                cy="32"
+                r="26"
+                fill="none"
+                stroke={dailyGoal.met ? '#34d399' : 'var(--accent)'}
+                strokeWidth="5"
+                strokeLinecap="round"
+                strokeDasharray={`${2 * Math.PI * 26}`}
+                strokeDashoffset={`${2 * Math.PI * 26 * (1 - dailyGoal.pct / 100)}`}
+                style={{ transition: 'stroke-dashoffset 400ms ease' }}
+              />
+            </svg>
+            <div className="absolute inset-0 flex items-center justify-center text-xs font-bold font-mono text-white tabular-nums">
+              {dailyGoal.pct}%
+            </div>
+          </div>
+
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <Target size={14} style={{ color: dailyGoal.met ? '#34d399' : 'var(--accent)' }} className="shrink-0" />
+              <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white">
+                Daily Listening Goal
+              </h2>
+              {dailyGoal.met && (
+                <span className="text-[10.5px] font-mono font-bold text-emerald-400 whitespace-nowrap shrink-0">
+                  GOAL MET
+                </span>
+              )}
+            </div>
+            <div className="text-lg font-bold text-white mt-0.5 tabular-nums">
+              {dailyGoal.todayMin} <span className="text-xs font-normal text-[var(--text-muted)]">/ {dailyGoal.goalMin} min today</span>
+            </div>
+            <div className="text-[11px] text-[var(--text-muted)] mt-0.5 tabular-nums">
+              {dailyGoal.met
+                ? `Daily target complete · Goal reached on ${dailyGoal.daysMetLast14} of last 14 days`
+                : `${dailyGoal.remainingMin} min left today · Goal reached on ${dailyGoal.daysMetLast14} of last 14 days`}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <span className="text-[10.5px] font-mono uppercase text-[var(--text-muted)] mr-1">Target</span>
+          {[15, 30, 60, 90, 120].map((mins) => (
+            <button
+              key={mins}
+              type="button"
+              onClick={() => setDailyGoalMinutes(mins)}
+              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-mono font-semibold transition whitespace-nowrap ${
+                dailyGoalMinutes === mins
+                  ? 'bg-white text-black'
+                  : 'bg-white/[0.06] text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.12]'
+              }`}
+            >
+              {mins}m
+            </button>
+          ))}
+        </div>
+      </section>
 
       {/* Compact Secondary Highlights Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -1112,6 +1275,530 @@ export const StatsView: React.FC = () => {
         </section>
       </div>
 
+      {/* 16-Week Listening Heatmap + Session & Loyalty Insights */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <section className="lg:col-span-7 vault-glass rounded-2xl border p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white flex items-center gap-2">
+                <Activity size={14} style={{ color: 'var(--accent)' }} />
+                <span>16-Week Listening Heatmap</span>
+              </h2>
+              <p className="text-[11px] text-[var(--text-muted)] mt-0.5 tabular-nums">
+                {heatmap.activeDays} active days · {formatMinutes(heatmap.totalSeconds)} · {heatmap.totalPlays} verified plays
+              </p>
+            </div>
+            <div className="flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
+              <span>Less</span>
+              {[0, 1, 2, 3, 4].map((lvl) => (
+                <span
+                  key={lvl}
+                  className="w-2.5 h-2.5 rounded-[3px] inline-block"
+                  style={{
+                    background:
+                      lvl === 0
+                        ? 'rgba(255,255,255,0.06)'
+                        : lvl === 1
+                          ? 'color-mix(in srgb, var(--accent) 26%, rgba(255,255,255,0.06))'
+                          : lvl === 2
+                            ? 'color-mix(in srgb, var(--accent) 50%, rgba(255,255,255,0.06))'
+                            : lvl === 3
+                              ? 'color-mix(in srgb, var(--accent) 76%, rgba(255,255,255,0.08))'
+                              : 'var(--accent)',
+                  }}
+                />
+              ))}
+              <span>More</span>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto pb-1">
+            <div className="flex items-start gap-2 min-w-[420px]">
+              <div className="grid grid-rows-7 gap-1.5 text-[9px] font-mono text-[var(--text-muted)] pt-0.5 shrink-0">
+                <span className="h-3.5 leading-[14px]">Sun</span>
+                <span className="h-3.5 leading-[14px]" />
+                <span className="h-3.5 leading-[14px]">Tue</span>
+                <span className="h-3.5 leading-[14px]" />
+                <span className="h-3.5 leading-[14px]">Thu</span>
+                <span className="h-3.5 leading-[14px]" />
+                <span className="h-3.5 leading-[14px]">Sat</span>
+              </div>
+              <div
+                className="grid grid-rows-7 grid-flow-col gap-1.5 flex-1"
+                style={{ gridAutoColumns: 'minmax(12px, 1fr)' }}
+              >
+                {heatmap.cells.map((cell) => (
+                  <div
+                    key={cell.dateKey}
+                    className="h-3.5 rounded-[3px] transition-transform hover:scale-110"
+                    title={`${cell.label}: ${formatMinutes(cell.seconds)} (${cell.plays} verified plays)`}
+                    style={{
+                      background:
+                        cell.level === 0
+                          ? 'rgba(255,255,255,0.06)'
+                          : cell.level === 1
+                            ? 'color-mix(in srgb, var(--accent) 28%, rgba(255,255,255,0.06))'
+                            : cell.level === 2
+                              ? 'color-mix(in srgb, var(--accent) 52%, rgba(255,255,255,0.06))'
+                              : cell.level === 3
+                                ? 'color-mix(in srgb, var(--accent) 78%, rgba(255,255,255,0.08))'
+                                : 'var(--accent)',
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section className="lg:col-span-5 vault-glass rounded-2xl border p-5 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white flex items-center gap-2">
+              <Repeat size={14} style={{ color: 'var(--accent)' }} />
+              <span>Sessions &amp; Loyalty</span>
+            </h2>
+            <span className="text-[10.5px] font-mono text-[var(--text-muted)]">{rangeLabel}</span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="rounded-xl bg-white/[0.03] border border-white/[0.06] px-3 py-2.5">
+              <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Listening Sessions</div>
+              <div className="text-lg font-bold font-mono text-white tabular-nums mt-0.5">
+                {deepStats.sessions.totalSessions.toLocaleString()}
+              </div>
+              <div className="text-[10.5px] text-[var(--text-muted)] tabular-nums">
+                Avg {formatMinutes(deepStats.sessions.avgSessionSec)} · {deepStats.sessions.avgTracksPerSession} tracks
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-white/[0.03] border border-white/[0.06] px-3 py-2.5">
+              <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Replay Loyalty</div>
+              <div className="text-lg font-bold font-mono text-white tabular-nums mt-0.5">
+                {deepStats.sessions.repeatRatePct}%
+              </div>
+              <div className="text-[10.5px] text-[var(--text-muted)] tabular-nums">
+                Top 10 share: {deepStats.sessions.loyaltyTop10Pct}% of plays
+              </div>
+            </div>
+          </div>
+
+          {deepStats.sessions.longestSession && (
+            <div className="rounded-xl bg-white/[0.03] border border-white/[0.06] px-3 py-2.5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Longest Binge Session</div>
+                <div className="text-xs font-semibold text-white truncate tabular-nums mt-0.5">
+                  {formatMinutes(deepStats.sessions.longestSession.totalSeconds)} ·{' '}
+                  {deepStats.sessions.longestSession.entries.length} plays
+                  {deepStats.sessions.longestSession.dominantEra
+                    ? ` · ${deepStats.sessions.longestSession.dominantEra}`
+                    : ''}
+                </div>
+                <div className="text-[10.5px] text-[var(--text-muted)] tabular-nums">
+                  {new Date(deepStats.sessions.longestSession.startedAt).toLocaleDateString(undefined, {
+                    month: 'short',
+                    day: 'numeric',
+                    year: 'numeric',
+                  })}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleReplayLongestSession}
+                className="px-2.5 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] text-[11px] font-semibold text-white shrink-0 transition"
+              >
+                Replay
+              </button>
+            </div>
+          )}
+
+          {deepStats.sessions.obsessedTrack && (
+            <div
+              onClick={() => void playTrack(deepStats.sessions.obsessedTrack!.track, tracks)}
+              className="rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.06] px-3 py-2.5 flex items-center gap-3 cursor-pointer transition"
+            >
+              <div className="w-9 h-9 rounded-lg overflow-hidden bg-white/[0.06] shrink-0">
+                <TrackCover track={deepStats.sessions.obsessedTrack.track} iconSize={14} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Most Obsessed Track</div>
+                <div className="text-xs font-semibold text-white truncate">
+                  {deepStats.sessions.obsessedTrack.track.title}
+                </div>
+              </div>
+              <div className="text-right shrink-0 font-mono tabular-nums">
+                <div className="text-xs font-bold" style={{ color: 'var(--accent)' }}>
+                  {deepStats.sessions.obsessedTrack.plays}p
+                </div>
+                <div className="text-[10px] text-[var(--text-muted)]">
+                  {deepStats.sessions.obsessedTrack.sharePct}% share
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* 12-Era Vault Mastery Matrix */}
+      {deepStats.eraMastery.length > 0 && (
+        <section className="vault-glass rounded-2xl border p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white flex items-center gap-2">
+                <Layers size={14} style={{ color: 'var(--accent)' }} />
+                <span>Vault Era Mastery Matrix</span>
+              </h2>
+              <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                How much of each owned Juice WRLD era you have explored. Click any era to open it in the Tracker.
+              </p>
+            </div>
+            <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
+              {deepStats.eraMastery.length} active eras in Vault
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {deepStats.eraMastery.map((item) => {
+              const accent = getEraAccent(item.eraCode);
+              return (
+                <button
+                  key={item.eraCode}
+                  type="button"
+                  onClick={() =>
+                    openTrackerWithFilter({
+                      kind: 'era',
+                      label: `Era: ${item.eraName}`,
+                      value: item.eraCode,
+                      sortMode: 'oldest-recorded',
+                    })
+                  }
+                  className="group text-left rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.06] p-3.5 space-y-2 transition cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-white truncate group-hover:text-[var(--accent)] transition">
+                      {item.eraName}
+                    </span>
+                    <span className="text-[11px] font-mono font-bold tabular-nums shrink-0" style={{ color: accent }}>
+                      {item.completionPct}%
+                    </span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-all"
+                      style={{ width: `${item.completionPct}%`, background: accent }}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between text-[10.5px] font-mono text-[var(--text-muted)] tabular-nums">
+                    <span>
+                      {item.playedCount} / {item.ownedCount} explored
+                    </span>
+                    <span>
+                      {item.totalSeconds > 0 ? formatMinutes(item.totalSeconds) : `${item.plays}p`}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* 5-Star Ratings & Custom Tags Breakdown */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <section className="vault-glass rounded-2xl border p-5 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white flex items-center gap-2">
+              <Star size={14} className="text-amber-400" fill="currentColor" />
+              <span>5-Star Rating Distribution</span>
+            </h2>
+            <span className="text-xs font-mono font-bold text-amber-300 tabular-nums">
+              {deepStats.ratings.avgRating !== null
+                ? `${deepStats.ratings.avgRating.toFixed(2)} ★ avg`
+                : 'No ratings yet'}
+            </span>
+          </div>
+
+          <div className="space-y-2.5">
+            {deepStats.ratings.distribution.map((row) => (
+              <div key={row.stars} className="flex items-center gap-3 text-xs">
+                <span className="w-10 font-mono text-[11px] text-amber-300 font-semibold tabular-nums shrink-0">
+                  {row.stars} ★
+                </span>
+                <div className="flex-1 h-2 rounded-full bg-white/[0.06] overflow-hidden">
+                  <div
+                    className="h-full rounded-full transition-all"
+                    style={{
+                      width: `${row.pct}%`,
+                      background: row.stars >= 4 ? '#f59e0b' : 'rgba(255,255,255,0.32)',
+                    }}
+                  />
+                </div>
+                <span className="w-16 text-right font-mono text-[11px] text-[var(--text-secondary)] tabular-nums shrink-0">
+                  {row.count} ({row.pct}%)
+                </span>
+              </div>
+            ))}
+          </div>
+
+          <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center justify-between text-[11px] text-[var(--text-muted)] tabular-nums">
+            <span>{deepStats.ratings.ratedCount.toLocaleString()} rated tracks</span>
+            <span>{deepStats.ratings.unratedCount.toLocaleString()} unrated</span>
+          </div>
+        </section>
+
+        <section className="vault-glass rounded-2xl border p-5 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white flex items-center gap-2">
+              <Tag size={14} style={{ color: 'var(--accent)' }} />
+              <span>Custom User Tags</span>
+            </h2>
+            <span className="text-[10.5px] text-[var(--text-muted)]">Click tag to filter Library</span>
+          </div>
+
+          {deepStats.topTags.length === 0 ? (
+            <p className="text-xs text-[var(--text-muted)] py-8 text-center">
+              Add custom tags to tracks (e.g. Grail, Late Night, Studio, Hype) to see tag analytics here.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {deepStats.topTags.map((t) => (
+                <button
+                  key={t.tag}
+                  type="button"
+                  onClick={() => handleOpenTagInLibrary(t.tag)}
+                  className="group flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.06] text-xs transition cursor-pointer"
+                >
+                  <span className="font-medium text-white truncate group-hover:text-[var(--accent)] transition">
+                    #{t.tag}
+                  </span>
+                  <span className="font-mono text-[10.5px] text-[var(--text-muted)] tabular-nums shrink-0">
+                    {t.tracksCount}t · {t.plays}p
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Audio Codecs, Track Length Distribution & Vault Enrichment */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <section className="vault-glass rounded-2xl border p-5 space-y-4">
+          <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white flex items-center gap-2">
+            <FileAudio size={14} style={{ color: 'var(--accent)' }} />
+            <span>Audio Format &amp; Storage Mix</span>
+          </h2>
+          {deepStats.formats.length === 0 ? (
+            <p className="text-xs text-[var(--text-muted)] py-4">Scan local tracks to inspect audio codecs.</p>
+          ) : (
+            <div className="space-y-3">
+              {deepStats.formats.map((f) => (
+                <div key={f.id} className="space-y-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-white font-medium">{f.label}</span>
+                    <span className="font-mono text-[11px] text-[var(--text-secondary)] tabular-nums">
+                      {f.count.toLocaleString()} ({f.pct}%) · {formatBytes(f.bytes)}
+                    </span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
+                    <div
+                      className="h-full rounded-full"
+                      style={{
+                        width: `${f.pct}%`,
+                        background:
+                          f.id === 'flac' || f.id === 'wav'
+                            ? '#34d399'
+                            : f.id === 'mp3_320'
+                              ? 'var(--accent)'
+                              : 'rgba(255,255,255,0.35)',
+                      }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="pt-3 border-t border-[var(--border-subtle)] grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+            {[
+              ['Saved DSP', deepStats.enrichment.dspProfilesCount],
+              ['Session Edits', deepStats.enrichment.sessionEditsCount],
+              ['Pinned Notes', deepStats.enrichment.notesCount],
+              ['Chapters', deepStats.enrichment.chaptersCount],
+            ].map(([label, val]) => (
+              <div key={String(label)} className="rounded-lg bg-white/[0.03] px-2 py-2">
+                <div className="text-[9.5px] uppercase tracking-wider text-[var(--text-muted)]">{label}</div>
+                <div className="text-sm font-bold font-mono text-white tabular-nums mt-0.5">{val}</div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="vault-glass rounded-2xl border p-5 space-y-4">
+          <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white flex items-center gap-2">
+            <Clock size={14} style={{ color: 'var(--accent)' }} />
+            <span>Track Runtime Distribution</span>
+          </h2>
+          <div className="space-y-3">
+            {deepStats.lengthBuckets.map((b) => (
+              <div key={b.id} className="space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-white font-medium">
+                    {b.label}{' '}
+                    <span className="text-[10.5px] font-mono text-[var(--text-muted)] ml-1">{b.range}</span>
+                  </span>
+                  <span className="font-mono text-[11px] text-[var(--text-secondary)] tabular-nums">
+                    {b.count.toLocaleString()}t ({b.pct}%) · {b.plays}p
+                  </span>
+                </div>
+                <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
+                  <div
+                    className="h-full rounded-full"
+                    style={{ width: `${b.pct}%`, background: 'var(--accent)' }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+
+      {/* Listening Milestones */}
+      <section className="vault-glass rounded-2xl border p-5 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white flex items-center gap-2">
+            <Trophy size={14} className="text-amber-400" />
+            <span>Vault Milestones</span>
+          </h2>
+          <span className="text-[11px] font-mono text-[var(--text-muted)]">All-Time Progression</span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          {deepStats.milestones.map((m) => (
+            <div key={m.id} className="rounded-xl bg-white/[0.03] border border-white/[0.06] p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[10px] uppercase tracking-wider text-[var(--text-muted)] truncate">
+                  {m.label}
+                </span>
+                <span className="text-[10px] font-mono font-semibold text-white/80 shrink-0">{m.tier}</span>
+              </div>
+              <div className="text-base font-bold font-mono text-white tabular-nums">
+                {m.current}
+                <span className="text-[11px] font-normal text-[var(--text-muted)]">
+                  {' '}
+                  / {m.target} {m.unit}
+                </span>
+              </div>
+              <div className="h-1.5 rounded-full bg-white/[0.07] overflow-hidden">
+                <div
+                  className="h-full rounded-full transition-all"
+                  style={{ width: `${m.pct}%`, background: 'var(--accent)' }}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* 999 Vault Achievements */}
+      <section className="vault-glass rounded-2xl border p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white flex items-center gap-2">
+              <Trophy size={14} className="text-amber-400" />
+              <span>999 Vault Achievements</span>
+            </h2>
+            <p className="text-[11px] text-[var(--text-muted)] mt-0.5 tabular-nums">
+              {unlockedAchievementCount} of {achievements.length} badges unlocked from verified playback and library curation.
+            </p>
+          </div>
+          <div className="flex items-center gap-1 p-0.5 rounded-lg bg-white/[0.05] border border-[var(--border-subtle)]">
+            {(
+              [
+                ['all', 'All'],
+                ['listening', 'Listening'],
+                ['streak', 'Streaks'],
+                ['collection', 'Collection'],
+                ['studio', 'Studio'],
+              ] as const
+            ).map(([cat, label]) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setAchievementFilter(cat)}
+                className={`px-2.5 py-1 rounded-md text-[10.5px] font-semibold transition whitespace-nowrap ${
+                  achievementFilter === cat ? 'bg-white text-black' : 'text-[var(--text-secondary)] hover:text-white'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {visibleAchievements.map((ach) => {
+            const pct = ach.target > 0 ? Math.min(100, Math.round((ach.progress / ach.target) * 100)) : 0;
+            const tierColor =
+              ach.tier === 'diamond'
+                ? '#38bdf8'
+                : ach.tier === 'gold'
+                  ? '#f5b942'
+                  : ach.tier === 'silver'
+                    ? '#cbd5e1'
+                    : '#d97706';
+            return (
+              <div
+                key={ach.id}
+                className={`rounded-xl border p-3.5 space-y-2.5 transition ${
+                  ach.unlocked
+                    ? 'bg-white/[0.05] border-white/[0.14]'
+                    : 'bg-white/[0.02] border-white/[0.06] opacity-75'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div
+                      className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+                      style={{
+                        background: ach.unlocked ? `${tierColor}22` : 'rgba(255,255,255,0.05)',
+                        color: ach.unlocked ? tierColor : 'rgba(255,255,255,0.35)',
+                      }}
+                    >
+                      {ach.unlocked ? <Trophy size={14} /> : <Lock size={13} />}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-white truncate">{ach.title}</div>
+                      <div className="text-[10px] font-mono uppercase tracking-wider" style={{ color: tierColor }}>
+                        {ach.tier} · {ach.unlocked ? 'Unlocked' : 'In Progress'}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="text-[10.5px] font-mono text-[var(--text-secondary)] tabular-nums shrink-0">
+                    {pct}%
+                  </span>
+                </div>
+
+                <p className="text-[11px] text-[var(--text-muted)] leading-snug">{ach.description}</p>
+
+                <div className="space-y-1">
+                  <div className="h-1.5 rounded-full bg-white/[0.07] overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-all"
+                      style={{
+                        width: `${pct}%`,
+                        background: ach.unlocked ? tierColor : 'var(--accent)',
+                      }}
+                    />
+                  </div>
+                  <div className="text-[10px] font-mono text-[var(--text-muted)] tabular-nums">
+                    {ach.progressLabel}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
       {/* Recent Verified Plays Log */}
       <section className="vault-glass rounded-2xl border p-5 space-y-3">
         <div className="flex items-center justify-between gap-2">
@@ -1190,6 +1877,7 @@ export const StatsView: React.FC = () => {
         topKey={sonic.topKeys[0]?.key ?? null}
         topLocation={sonic.topLocations[0]?.location ?? null}
       />
+      </div>
     </div>
   );
 };

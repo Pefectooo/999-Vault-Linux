@@ -291,8 +291,26 @@ export const LyricsPanel: React.FC = () => {
   const sidebarFontScale = karaoke.sidebarFontScale ?? 1.0;
   const sidebarFontSize = Math.max(14, Math.min(24, Math.round(karaoke.fontSizePx * 0.54 * sidebarFontScale)));
   const sidebarGap = Math.max(10, Math.min(22, Math.round(karaoke.lineGapPx * 0.48)));
-  const sidebarAlignClass = 'text-center items-center';
-  const sidebarJustify = 'center';
+  const sidebarAlign = karaoke.alignment ?? 'center';
+  const sidebarAlignClass =
+    sidebarAlign === 'left'
+      ? 'text-left items-start'
+      : sidebarAlign === 'right'
+        ? 'text-right items-end'
+        : 'text-center items-center';
+  const sidebarJustify =
+    sidebarAlign === 'left' ? 'flex-start' : sidebarAlign === 'right' ? 'flex-end' : 'center';
+  const sidebarOrigin =
+    sidebarAlign === 'left' ? 'left center' : sidebarAlign === 'right' ? 'right center' : 'center';
+  const sidebarEasing =
+    karaoke.motionCurve === 'linear'
+      ? 'linear'
+      : karaoke.motionCurve === 'elastic'
+        ? 'cubic-bezier(0.34, 1.56, 0.64, 1)'
+        : karaoke.motionCurve === 'spring'
+          ? 'cubic-bezier(0.22, 1.25, 0.36, 1)'
+          : 'cubic-bezier(0.22, 1, 0.36, 1)';
+  const sidebarTransitionMs = karaoke.transitionEffect === 'snappy-cut' ? 110 : 260;
 
   const coverDimensionPx = coverSizeMode === 'compact' ? 112 : coverSizeMode === 'large' ? 180 : 144;
   const activePadX = Math.max(10, Math.min(18, Math.round((karaoke.activePaddingX ?? 18) * 0.72)));
@@ -301,12 +319,12 @@ export const LyricsPanel: React.FC = () => {
     <aside
       className={`theme-surface shrink-0 hidden lg:flex flex-col z-10 ${
         position === 'right' ? 'border-l' : 'border-r'
-      } border-white/[0.06] overflow-hidden`}
+      } border-[var(--border-subtle)] overflow-hidden`}
       style={{
         width: 'var(--right-panel-w, 328px)',
-        background: 'rgba(9, 10, 14, 0.48)',
-        backdropFilter: 'blur(26px) saturate(1.28)',
-        WebkitBackdropFilter: 'blur(26px) saturate(1.28)',
+        background: 'color-mix(in srgb, var(--bg-elevated) calc(var(--right-panel-opacity, 0.52) * 100%), transparent)',
+        backdropFilter: 'blur(var(--glass-blur, 26px)) saturate(1.28)',
+        WebkitBackdropFilter: 'blur(var(--glass-blur, 26px)) saturate(1.28)',
       }}
     >
       {/* Clean Header: Segmented Tabs + Quick Menu + Expand Fullscreen */}
@@ -605,9 +623,13 @@ export const LyricsPanel: React.FC = () => {
                 gap: `${sidebarGap}px`,
                 fontFamily: karaoke.fontFamily,
                 maskImage:
-                  'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.18) 10%, black 22%, black 78%, rgba(0,0,0,0.18) 90%, transparent 100%)',
+                  karaoke.scrollVignette !== false
+                    ? 'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.18) 10%, black 22%, black 78%, rgba(0,0,0,0.18) 90%, transparent 100%)'
+                    : undefined,
                 WebkitMaskImage:
-                  'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.18) 10%, black 22%, black 78%, rgba(0,0,0,0.18) 90%, transparent 100%)',
+                  karaoke.scrollVignette !== false
+                    ? 'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.18) 10%, black 22%, black 78%, rgba(0,0,0,0.18) 90%, transparent 100%)'
+                    : undefined,
               }}
             >
               {lyricsLoading ? (
@@ -691,18 +713,40 @@ export const LyricsPanel: React.FC = () => {
                     const distance = Math.abs(idx - focusIdx);
                     const pastOp = karaoke.pastLineOpacity ?? 0.42;
                     const upcomingOp = karaoke.upcomingLineOpacity ?? 0.56;
-                    const baseOpacity = isActive
-                      ? 1
-                      : distance === 1
-                        ? (isPast ? pastOp : upcomingOp)
-                        : distance === 2
-                          ? (isPast ? pastOp * 0.72 : upcomingOp * 0.78)
-                          : distance === 3
-                            ? 0.24
-                            : 0.14;
+                    let baseOpacity: number;
+                    if (isActive) {
+                      baseOpacity = 1;
+                    } else if (karaoke.visibleLinesMode === '3-line' && !userScrolled) {
+                      baseOpacity = distance === 1 ? (isPast ? pastOp : upcomingOp) : 0;
+                    } else if (karaoke.visibleLinesMode === '5-line' && !userScrolled) {
+                      baseOpacity =
+                        distance === 1
+                          ? (isPast ? pastOp : upcomingOp)
+                          : distance === 2
+                            ? (isPast ? pastOp * 0.65 : upcomingOp * 0.72)
+                            : 0;
+                    } else if (karaoke.visibleLinesMode === '7-line' && !userScrolled) {
+                      baseOpacity =
+                        distance === 1
+                          ? (isPast ? pastOp : upcomingOp)
+                          : distance === 2
+                            ? (isPast ? pastOp * 0.72 : upcomingOp * 0.78)
+                            : distance === 3
+                              ? 0.24
+                              : 0;
+                    } else {
+                      baseOpacity =
+                        distance === 1
+                          ? (isPast ? pastOp : upcomingOp)
+                          : distance === 2
+                            ? (isPast ? pastOp * 0.72 : upcomingOp * 0.78)
+                            : distance === 3
+                              ? 0.24
+                              : 0.14;
+                    }
                     const blurPx =
                       !isActive && (karaoke.transitionEffect === 'depth-blur' || karaoke.inactiveBlurPx > 0)
-                        ? Math.min(1.4, Math.max(0.2, karaoke.inactiveBlurPx * 0.35 + (distance - 1) * 0.25))
+                        ? Math.min(1.6, Math.max(0.2, karaoke.inactiveBlurPx * 0.35 + (distance - 1) * 0.25))
                         : 0;
                     const afterBreak =
                       karaoke.showInstrumentalDots !== false
@@ -725,10 +769,16 @@ export const LyricsPanel: React.FC = () => {
                             }}
                             type="button"
                             onClick={() => seek(line.startMs / 1000)}
-                            className="group relative w-fit max-w-full py-1.5 lyric-line-gpu lyric-balance cursor-pointer text-center"
+                            className={`group relative w-fit max-w-full py-1.5 lyric-line-gpu lyric-balance cursor-pointer ${
+                              sidebarAlign === 'left'
+                                ? 'text-left'
+                                : sidebarAlign === 'right'
+                                  ? 'text-right'
+                                  : 'text-center'
+                            }`}
                             style={
                               {
-                                textAlign: 'center',
+                                textAlign: sidebarAlign,
                                 paddingLeft: `${linePadX}px`,
                                 paddingRight: `${linePadX}px`,
                                 fontSize: `${sidebarFontSize}px`,
@@ -737,11 +787,17 @@ export const LyricsPanel: React.FC = () => {
                                 textTransform: karaoke.textTransform,
                                 fontWeight: karaoke.fontWeight,
                                 '--base-op': baseOpacity.toFixed(3),
+                                pointerEvents: baseOpacity <= 0.01 ? 'none' : 'auto',
                                 filter: blurPx > 0.18 ? `blur(${blurPx.toFixed(1)}px)` : 'none',
                                 transform: isActive
                                   ? `scale(${Math.min(1.045, karaoke.activeScale).toFixed(3)})`
-                                  : 'scale(1)',
-                                transformOrigin: 'center',
+                                  : karaoke.transitionEffect === 'kinetic-zoom'
+                                    ? `scale(${Math.max(0.9, 1 - distance * 0.03).toFixed(3)})`
+                                    : 'scale(1)',
+                                transformOrigin: sidebarOrigin,
+                                transitionProperty: 'transform, opacity, filter',
+                                transitionDuration: `${sidebarTransitionMs}ms`,
+                                transitionTimingFunction: sidebarEasing,
                                 borderRadius: `${Math.min(18, karaoke.pillRadiusPx)}px`,
                                 ...getActiveCardStyles(karaoke, isActive, activeColor, pillFill),
                                 color: isActive ? activeColor : '#e5e7eb',
@@ -749,8 +805,17 @@ export const LyricsPanel: React.FC = () => {
                                   karaoke.outlineStrokePx > 0 && isActive
                                     ? `${Math.min(1.2, karaoke.outlineStrokePx)}px ${karaoke.strokeColor}`
                                     : undefined,
-                                textShadow: isActive && karaoke.activeGlowPx > 0
-                                  ? `0 0 ${Math.min(18, Math.round(karaoke.activeGlowPx * 0.55))}px var(--karaoke-glow)`
+                                textShadow: isActive
+                                  ? [
+                                      karaoke.activeGlowPx > 0
+                                        ? `0 0 ${Math.min(18, Math.round(karaoke.activeGlowPx * 0.55))}px var(--karaoke-glow)`
+                                        : '',
+                                      karaoke.dropShadowPx > 0
+                                        ? `0 ${Math.round((karaoke.shadowOffsetY ?? 4) * 0.6)}px ${Math.min(16, karaoke.dropShadowPx)}px ${karaoke.shadowColor || 'rgba(0,0,0,0.75)'}`
+                                        : '',
+                                    ]
+                                      .filter(Boolean)
+                                      .join(', ') || 'none'
                                   : 'none',
                               } as React.CSSProperties
                             }

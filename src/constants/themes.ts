@@ -536,6 +536,14 @@ export const BASE_LAYOUT_DEFAULTS: Omit<AppLayoutConfig, 'layoutPresetId'> = {
   adaptiveIntensity: 0.82,
   scrollbarWidthPx: 6,
   scrollbarCustomColor: '#f59e0b',
+  scrollbarShape: 'pill',
+  scrollbarOpacity: 0.65,
+  scrollbarAutoHide: false,
+  sidebarOpacity: 0.58,
+  topBarOpacity: 0.62,
+  rightPanelOpacity: 0.52,
+  accentGradientAngle: 135,
+  highContrastMode: false,
 };
 
 export const LAYOUT_PRESETS: LayoutPreset[] = [

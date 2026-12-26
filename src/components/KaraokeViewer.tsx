@@ -53,6 +53,7 @@ import { getPlayerDockAppearance } from '../utils/dockStyles';
 import { useTrackEnrichment } from '../hooks/useTrackEnrichment';
 import { getEraAccent } from '../constants/eras';
 import { parseLrc, serializeLrc } from '../utils/lrcParser';
+import { KaraokeCanvasBackground } from './KaraokeCanvasBackground';
 import { isSessionEditTrack, shouldShowKaraokeLyrics } from '../utils/sessionEdits';
 import {
   CriticallyDampedSpring,
@@ -131,6 +132,7 @@ export const KaraokeViewer: React.FC = () => {
   const toggleMute = usePlayerStore((s) => s.toggleMute);
   const setCurrentLyrics = usePlayerStore((s) => s.setCurrentLyrics);
   const playerDockStyle = useThemeStore((s) => s.layout.playerDockStyle);
+  const adaptivePalette = useThemeStore((s) => s.adaptivePalette);
 
   const tracks = useLibraryStore((s) => s.tracks);
   const track = tracks.find((t) => t.id === currentTrackId);
@@ -497,16 +499,26 @@ export const KaraokeViewer: React.FC = () => {
     setChapterInput('');
   };
 
+  const formatSyncOffsetLabel = (ms: number): string => {
+    const sign = ms > 0 ? '+' : '';
+    if (Math.abs(ms) >= 1000) {
+      return `${sign}${(ms / 1000).toFixed(2).replace(/\.00$/, '')}s`;
+    }
+    return `${sign}${ms}ms`;
+  };
+
   const nudgeTrackSync = (nextMs: number) => {
+    if (!Number.isFinite(nextMs)) return;
     if (!track) {
-      karaoke.updateConfig({ timingOffsetMs: Math.max(-2000, Math.min(2000, nextMs)) });
-      pushHudToast('Sync Offset', `${nextMs > 0 ? `+${nextMs}` : nextMs}ms`, 'info');
+      const clampedGlobal = Math.max(-5000, Math.min(5000, Math.round(nextMs)));
+      karaoke.updateConfig({ timingOffsetMs: clampedGlobal });
+      pushHudToast('Sync Offset', formatSyncOffsetLabel(clampedGlobal), 'info');
       return;
     }
-    const clamped = Math.max(-3000, Math.min(3000, Math.round(nextMs)));
+    const clamped = Math.max(-60000, Math.min(60000, Math.round(nextMs)));
     setTrackSyncOffset(track.id, clamped);
     karaokeClock.setTrackSyncOffsetMs(clamped);
-    pushHudToast('Track Sync Offset', `${clamped > 0 ? `+${clamped}` : clamped}ms`, 'info');
+    pushHudToast('Track Sync Offset', formatSyncOffsetLabel(clamped), 'info');
   };
 
   const trackSyncOffsetMs = track?.syncOffsetMs ?? 0;
@@ -550,10 +562,42 @@ export const KaraokeViewer: React.FC = () => {
     return geniusData.annotations.find((a) => a.fragment.toLowerCase().includes(needle)) ?? null;
   };
 
-  const alignClass = 'text-center items-center';
-  const justifyContent = 'center';
+  const align = karaoke.alignment ?? 'center';
+  const alignClass =
+    align === 'left'
+      ? 'text-left items-start'
+      : align === 'right'
+        ? 'text-right items-end'
+        : 'text-center items-center';
+  const justifyContent =
+    align === 'left' ? 'flex-start' : align === 'right' ? 'flex-end' : 'center';
+  const transformOrigin =
+    align === 'left' ? 'left center' : align === 'right' ? 'right center' : 'center';
+
+  const motionEasing =
+    karaoke.motionCurve === 'linear'
+      ? 'linear'
+      : karaoke.motionCurve === 'elastic'
+        ? 'cubic-bezier(0.34, 1.56, 0.64, 1)'
+        : karaoke.motionCurve === 'spring'
+          ? 'cubic-bezier(0.22, 1.25, 0.36, 1)'
+          : karaoke.motionCurve === 'heartbeat'
+            ? 'cubic-bezier(0.18, 0.89, 0.32, 1.28)'
+            : 'cubic-bezier(0.22, 1, 0.36, 1)';
+  const transitionDurationMs =
+    karaoke.transitionEffect === 'snappy-cut'
+      ? 110
+      : karaoke.transitionEffect === 'smooth-drift'
+        ? 440
+        : karaoke.transitionEffect === 'cross-fade'
+          ? 340
+          : 280;
 
   const bgStyle = karaoke.backgroundStyle ?? 'cover-orbs';
+  const isLiveCanvasBg =
+    bgStyle === 'audio-waveform' ||
+    bgStyle === 'floating-particles' ||
+    bgStyle === 'bass-pulse-rings';
   const coverBackdropAlpha = karaoke.coverBackdropOpacity ?? 0.56;
   const coverGlowAlpha = karaoke.coverGlowIntensity ?? 0.52;
   const fsCoverMaxClass =
@@ -630,6 +674,14 @@ export const KaraokeViewer: React.FC = () => {
           }}
         />
       )}
+      {isLiveCanvasBg && (
+        <KaraokeCanvasBackground
+          style={bgStyle}
+          accentHex={karaoke.adaptiveColor ? (adaptivePalette.vibrant || eraAccent) : karaoke.activeTextColor}
+          secondaryHex={karaoke.adaptiveColor ? (adaptivePalette.dominant || karaoke.gradientEndColor) : karaoke.gradientEndColor}
+          intensity={Math.max(0.35, coverGlowAlpha + 0.35)}
+        />
+      )}
       {/* Unclipped full-bleed ambient artwork aura anchored behind the left cover panel */}
       {bgStyle !== 'solid-obsidian' && (
         <div
@@ -689,64 +741,112 @@ export const KaraokeViewer: React.FC = () => {
             >
               <Clock size={13} />
               <span className="font-mono text-[11px] tabular-nums">
-                {trackSyncOffsetMs > 0 ? `+${trackSyncOffsetMs}` : trackSyncOffsetMs}ms
+                {formatSyncOffsetLabel(trackSyncOffsetMs)}
               </span>
             </button>
             {timingOpen && (
-              <div className="vault-popover absolute right-0 top-10 w-72 p-4 z-30 space-y-3 animate-pop-in">
+              <div className="vault-popover absolute right-0 top-10 w-80 p-4 z-30 space-y-3 animate-pop-in">
                 <div className="flex items-center justify-between text-xs text-white/85">
                   <span className="font-semibold">Per-Song Sync Offset</span>
                   <button
                     type="button"
                     onClick={() => nudgeTrackSync(0)}
-                    className="text-[10px] text-[var(--accent)] hover:underline"
+                    className="text-[10.5px] font-semibold text-[var(--accent)] hover:underline"
                   >
-                    0ms (Reset)
+                    Reset (0ms)
                   </button>
                 </div>
                 <p className="text-[10.5px] text-white/50">
-                  Saved per song in vault-db. Use <code className="text-white/80">[</code> / <code className="text-white/80">]</code> hotkeys anytime.
+                  Range ±60s saved per song. Hotkeys: <code className="text-white/80">[</code> / <code className="text-white/80">]</code> (±50ms) or <code className="text-white/80">Shift</code> (±500ms).
                 </p>
-                <div className="grid grid-cols-5 gap-1">
-                  {[-100, -50, 0, 50, 100].map((val) => (
-                    <button
-                      key={val}
-                      type="button"
-                      onClick={() => nudgeTrackSync(val === 0 ? 0 : trackSyncOffsetMs + val)}
-                      className={`py-1.5 rounded-lg text-[10px] font-mono font-semibold border transition ${
-                        val === 0
-                          ? 'bg-white/[0.12] border-white/20 text-white'
-                          : 'bg-white/[0.05] hover:bg-white/[0.14] border-white/[0.08] text-white/85'
-                      }`}
-                    >
-                      {val > 0 ? `+${val}` : val === 0 ? '0ms' : val}
-                    </button>
-                  ))}
+
+                {/* Coarse nudges (±5s / ±1s) */}
+                <div className="space-y-1.5">
+                  <div className="grid grid-cols-5 gap-1">
+                    {[
+                      { val: -5000, label: '-5s' },
+                      { val: -1000, label: '-1s' },
+                      { val: 0, label: '0ms' },
+                      { val: 1000, label: '+1s' },
+                      { val: 5000, label: '+5s' },
+                    ].map(({ val, label }) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => nudgeTrackSync(val === 0 ? 0 : trackSyncOffsetMs + val)}
+                        className={`py-1.5 rounded-lg text-[10px] font-mono font-semibold border transition ${
+                          val === 0
+                            ? 'bg-white/[0.12] border-white/20 text-white'
+                            : 'bg-white/[0.05] hover:bg-white/[0.14] border-white/[0.08] text-white/85'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Fine nudges (±250ms / ±50ms) */}
+                  <div className="grid grid-cols-4 gap-1">
+                    {[-250, -50, 50, 250].map((val) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => nudgeTrackSync(trackSyncOffsetMs + val)}
+                        className="py-1.5 rounded-lg text-[10px] font-mono font-semibold border bg-white/[0.04] hover:bg-white/[0.12] border-white/[0.07] text-white/80 transition"
+                      >
+                        {val > 0 ? `+${val}ms` : `${val}ms`}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <div className="flex items-center gap-2 pt-1">
+
+                {/* Wide slider (-60s to +60s) */}
+                <div className="flex items-center gap-2 pt-0.5">
                   <button
                     type="button"
-                    onClick={() => nudgeTrackSync(trackSyncOffsetMs - 50)}
-                    className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white"
+                    onClick={() => nudgeTrackSync(trackSyncOffsetMs - 100)}
+                    className="h-7 w-7 inline-flex items-center justify-center rounded-lg bg-white/10 hover:bg-white/20 text-white shrink-0"
+                    title="-100ms"
                   >
                     <Minus size={12} />
                   </button>
                   <input
                     type="range"
-                    min={-2000}
-                    max={2000}
-                    step={25}
+                    min={-60000}
+                    max={60000}
+                    step={50}
                     value={trackSyncOffsetMs}
                     onChange={(e) => nudgeTrackSync(parseInt(e.target.value, 10))}
                     className="vault-slider flex-1"
                   />
                   <button
                     type="button"
-                    onClick={() => nudgeTrackSync(trackSyncOffsetMs + 50)}
-                    className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white"
+                    onClick={() => nudgeTrackSync(trackSyncOffsetMs + 100)}
+                    className="h-7 w-7 inline-flex items-center justify-center rounded-lg bg-white/10 hover:bg-white/20 text-white shrink-0"
+                    title="+100ms"
                   >
                     <Plus size={12} />
                   </button>
+                </div>
+
+                {/* Exact millisecond input */}
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/[0.08]">
+                  <span className="text-[10.5px] text-white/60">Exact offset (ms)</span>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={-60000}
+                      max={60000}
+                      step={50}
+                      value={trackSyncOffsetMs}
+                      onChange={(e) => {
+                        const parsed = parseInt(e.target.value, 10);
+                        if (Number.isFinite(parsed)) nudgeTrackSync(parsed);
+                      }}
+                      className="w-24 px-2 py-1 rounded-lg bg-white/[0.07] border border-white/15 text-right text-xs font-mono text-white tabular-nums focus:outline-none focus:border-[var(--accent)]"
+                    />
+                    <span className="text-[10.5px] font-mono text-white/45">ms</span>
+                  </div>
                 </div>
               </div>
             )}
@@ -1297,14 +1397,26 @@ export const KaraokeViewer: React.FC = () => {
 
                     const blurPx =
                       !isActive && (karaoke.transitionEffect === 'depth-blur' || karaoke.inactiveBlurPx > 0)
-                        ? Math.min(4.2, Math.max(karaoke.inactiveBlurPx * 0.55, distance * (karaoke.inactiveBlurPx * 0.3)))
+                        ? Math.min(4.2, Math.max(karaoke.inactiveBlurPx * 0.55, distance * (karaoke.inactiveBlurPx * 0.3 + (karaoke.transitionEffect === 'depth-blur' ? 0.55 : 0))))
                         : 0;
 
                     const scaleVal = isActive
                       ? karaoke.activeScale
                       : karaoke.transitionEffect === 'kinetic-zoom'
-                        ? Math.max(0.88, 1 - distance * 0.03)
-                        : 1;
+                        ? Math.max(0.84, 1 - distance * 0.045)
+                        : karaoke.transitionEffect === 'spring-slide'
+                          ? Math.max(0.94, 1 - distance * 0.015)
+                          : 1;
+
+                    const translateYOffset = isActive
+                      ? karaoke.highlightEffect === 'bold-lift'
+                        ? -4
+                        : 0
+                      : karaoke.transitionEffect === 'spring-slide'
+                        ? (isPast ? -4 : 5)
+                        : karaoke.transitionEffect === 'smooth-drift'
+                          ? (isPast ? -7 : 7)
+                          : 0;
 
                     const pastOp = karaoke.pastLineOpacity ?? 0.42;
                     const upcomingOp = karaoke.upcomingLineOpacity ?? 0.56;
@@ -1352,7 +1464,11 @@ export const KaraokeViewer: React.FC = () => {
                     return (
                       <React.Fragment key={line.index}>
                         {showSection && (karaoke.visibleLinesMode !== '3-line' || userScrolled || distance <= 1) && (
-                          <div className="w-full text-center text-[10px] font-bold uppercase tracking-[0.22em] text-white/40 pt-3">
+                          <div
+                            className={`w-full text-[10px] font-bold uppercase tracking-[0.22em] text-white/40 pt-3 ${
+                              align === 'left' ? 'text-left' : align === 'right' ? 'text-right' : 'text-center'
+                            }`}
+                          >
                             {line.section}
                           </div>
                         )}
@@ -1363,10 +1479,12 @@ export const KaraokeViewer: React.FC = () => {
                             }}
                             type="button"
                             onClick={() => seek(line.startMs / 1000)}
-                            className="relative w-fit max-w-full lyric-line-gpu lyric-balance cursor-pointer text-center py-2"
+                            className={`relative w-fit max-w-full lyric-line-gpu lyric-balance cursor-pointer py-2 ${
+                              align === 'left' ? 'text-left' : align === 'right' ? 'text-right' : 'text-center'
+                            }`}
                             style={
                               {
-                                textAlign: 'center',
+                                textAlign: align,
                                 paddingLeft: `${linePadX}px`,
                                 paddingRight: `${linePadX}px`,
                                 fontSize: clampedFontSize,
@@ -1377,8 +1495,11 @@ export const KaraokeViewer: React.FC = () => {
                                 '--base-op': baseOpacity.toFixed(3),
                                 pointerEvents: baseOpacity <= 0.01 ? 'none' : 'auto',
                                 filter: blurPx > 0.2 ? `blur(${blurPx.toFixed(1)}px)` : 'none',
-                                transform: `translate3d(0, ${isActive && karaoke.highlightEffect === 'bold-lift' ? -4 : 0}px, 0) scale(${scaleVal.toFixed(3)})`,
-                                transformOrigin: 'center',
+                                transform: `translate3d(0, ${translateYOffset}px, 0) scale(${scaleVal.toFixed(3)})`,
+                                transformOrigin,
+                                transitionProperty: 'transform, opacity, filter',
+                                transitionDuration: `${transitionDurationMs}ms`,
+                                transitionTimingFunction: motionEasing,
                                 borderRadius: `${karaoke.pillRadiusPx}px`,
                                 ...getActiveCardStyles(karaoke, isActive, activeColor, pillFill),
                                 color: isActive ? activeColor : '#e5e7eb',
@@ -1392,7 +1513,7 @@ export const KaraokeViewer: React.FC = () => {
                                         ? `0 0 ${karaoke.activeGlowPx}px var(--karaoke-glow)`
                                         : '',
                                       karaoke.dropShadowPx > 0
-                                        ? `0 ${Math.round(karaoke.dropShadowPx * 0.4)}px ${karaoke.dropShadowPx}px rgba(0,0,0,0.75)`
+                                        ? `0 ${karaoke.shadowOffsetY ?? Math.round(karaoke.dropShadowPx * 0.4)}px ${karaoke.dropShadowPx}px ${karaoke.shadowColor || 'rgba(0,0,0,0.75)'}`
                                         : '',
                                     ]
                                       .filter(Boolean)
@@ -1444,8 +1565,20 @@ export const KaraokeViewer: React.FC = () => {
                                 style={{ color: wordColor }}
                               />
                             )}
-                            <span className="inline-flex items-center justify-center text-center gap-2.5 max-w-full">
-                              <span className="lyric-balance min-w-0 text-center">
+                            <span
+                              className={`inline-flex items-center gap-2.5 max-w-full ${
+                                align === 'left'
+                                  ? 'justify-start text-left'
+                                  : align === 'right'
+                                    ? 'justify-end text-right'
+                                    : 'justify-center text-center'
+                              }`}
+                            >
+                              <span
+                                className={`lyric-balance min-w-0 ${
+                                  align === 'left' ? 'text-left' : align === 'right' ? 'text-right' : 'text-center'
+                                }`}
+                              >
                                 <KaraokeLineContent
                                   rawText={line.text}
                                   lineIdx={idx}
@@ -1487,7 +1620,7 @@ export const KaraokeViewer: React.FC = () => {
                               ref={(el) => {
                                 dotRefs.current[afterBreak.id] = el;
                               }}
-                              align="center"
+                              align={align}
                             />
                           </div>
                         )}

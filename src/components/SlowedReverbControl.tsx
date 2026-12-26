@@ -59,9 +59,9 @@ export const SlowedReverbControl: React.FC<SlowedReverbControlProps> = ({
   const placementClass = popoverPlacement === 'down' ? 'top-full mt-2.5' : 'bottom-full mb-3';
 
   return (
-    <div ref={wrapRef} className="relative inline-flex items-center">
+    <div ref={wrapRef} className="relative inline-flex items-center shrink-0">
       <div
-        className={`flex items-center rounded-xl border overflow-hidden transition ${
+        className={`inline-flex items-center h-8 rounded-lg border overflow-hidden transition ${
           slowedReverb.enabled
             ? 'border-[var(--accent)]/60 shadow-lg'
             : 'border-[var(--border-subtle)] bg-white/[0.05]'
@@ -78,14 +78,16 @@ export const SlowedReverbControl: React.FC<SlowedReverbControlProps> = ({
         <button
           type="button"
           onClick={handleToggle}
-          className={`flex items-center gap-1.5 ${
-            compact ? 'px-2.5 py-1.5 text-[11px]' : 'px-3 py-1.5 text-xs'
-          } font-semibold transition hover:bg-white/[0.08]`}
+          className={`h-full inline-flex items-center justify-center gap-1.5 leading-none ${
+            compact ? 'px-2.5 text-[11px]' : 'px-3 text-xs'
+          } font-semibold transition hover:bg-white/[0.08] whitespace-nowrap`}
           style={{ color: slowedReverb.enabled ? 'var(--accent)' : 'var(--text-secondary)' }}
-          title="Toggle Slowed + Reverb Mode (S)"
+          title="Toggle Slowed + Reverb Mode"
         >
-          <Waves size={14} />
-          <span>{slowedReverb.enabled ? `${slowedReverb.speed.toFixed(2)}x` : compact ? 'S+R' : 'Slowed'}</span>
+          <Waves size={14} className="shrink-0" />
+          <span className="leading-none tabular-nums">
+            {slowedReverb.enabled ? `${slowedReverb.speed.toFixed(2)}x` : compact ? 'S+R' : 'Slowed'}
+          </span>
           {hasSavedTrackDsp && (
             <span
               className="w-1.5 h-1.5 rounded-full shrink-0"
@@ -98,7 +100,7 @@ export const SlowedReverbControl: React.FC<SlowedReverbControlProps> = ({
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          className="px-1.5 py-1.5 border-l border-white/10 hover:bg-white/[0.1] text-[var(--text-muted)] hover:text-white transition"
+          className="h-full w-6 inline-flex items-center justify-center border-l border-white/10 hover:bg-white/[0.1] text-[var(--text-muted)] hover:text-white transition"
           title="Slowed + Reverb DSP Settings"
           aria-label="Configure Slowed + Reverb"
         >

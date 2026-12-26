@@ -17,11 +17,14 @@ import { useLibraryStore } from './useLibraryStore';
 import { useStatsStore } from './useStatsStore';
 import { useEqStore } from './useEqStore';
 import { useStemsStore } from './useStemsStore';
+import { useUIStore } from './useUIStore';
+import { pickBestAutoMixCandidate } from '../utils/harmonicMix';
 import { fetchJuiceWrldLyrics, matchLocalTrackToJuiceWrld } from '../api/juicewrldApi';
 import { PlaySessionTracker } from '../utils/playTracker';
 import { sanitizeSessionSnapshot } from '../utils/sessionResume';
 import type {
   AudioTrack,
+  AutoMixTransitionInfo,
   EqualizerConfig,
   ParsedLyrics,
   PlaybackSessionSnapshot,
@@ -70,6 +73,10 @@ interface PlayerState {
   activeTrackDspId: string | null;
   crossfadeSeconds: number;
   gaplessEnabled: boolean;
+  autoMixEnabled: boolean;
+  autoMixCrossfadeSec: number;
+  autoMixTempoSync: boolean;
+  autoMixLastTransition: AutoMixTransitionInfo | null;
   activeStationId: string | null;
   eqConfig: EqualizerConfig;
   slowedReverb: SlowedReverbConfig;
@@ -118,6 +125,10 @@ interface PlayerState {
   setSmartShuffleRareGems: (enabled: boolean) => void;
   setCrossfadeSeconds: (sec: number) => void;
   setGaplessEnabled: (enabled: boolean) => void;
+  setAutoMixEnabled: (enabled: boolean) => void;
+  toggleAutoMix: () => boolean;
+  setAutoMixCrossfadeSec: (sec: number) => void;
+  setAutoMixTempoSync: (enabled: boolean) => void;
   setEqConfig: (patch: Partial<EqualizerConfig>) => void;
   applyEqPreset: (presetId: string) => void;
   setSlowedReverb: (patch: Partial<SlowedReverbConfig>) => void;
@@ -273,6 +284,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
   activeTrackDspId: null,
   crossfadeSeconds: 0,
   gaplessEnabled: true,
+  autoMixEnabled: false,
+  autoMixCrossfadeSec: 7,
+  autoMixTempoSync: false,
+  autoMixLastTransition: null,
   activeStationId: null,
   eqConfig: {
     enabled: true,
@@ -389,6 +404,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         volume?: number;
         crossfadeSeconds?: number;
         gaplessEnabled?: boolean;
+        autoMixEnabled?: boolean;
+        autoMixCrossfadeSec?: number;
+        autoMixTempoSync?: boolean;
         smartShuffleRareGems?: boolean;
         sleepTimerFadeSec?: 5 | 10 | 20 | 30;
         slowedReverb?: SlowedReverbConfig;
@@ -400,6 +418,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     const volume = typeof a.volume === 'number' ? a.volume : 0.85;
     const crossfadeSeconds = typeof a.crossfadeSeconds === 'number' ? a.crossfadeSeconds : 0;
     const gaplessEnabled = typeof a.gaplessEnabled === 'boolean' ? a.gaplessEnabled : true;
+    const autoMixEnabled = Boolean(a.autoMixEnabled);
+    const autoMixCrossfadeSec =
+      typeof a.autoMixCrossfadeSec === 'number'
+        ? Math.max(4, Math.min(12, Math.round(a.autoMixCrossfadeSec)))
+        : 7;
+    const autoMixTempoSync = Boolean(a.autoMixTempoSync);
     const smartShuffleRareGems = Boolean(a.smartShuffleRareGems);
     const sleepTimerFadeSec: 5 | 10 | 20 | 30 =
       a.sleepTimerFadeSec === 5 ||
@@ -414,11 +438,17 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     audioEngine.setVolume(volume);
     audioEngine.setSlowedReverb(slowedReverb);
     audioEngine.setStudioFx(studioFx);
+    if (autoMixEnabled) {
+      audioEngine.setCrossfadeSeconds(autoMixCrossfadeSec);
+    }
 
     set({
       volume,
       crossfadeSeconds,
       gaplessEnabled,
+      autoMixEnabled,
+      autoMixCrossfadeSec,
+      autoMixTempoSync,
       smartShuffleRareGems,
       sleepTimerFadeSec,
       slowedReverb,
@@ -432,6 +462,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       volume,
       crossfadeSeconds,
       gaplessEnabled,
+      autoMixEnabled,
+      autoMixCrossfadeSec,
+      autoMixTempoSync,
       smartShuffleRareGems,
       sleepTimerFadeSec,
       slowedReverb,
@@ -443,6 +476,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         volume,
         crossfadeSeconds,
         gaplessEnabled,
+        autoMixEnabled,
+        autoMixCrossfadeSec,
+        autoMixTempoSync,
         smartShuffleRareGems,
         sleepTimerFadeSec,
         slowedReverb,
@@ -568,6 +604,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
     playTracker.startSession(track.id, track.duration || 0, Date.now());
     useStatsStore.getState().recordTrackOpened(track.id);
+    useStemsStore.getState().deactivateStemsForTrackChange(track.id);
     applyTrackDspIfSaved(track);
     audioEngine.setFadeMultiplier(1);
     audioEngine.setTrackLoudnessGainDb(typeof track.loudnessGainDb === 'number' ? track.loudnessGainDb : 0);
@@ -642,9 +679,16 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
   pause: () => audioEngine.pause(),
   play: async () => {
-    if (get().currentTrackId) {
-      audioEngine.setFadeMultiplier(1);
+    const { currentTrackId, currentTime } = get();
+    if (!currentTrackId) return;
+    audioEngine.setFadeMultiplier(1);
+    if (audioEngine.hasLoadedAudio()) {
       await audioEngine.play();
+      return;
+    }
+    const track = useLibraryStore.getState().getTrackById(currentTrackId);
+    if (track) {
+      await audioEngine.loadAndPlay(vaultApi.toAudioUrl(track.filePath), Math.max(0, currentTime), false);
     }
   },
   stop: () => {
@@ -700,30 +744,86 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       if (!track) nextForwardIds = [];
     }
 
+    let updatedQueueIds = queueIds;
+    let transitionInfo: AutoMixTransitionInfo | null = null;
+    const { autoMixEnabled, autoMixCrossfadeSec } = get();
+
     if (!track) {
       if (queueIds.length === 0) return;
       targetIndex = queueIndex + 1;
-      if (shuffle && queueIds.length > 1) {
-        targetIndex = pickSmartShuffleIndex({
-          queueIds,
-          currentIndex: queueIndex,
-          recentTrackIds: currentTrackId ? [currentTrackId, ...historyIds.slice(0, 50)] : historyIds.slice(0, 50),
-          recentBaseTitles,
-          tracksById,
-          favorRareGems: smartShuffleRareGems,
-          windowSize: 50,
-        });
-      } else if (targetIndex >= queueIds.length) {
-        if (repeat === 'all' || !fromAutoEnd) {
-          targetIndex = 0;
-        } else {
-          set({ isPlaying: false });
-          return;
+
+      // Auto-Mix DJ harmonic lookahead: pick the best Camelot Key + BPM match from upcoming queue
+      const currentTrackObj = currentTrackId ? tracksById.get(currentTrackId) : undefined;
+      if (autoMixEnabled && !shuffle && currentTrackObj && queueIds.length > 1) {
+        const upcomingCandidates: Array<{ track: AudioTrack; queueIdx: number }> = [];
+        for (let i = queueIndex + 1; i < queueIds.length; i++) {
+          const cand = tracksById.get(queueIds[i] ?? '');
+          if (cand && cand.id !== currentTrackObj.id) {
+            upcomingCandidates.push({ track: cand, queueIdx: i });
+          }
+        }
+        if (upcomingCandidates.length === 0 && (repeat === 'all' || !fromAutoEnd)) {
+          for (let i = 0; i < queueIds.length; i++) {
+            const cand = tracksById.get(queueIds[i] ?? '');
+            if (cand && cand.id !== currentTrackObj.id) {
+              upcomingCandidates.push({ track: cand, queueIdx: i });
+            }
+          }
+        }
+        const bestChoice = pickBestAutoMixCandidate(currentTrackObj, upcomingCandidates);
+        if (bestChoice) {
+          track = bestChoice.track;
+          if (bestChoice.queueIdx > queueIndex + 1) {
+            const reordered = [...queueIds];
+            const [pickedId] = reordered.splice(bestChoice.queueIdx, 1);
+            const insertPos = Math.min(reordered.length, queueIndex + 1);
+            reordered.splice(insertPos, 0, pickedId!);
+            updatedQueueIds = reordered;
+            targetIndex = insertPos;
+          } else {
+            targetIndex = bestChoice.queueIdx;
+          }
+          transitionInfo = {
+            fromTrackId: currentTrackObj.id,
+            toTrackId: bestChoice.track.id,
+            toTitle: bestChoice.track.title,
+            fromKey: currentTrackObj.musicalKey ?? null,
+            toKey: bestChoice.track.musicalKey ?? null,
+            fromCamelot: bestChoice.pair.fromCamelot,
+            toCamelot: bestChoice.pair.toCamelot,
+            fromBpm: currentTrackObj.bpm ?? null,
+            toBpm: bestChoice.track.bpm ?? null,
+            compatibilityScore: bestChoice.pair.score,
+            compatibilityLabel: bestChoice.pair.label,
+            tempoRatio: bestChoice.pair.tempoRatio,
+            triggeredAt: Date.now(),
+          };
         }
       }
-      const nextId = queueIds[targetIndex];
-      track = tracksById.get(nextId ?? '');
-      if (!track) return;
+
+      if (!track) {
+        if (shuffle && queueIds.length > 1) {
+          targetIndex = pickSmartShuffleIndex({
+            queueIds,
+            currentIndex: queueIndex,
+            recentTrackIds: currentTrackId ? [currentTrackId, ...historyIds.slice(0, 50)] : historyIds.slice(0, 50),
+            recentBaseTitles,
+            tracksById,
+            favorRareGems: smartShuffleRareGems,
+            windowSize: 50,
+          });
+        } else if (targetIndex >= queueIds.length) {
+          if (repeat === 'all' || !fromAutoEnd) {
+            targetIndex = 0;
+          } else {
+            set({ isPlaying: false });
+            return;
+          }
+        }
+        const nextId = queueIds[targetIndex];
+        track = tracksById.get(nextId ?? '');
+        if (!track) return;
+      }
     }
 
     const prevId = get().currentTrackId;
@@ -734,6 +834,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     karaokeClock.anchor(0, performance.now(), audioEngine.getPlaybackRate());
 
     set({
+      queueIds: updatedQueueIds,
       queueIndex: targetIndex,
       historyIds: prevId && prevId !== track.id ? [prevId, ...historyIds].slice(0, 500) : historyIds,
       forwardIds: nextForwardIds,
@@ -743,16 +844,29 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       duration: track.duration || 0,
       loopA: null,
       loopB: null,
+      autoMixLastTransition: transitionInfo ?? get().autoMixLastTransition,
       waveformPeaks: waveformMemCache.get(track.id) ?? null,
     });
     playTracker.startSession(track.id, track.duration || 0, Date.now());
     useStatsStore.getState().recordTrackOpened(track.id);
+    useStemsStore.getState().deactivateStemsForTrackChange(track.id);
     applyTrackDspIfSaved(track);
     audioEngine.setFadeMultiplier(1);
+    if (autoMixEnabled) {
+      audioEngine.setCrossfadeSeconds(autoMixCrossfadeSec);
+      if (transitionInfo) {
+        const keyPair =
+          transitionInfo.fromCamelot && transitionInfo.toCamelot
+            ? `${transitionInfo.fromCamelot} → ${transitionInfo.toCamelot}`
+            : transitionInfo.compatibilityLabel;
+        const bpmTag = transitionInfo.toBpm ? ` · ${transitionInfo.toBpm} BPM` : '';
+        useUIStore.getState().pushHudToast('Auto-Mix DJ', `${keyPair}${bpmTag}`, 'info');
+      }
+    }
     await audioEngine.loadAndPlay(
       vaultApi.toAudioUrl(track.filePath),
       0,
-      audioEngine.getTransitionLengthSec() > 0
+      autoMixEnabled || audioEngine.getTransitionLengthSec() > 0
     );
     void get().loadLyricsForTrack(track, false);
   },
@@ -804,6 +918,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
       playTracker.startSession(track.id, track.duration || 0, Date.now());
       useStatsStore.getState().recordTrackOpened(track.id);
+      useStemsStore.getState().deactivateStemsForTrackChange(track.id);
       applyTrackDspIfSaved(track);
       audioEngine.setFadeMultiplier(1);
       await audioEngine.loadAndPlay(
@@ -1096,6 +1211,33 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
   setGaplessEnabled: (gaplessEnabled) => {
     set({ gaplessEnabled });
+    void get().persistAudioPrefs();
+  },
+
+  setAutoMixEnabled: (enabled) => {
+    const { autoMixCrossfadeSec, crossfadeSeconds } = get();
+    audioEngine.setCrossfadeSeconds(enabled ? autoMixCrossfadeSec : crossfadeSeconds);
+    set({ autoMixEnabled: enabled });
+    void get().persistAudioPrefs();
+  },
+
+  toggleAutoMix: () => {
+    const next = !get().autoMixEnabled;
+    get().setAutoMixEnabled(next);
+    return next;
+  },
+
+  setAutoMixCrossfadeSec: (sec) => {
+    const clamped = Math.max(4, Math.min(12, Math.round(sec)));
+    if (get().autoMixEnabled) {
+      audioEngine.setCrossfadeSeconds(clamped);
+    }
+    set({ autoMixCrossfadeSec: clamped });
+    void get().persistAudioPrefs();
+  },
+
+  setAutoMixTempoSync: (enabled) => {
+    set({ autoMixTempoSync: enabled });
     void get().persistAudioPrefs();
   },
 

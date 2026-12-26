@@ -249,6 +249,18 @@ export interface SmartPlaylistRules {
   limit?: number | null;
 }
 
+export type PlaylistSortBy =
+  | 'custom'
+  | 'title'
+  | 'artist'
+  | 'era'
+  | 'bpm'
+  | 'duration'
+  | 'addedAt'
+  | 'rating';
+
+export type PlaylistViewMode = 'table' | 'compact' | 'grid';
+
 export interface Playlist {
   id: string;
   name: string;
@@ -258,6 +270,9 @@ export interface Playlist {
   trackIds: string[];
   isSmart?: boolean;
   smartRules?: SmartPlaylistRules | null;
+  sortBy?: PlaylistSortBy;
+  sortDir?: 'asc' | 'desc';
+  viewMode?: PlaylistViewMode;
   createdAt: number;
   updatedAt: number;
 }
@@ -396,6 +411,14 @@ export interface AppLayoutConfig {
   adaptiveIntensity: number;
   scrollbarWidthPx: number;
   scrollbarCustomColor: string;
+  scrollbarShape?: 'pill' | 'rounded' | 'sharp';
+  scrollbarOpacity?: number;
+  scrollbarAutoHide?: boolean;
+  sidebarOpacity?: number;
+  topBarOpacity?: number;
+  rightPanelOpacity?: number;
+  accentGradientAngle?: number;
+  highContrastMode?: boolean;
 }
 
 export interface AnimatedBgConfig {
@@ -454,7 +477,10 @@ export type KaraokeBackgroundStyle =
   | 'audio-orbs'
   | 'vinyl-spotlight'
   | 'gradient-mesh'
-  | 'solid-obsidian';
+  | 'solid-obsidian'
+  | 'audio-waveform'
+  | 'floating-particles'
+  | 'bass-pulse-rings';
 export type KaraokeWordAnimation =
   | 'color-fill'
   | 'glow-lift'
@@ -525,6 +551,9 @@ export interface KaraokeConfig {
   blurAmountPx: number;
   activeTextColor: string;
   gradientEndColor: string;
+  gradientAngleDeg: number;
+  shadowColor: string;
+  shadowOffsetY: number;
   wordHighlightColor: string;
   inactiveTextColor: string;
   pillBgColor: string;
@@ -549,7 +578,10 @@ type KaraokeExtraKeys =
   | 'showInstrumentalDots'
   | 'autoHideControls'
   | 'showHoverTimestamps'
-  | 'lookaheadPrewarm';
+  | 'lookaheadPrewarm'
+  | 'gradientAngleDeg'
+  | 'shadowColor'
+  | 'shadowOffsetY';
 
 export interface KaraokePreset
   extends Omit<KaraokeConfig, 'presetId' | 'timingOffsetMs' | 'vocalPacingMultiplier' | KaraokeExtraKeys>,
@@ -1104,6 +1136,61 @@ export interface StemsCacheListItem {
   totalBytes: number;
   createdAt: number;
   lastAccessedAt: number;
+}
+
+export type ShortcutActionId =
+  | 'playPause'
+  | 'nextTrack'
+  | 'prevTrack'
+  | 'seekForward'
+  | 'seekBackward'
+  | 'volumeUp'
+  | 'volumeDown'
+  | 'toggleMute'
+  | 'toggleLike'
+  | 'toggleKaraoke'
+  | 'toggleQueue'
+  | 'toggleEq'
+  | 'toggleSlowed'
+  | 'toggleLoopAB'
+  | 'toggleStopAfter'
+  | 'toggleAutoMix'
+  | 'openSearch'
+  | 'openShortcuts';
+
+export interface KeyBinding {
+  code: string;
+  ctrl?: boolean;
+  shift?: boolean;
+  alt?: boolean;
+}
+
+export interface AutoMixTransitionInfo {
+  fromTrackId: string;
+  toTrackId: string;
+  toTitle: string;
+  fromKey: string | null;
+  toKey: string | null;
+  fromCamelot: string | null;
+  toCamelot: string | null;
+  fromBpm: number | null;
+  toBpm: number | null;
+  compatibilityScore: number;
+  compatibilityLabel: string;
+  tempoRatio: number;
+  triggeredAt: number;
+}
+
+export interface VaultAchievement {
+  id: string;
+  title: string;
+  description: string;
+  category: 'listening' | 'streak' | 'collection' | 'studio';
+  unlocked: boolean;
+  progress: number;
+  target: number;
+  progressLabel: string;
+  tier: 'bronze' | 'silver' | 'gold' | 'diamond';
 }
 
 

@@ -50,7 +50,9 @@ import { KaraokeStudioControls } from './KaraokeStudioControls';
 import { VaultHealthPanel } from './VaultHealthPanel';
 import { AiStemsSettingsPanel } from './AiStemsSettingsPanel';
 import {
+  formatBackupAge,
   inspectBackupBundle,
+  isBackupOverdue,
   mergeBackupBundle,
   type VaultBackupBundle,
   type VaultBackupPreview,
@@ -766,10 +768,22 @@ export const SettingsView: React.FC = () => {
                 </label>
               </div>
 
-              {/* Quick Colors & Scrollbars */}
-              <div className="pt-4 border-t border-[var(--border-subtle)] space-y-3">
-                <div className="text-xs font-semibold text-white">Quick Colors &amp; Scrollbars</div>
-                <div className="grid grid-cols-1 @md:grid-cols-2 gap-3">
+              {/* Quick Colors, Dual-Accent & Scrollbars */}
+              <div className="pt-4 border-t border-[var(--border-subtle)] space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-white">Colors, Dual-Accent &amp; Scrollbars</div>
+                  <label className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/[0.04] border border-[var(--border-subtle)] text-xs cursor-pointer">
+                    <span className="text-[var(--text-secondary)]">High-Contrast Mode</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(theme.layout.highContrastMode)}
+                      onChange={(e) => theme.setLayoutConfig({ highContrastMode: e.target.checked })}
+                      className="accent-[var(--accent)]"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 @md:grid-cols-3 gap-3">
                   <label className="min-w-0 px-3.5 py-2.5 rounded-xl bg-white/[0.03] border border-[var(--border-subtle)] flex items-center justify-between gap-3 text-xs cursor-pointer">
                     <span className="text-[var(--text-secondary)]">Primary Accent</span>
                     <input
@@ -783,6 +797,18 @@ export const SettingsView: React.FC = () => {
                     />
                   </label>
                   <label className="min-w-0 px-3.5 py-2.5 rounded-xl bg-white/[0.03] border border-[var(--border-subtle)] flex items-center justify-between gap-3 text-xs cursor-pointer">
+                    <span className="text-[var(--text-secondary)]">Secondary Accent</span>
+                    <input
+                      type="color"
+                      value={/^#[0-9a-f]{6}$/i.test(effectiveTokens.accentSecondary) ? effectiveTokens.accentSecondary : '#fb7185'}
+                      onChange={(e) => {
+                        theme.setAdaptiveEnabled(false);
+                        theme.setTokenOverride('accentSecondary', e.target.value);
+                      }}
+                      className="w-7 h-7 rounded-lg cursor-pointer bg-transparent border-0 shrink-0"
+                    />
+                  </label>
+                  <label className="min-w-0 px-3.5 py-2.5 rounded-xl bg-white/[0.03] border border-[var(--border-subtle)] flex items-center justify-between gap-3 text-xs cursor-pointer">
                     <span className="text-[var(--text-secondary)]">Surface Background</span>
                     <input
                       type="color"
@@ -791,24 +817,129 @@ export const SettingsView: React.FC = () => {
                       className="w-7 h-7 rounded-lg cursor-pointer bg-transparent border-0 shrink-0"
                     />
                   </label>
-                  <div className="@md:col-span-2 min-w-0 px-3.5 py-2.5 rounded-xl bg-white/[0.03] border border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
-                    <span className="text-xs text-[var(--text-secondary)]">Scrollbar Style</span>
-                    <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-black/30 border border-white/[0.06] shrink-0">
-                      {(['gray', 'adaptive', 'custom'] as const).map((mode) => (
-                        <button
-                          key={mode}
-                          type="button"
-                          onClick={() => theme.setScrollbarMode(mode)}
-                          className={`py-1 px-2.5 rounded-md text-[11px] font-semibold whitespace-nowrap transition ${
-                            theme.scrollbarMode === mode
-                              ? 'bg-white text-black'
-                              : 'text-[var(--text-muted)] hover:text-white'
-                          }`}
-                        >
-                          {mode === 'gray' ? 'Gray' : mode === 'adaptive' ? 'Adaptive' : 'Custom'}
-                        </button>
-                      ))}
+                </div>
+
+                <div className="grid grid-cols-1 @md:grid-cols-2 gap-3 p-3.5 rounded-xl bg-white/[0.03] border border-[var(--border-subtle)]">
+                  <div>
+                    <div className="flex justify-between text-xs mb-1.5">
+                      <span className="text-[var(--text-secondary)]">Dual-Accent Gradient Angle</span>
+                      <span className="font-mono tabular-nums text-white">{theme.layout.accentGradientAngle ?? 135}°</span>
                     </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={360}
+                      step={5}
+                      value={theme.layout.accentGradientAngle ?? 135}
+                      onChange={(e) => theme.setLayoutConfig({ accentGradientAngle: parseInt(e.target.value, 10) })}
+                      className="vault-slider w-full"
+                    />
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <div
+                      className="h-8 flex-1 rounded-lg border border-white/15 shadow-inner"
+                      style={{ background: 'var(--accent-gradient)' }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => theme.setLayoutConfig({ accentButtonStyle: theme.layout.accentButtonStyle === 'gradient' ? 'solid' : 'gradient' })}
+                      className="px-3 py-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 border border-white/12 transition"
+                      style={
+                        theme.layout.accentButtonStyle === 'gradient'
+                          ? { background: 'var(--accent-gradient)', color: 'var(--accent-contrast)', borderColor: 'transparent' }
+                          : { background: 'rgba(255,255,255,0.06)', color: '#ffffff' }
+                      }
+                    >
+                      {theme.layout.accentButtonStyle === 'gradient' ? 'Gradient Active' : 'Use Gradient'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Scrollbar Full Controls */}
+                <div className="p-3.5 rounded-xl bg-white/[0.03] border border-[var(--border-subtle)] space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-xs font-semibold text-white">Scrollbar Customization</span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-black/30 border border-white/[0.06]">
+                        {(['gray', 'adaptive', 'custom'] as const).map((mode) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => theme.setScrollbarMode(mode)}
+                            className={`py-1 px-2.5 rounded-md text-[11px] font-semibold whitespace-nowrap transition ${
+                              theme.scrollbarMode === mode
+                                ? 'bg-white text-black'
+                                : 'text-[var(--text-muted)] hover:text-white'
+                            }`}
+                          >
+                            {mode === 'gray' ? 'Gray' : mode === 'adaptive' ? 'Adaptive' : 'Custom'}
+                          </button>
+                        ))}
+                      </div>
+                      {theme.scrollbarMode === 'custom' && (
+                        <input
+                          type="color"
+                          value={theme.layout.scrollbarCustomColor}
+                          onChange={(e) => theme.setLayoutConfig({ scrollbarCustomColor: e.target.value })}
+                          className="w-7 h-7 rounded cursor-pointer bg-transparent border-0 shrink-0"
+                          title="Custom Scrollbar Color"
+                        />
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 @md:grid-cols-2 @3xl:grid-cols-4 gap-3 items-end">
+                    <div>
+                      <div className="flex justify-between text-xs mb-1.5">
+                        <span className="text-[var(--text-secondary)]">Width</span>
+                        <span className="font-mono tabular-nums text-white">{theme.layout.scrollbarWidthPx}px</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={4}
+                        max={14}
+                        step={1}
+                        value={theme.layout.scrollbarWidthPx}
+                        onChange={(e) => theme.setLayoutConfig({ scrollbarWidthPx: parseInt(e.target.value, 10) })}
+                        className="vault-slider w-full"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-xs mb-1.5">
+                        <span className="text-[var(--text-secondary)]">Opacity</span>
+                        <span className="font-mono tabular-nums text-white">{Math.round((theme.layout.scrollbarOpacity ?? 0.65) * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.2}
+                        max={1}
+                        step={0.05}
+                        value={theme.layout.scrollbarOpacity ?? 0.65}
+                        onChange={(e) => theme.setLayoutConfig({ scrollbarOpacity: parseFloat(e.target.value) })}
+                        className="vault-slider w-full"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-[var(--text-secondary)] mb-1.5">Shape</label>
+                      <select
+                        value={theme.layout.scrollbarShape ?? 'pill'}
+                        onChange={(e) => theme.setLayoutConfig({ scrollbarShape: e.target.value as 'pill' | 'rounded' | 'sharp' })}
+                        className="vault-input w-full px-2.5 py-1.5 rounded-lg text-xs outline-none"
+                      >
+                        <option value="pill">Pill (Full Round)</option>
+                        <option value="rounded">Rounded (4px)</option>
+                        <option value="sharp">Sharp (Square)</option>
+                      </select>
+                    </div>
+                    <label className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-white/[0.03] border border-[var(--border-subtle)] text-xs cursor-pointer">
+                      <span className="text-[var(--text-secondary)] whitespace-nowrap">Auto-Hide</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(theme.layout.scrollbarAutoHide)}
+                        onChange={(e) => theme.setLayoutConfig({ scrollbarAutoHide: e.target.checked })}
+                        className="accent-[var(--accent)]"
+                      />
+                    </label>
                   </div>
                 </div>
               </div>
@@ -1066,8 +1197,12 @@ export const SettingsView: React.FC = () => {
                   onClick={() => {
                     void vaultApi.backup.export().then((res) => {
                       if (res.cancelled) return;
-                      if (res.ok) pushToast('Backup Exported', res.filePath || 'Saved backup JSON', 'success');
-                      else pushToast('Backup Failed', res.error || 'Unknown error', 'error');
+                      if (res.ok) {
+                        settings.markBackupCompleted();
+                        pushToast('Backup Exported', res.filePath || 'Saved backup JSON', 'success');
+                      } else {
+                        pushToast('Backup Failed', res.error || 'Unknown error', 'error');
+                      }
                     });
                   }}
                   className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition hover:brightness-110"
@@ -1122,6 +1257,60 @@ export const SettingsView: React.FC = () => {
                   <Upload size={13} /> Import (.M3U8)
                 </button>
               </div>
+
+              {/* Auto-Backup Reminder Schedule */}
+              {(() => {
+                const overdue =
+                  settings.autoBackupEnabled &&
+                  isBackupOverdue(settings.lastBackupAt, settings.backupReminderDays);
+                return (
+                  <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                        <Bell size={13.5} style={{ color: overdue ? '#f59e0b' : 'var(--accent)' }} />
+                        <span>Auto-Backup Reminder</span>
+                        {overdue && (
+                          <span className="text-[10px] font-mono font-bold text-amber-400">OVERDUE</span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-[var(--text-muted)] mt-0.5 tabular-nums">
+                        {formatBackupAge(settings.lastBackupAt)}
+                        {settings.lastBackupAt
+                          ? ` (${new Date(settings.lastBackupAt).toLocaleDateString()})`
+                          : ' · Prompts on launch when overdue'}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      {(
+                        [
+                          [0, 'Off'],
+                          [7, '7d'],
+                          [14, '14d'],
+                          [30, '30d'],
+                        ] as const
+                      ).map(([days, label]) => {
+                        const active =
+                          (days === 0 && (!settings.autoBackupEnabled || settings.backupReminderDays === 0)) ||
+                          (days > 0 && settings.autoBackupEnabled && settings.backupReminderDays === days);
+                        return (
+                          <button
+                            key={days}
+                            type="button"
+                            onClick={() => settings.setBackupReminderDays(days)}
+                            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-mono font-semibold transition whitespace-nowrap ${
+                              active
+                                ? 'bg-white text-black'
+                                : 'bg-white/[0.06] text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.12]'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {pendingBackup && (
                 <div className="rounded-xl border border-emerald-400/30 bg-emerald-500/[0.07] p-4 space-y-3">
@@ -1410,10 +1599,40 @@ export const SettingsView: React.FC = () => {
                 <div className="@md:col-span-2">
                   <div className="flex justify-between text-xs mb-1.5">
                     <span className="text-[var(--text-secondary)]">Global Border Radius</span>
-                    <span className="font-mono text-white">{effectiveTokens.radiusPx}px</span>
+                    <span className="font-mono tabular-nums text-white">{effectiveTokens.radiusPx}px</span>
                   </div>
                   <input type="range" min={0} max={24} value={effectiveTokens.radiusPx}
                     onChange={(e) => theme.setTokenOverride('radiusPx', parseInt(e.target.value, 10))}
+                    className="vault-slider w-full" />
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-xs mb-1.5">
+                    <span className="text-[var(--text-secondary)]">Sidebar Opacity</span>
+                    <span className="font-mono tabular-nums text-white">{Math.round((theme.layout.sidebarOpacity ?? 0.58) * 100)}%</span>
+                  </div>
+                  <input type="range" min={0.15} max={1} step={0.02} value={theme.layout.sidebarOpacity ?? 0.58}
+                    onChange={(e) => theme.setLayoutConfig({ sidebarOpacity: parseFloat(e.target.value) })}
+                    className="vault-slider w-full" />
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-xs mb-1.5">
+                    <span className="text-[var(--text-secondary)]">Top Bar Opacity</span>
+                    <span className="font-mono tabular-nums text-white">{Math.round((theme.layout.topBarOpacity ?? 0.62) * 100)}%</span>
+                  </div>
+                  <input type="range" min={0.15} max={1} step={0.02} value={theme.layout.topBarOpacity ?? 0.62}
+                    onChange={(e) => theme.setLayoutConfig({ topBarOpacity: parseFloat(e.target.value) })}
+                    className="vault-slider w-full" />
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-xs mb-1.5">
+                    <span className="text-[var(--text-secondary)]">Right Panel Opacity</span>
+                    <span className="font-mono tabular-nums text-white">{Math.round((theme.layout.rightPanelOpacity ?? 0.52) * 100)}%</span>
+                  </div>
+                  <input type="range" min={0.15} max={1} step={0.02} value={theme.layout.rightPanelOpacity ?? 0.52}
+                    onChange={(e) => theme.setLayoutConfig({ rightPanelOpacity: parseFloat(e.target.value) })}
                     className="vault-slider w-full" />
                 </div>
               </div>
@@ -1502,12 +1721,12 @@ export const SettingsView: React.FC = () => {
                   <div className="flex-1 min-w-0">
                     <div className="flex justify-between text-xs mb-1">
                       <span className="text-[var(--text-secondary)]">Scrollbar Width</span>
-                      <span className="font-mono text-white">{theme.layout.scrollbarWidthPx}px</span>
+                      <span className="font-mono tabular-nums text-white">{theme.layout.scrollbarWidthPx}px</span>
                     </div>
                     <input
                       type="range"
                       min={4}
-                      max={12}
+                      max={14}
                       step={1}
                       value={theme.layout.scrollbarWidthPx}
                       onChange={(e) => theme.setLayoutConfig({ scrollbarWidthPx: parseInt(e.target.value, 10) })}
@@ -1523,6 +1742,43 @@ export const SettingsView: React.FC = () => {
                       title="Custom Scrollbar Color"
                     />
                   )}
+                </div>
+
+                <div className="p-3 rounded-xl bg-white/[0.03] border border-[var(--border-subtle)]">
+                  <div className="flex justify-between text-xs mb-1">
+                    <span className="text-[var(--text-secondary)]">Scrollbar Opacity</span>
+                    <span className="font-mono tabular-nums text-white">{Math.round((theme.layout.scrollbarOpacity ?? 0.65) * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.2}
+                    max={1}
+                    step={0.05}
+                    value={theme.layout.scrollbarOpacity ?? 0.65}
+                    onChange={(e) => theme.setLayoutConfig({ scrollbarOpacity: parseFloat(e.target.value) })}
+                    className="vault-slider w-full"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-white/[0.03] border border-[var(--border-subtle)]">
+                  <select
+                    value={theme.layout.scrollbarShape ?? 'pill'}
+                    onChange={(e) => theme.setLayoutConfig({ scrollbarShape: e.target.value as 'pill' | 'rounded' | 'sharp' })}
+                    className="vault-input px-2.5 py-1.5 rounded-lg text-xs outline-none"
+                  >
+                    <option value="pill">Pill Thumb</option>
+                    <option value="rounded">Rounded Thumb</option>
+                    <option value="sharp">Sharp Thumb</option>
+                  </select>
+                  <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer whitespace-nowrap">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(theme.layout.scrollbarAutoHide)}
+                      onChange={(e) => theme.setLayoutConfig({ scrollbarAutoHide: e.target.checked })}
+                      className="accent-[var(--accent)]"
+                    />
+                    <span>Auto-Hide</span>
+                  </label>
                 </div>
               </div>
 

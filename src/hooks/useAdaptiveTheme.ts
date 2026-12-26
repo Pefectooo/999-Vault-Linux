@@ -39,6 +39,8 @@ export function useAdaptiveTheme(): void {
     const tokens = getEffectiveTokens();
     const root = document.documentElement;
     root.setAttribute('data-scrollbar', scrollbarMode);
+    root.setAttribute('data-scrollbar-autohide', layout.scrollbarAutoHide ? 'true' : 'false');
+    root.setAttribute('data-high-contrast', layout.highContrastMode ? 'true' : 'false');
     root.setAttribute('data-surface-material', layout.surfaceMaterial);
     root.setAttribute('data-corner-style', layout.cornerStyle);
     root.setAttribute('data-accent-btn', layout.accentButtonStyle);
@@ -73,8 +75,8 @@ export function useAdaptiveTheme(): void {
     const coverGlowAlpha = Math.max(0, Math.min(1, layout.coverGlowIntensity ?? 0.45));
     const sidebarPx = Math.max(180, Math.min(320, layout.sidebarPx ?? 228));
     const rightPanelPx = Math.max(260, Math.min(440, layout.rightPanelPx ?? 328));
-    const padX = layout.contentDensity === 'compact' ? 16 : layout.contentDensity === 'spacious' ? 32 : 24;
-    const padY = layout.contentDensity === 'compact' ? 16 : layout.contentDensity === 'spacious' ? 28 : 22;
+    const padX = layout.contentDensity === 'compact' ? 16 : layout.contentDensity === 'spacious' ? 34 : 24;
+    const padY = layout.contentDensity === 'compact' ? 14 : layout.contentDensity === 'spacious' ? 30 : 22;
     const ambientOp = layout.ambientCoverEnabled === false ? 0 : Math.max(0, Math.min(0.85, layout.ambientCoverOpacity ?? 0.36));
     const shadowVal =
       layout.artworkShadow === 'flat'
@@ -101,9 +103,12 @@ export function useAdaptiveTheme(): void {
             ? '1.5'
             : '1';
 
+    const gradAngle = Math.max(0, Math.min(360, layout.accentGradientAngle ?? 135));
+    const accentGradient = `linear-gradient(${gradAngle}deg, var(--accent), var(--accent-secondary))`;
+
     const accentBtnBg =
       layout.accentButtonStyle === 'gradient'
-        ? 'linear-gradient(135deg, var(--accent), var(--accent-secondary))'
+        ? accentGradient
         : layout.accentButtonStyle === 'outline'
           ? 'transparent'
           : 'var(--accent)';
@@ -111,23 +116,43 @@ export function useAdaptiveTheme(): void {
     const accentBtnColor =
       layout.accentButtonStyle === 'outline' ? 'var(--accent)' : 'var(--accent-contrast)';
 
-    const surfaceOpacity = Math.max(0.2, Math.min(1, layout.surfaceOpacity ?? 0.68));
-    const borderOpacity = Math.max(0, Math.min(0.4, layout.borderOpacity ?? 0.08));
-    const sbWidth = Math.max(4, Math.min(12, layout.scrollbarWidthPx ?? 6));
+    const highContrast = Boolean(layout.highContrastMode);
+    const surfaceOpacity = Math.max(0.2, Math.min(1, highContrast ? Math.max(0.88, layout.surfaceOpacity ?? 0.68) : (layout.surfaceOpacity ?? 0.68)));
+    const borderOpacity = Math.max(0, Math.min(0.45, highContrast ? Math.max(0.26, layout.borderOpacity ?? 0.08) : (layout.borderOpacity ?? 0.08)));
+    const sidebarOpacity = Math.max(0.15, Math.min(1, highContrast ? Math.max(0.88, layout.sidebarOpacity ?? 0.58) : (layout.sidebarOpacity ?? 0.58)));
+    const topBarOpacity = Math.max(0.15, Math.min(1, highContrast ? Math.max(0.9, layout.topBarOpacity ?? 0.62) : (layout.topBarOpacity ?? 0.62)));
+    const rightPanelOpacity = Math.max(0.15, Math.min(1, highContrast ? Math.max(0.88, layout.rightPanelOpacity ?? 0.52) : (layout.rightPanelOpacity ?? 0.52)));
+
+    const sbWidth = Math.max(4, Math.min(14, layout.scrollbarWidthPx ?? 6));
+    const sbOpacity = Math.max(0.2, Math.min(1, layout.scrollbarOpacity ?? 0.65));
+    const sbHoverOpacity = Math.min(1, sbOpacity + 0.28);
+    const sbRadius =
+      layout.scrollbarShape === 'sharp'
+        ? '0px'
+        : layout.scrollbarShape === 'rounded'
+          ? '4px'
+          : '9999px';
     const customSbColor = layout.scrollbarCustomColor || tokens.accent;
+
+    const hexToRgba = (hex: string, alpha: number, fallbackRgb: string) => {
+      const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+      if (!m) return `rgba(${fallbackRgb}, ${alpha.toFixed(2)})`;
+      const n = parseInt(m[1]!, 16);
+      return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha.toFixed(2)})`;
+    };
 
     const thumbColor =
       scrollbarMode === 'custom'
-        ? `${customSbColor}99`
+        ? hexToRgba(customSbColor, sbOpacity, '245, 158, 11')
         : scrollbarMode === 'adaptive'
-          ? `${tokens.accent}66`
-          : 'rgba(255,255,255,0.2)';
+          ? hexToRgba(tokens.accent, sbOpacity, '245, 158, 11')
+          : `rgba(255, 255, 255, ${(sbOpacity * 0.45).toFixed(2)})`;
     const thumbHoverColor =
       scrollbarMode === 'custom'
-        ? customSbColor
+        ? hexToRgba(customSbColor, sbHoverOpacity, '245, 158, 11')
         : scrollbarMode === 'adaptive'
-          ? `${tokens.accent}bb`
-          : 'rgba(255,255,255,0.36)';
+          ? hexToRgba(tokens.accent, sbHoverOpacity, '245, 158, 11')
+          : `rgba(255, 255, 255, ${Math.min(0.88, sbHoverOpacity * 0.72).toFixed(2)})`;
 
     const scalePct = Math.max(85, Math.min(115, layout.uiScalePct ?? 100));
     root.style.fontSize = `${(scalePct / 100) * 16}px`;
@@ -138,6 +163,9 @@ export function useAdaptiveTheme(): void {
     root.style.setProperty('--bg-glass', tokens.bgGlass);
     root.style.setProperty('--surface-opacity', String(surfaceOpacity));
     root.style.setProperty('--border-opacity', String(borderOpacity));
+    root.style.setProperty('--sidebar-opacity', sidebarOpacity.toFixed(2));
+    root.style.setProperty('--topbar-opacity', topBarOpacity.toFixed(2));
+    root.style.setProperty('--right-panel-opacity', rightPanelOpacity.toFixed(2));
     root.style.setProperty('--sidebar-w', `${sidebarPx}px`);
     root.style.setProperty('--right-panel-w', `${rightPanelPx}px`);
     root.style.setProperty('--content-pad-x', `${padX}px`);
@@ -145,22 +173,27 @@ export function useAdaptiveTheme(): void {
     root.style.setProperty('--cover-radius', `${coverRadiusPx}px`);
     root.style.setProperty('--cover-glow-alpha', coverGlowAlpha.toFixed(2));
     root.style.setProperty('--ambient-cover-opacity', ambientOp.toFixed(2));
-    root.style.setProperty('--text-primary', tokens.textPrimary);
-    root.style.setProperty('--text-secondary', tokens.textSecondary);
-    root.style.setProperty('--text-muted', tokens.textMuted);
+    root.style.setProperty('--text-primary', highContrast ? '#ffffff' : tokens.textPrimary);
+    root.style.setProperty('--text-secondary', highContrast ? '#e5e7eb' : tokens.textSecondary);
+    root.style.setProperty('--text-muted', highContrast ? '#cbd5e1' : tokens.textMuted);
     root.style.setProperty('--accent', tokens.accent);
     root.style.setProperty('--accent-primary', tokens.accent);
     root.style.setProperty('--accent-secondary', tokens.accentSecondary);
+    root.style.setProperty('--accent-gradient', accentGradient);
     root.style.setProperty('--accent-glow', adaptiveEnabled ? adaptivePalette.glow : `${tokens.accent}55`);
     root.style.setProperty('--bg-aura-1', adaptiveEnabled ? adaptivePalette.vibrant : tokens.accent);
     root.style.setProperty('--bg-aura-2', adaptiveEnabled ? adaptivePalette.dominant : tokens.accentSecondary);
     root.style.setProperty(
       '--border-subtle',
-      customOverrides.borderSubtle ?? `rgba(255, 255, 255, ${borderOpacity.toFixed(3)})`
+      highContrast
+        ? `rgba(255, 255, 255, ${Math.max(0.28, borderOpacity).toFixed(3)})`
+        : (customOverrides.borderSubtle ?? `rgba(255, 255, 255, ${borderOpacity.toFixed(3)})`)
     );
     root.style.setProperty(
       '--glass-border',
-      customOverrides.borderSubtle ?? `rgba(255, 255, 255, ${borderOpacity.toFixed(3)})`
+      highContrast
+        ? `rgba(255, 255, 255, ${Math.max(0.28, borderOpacity).toFixed(3)})`
+        : (customOverrides.borderSubtle ?? `rgba(255, 255, 255, ${borderOpacity.toFixed(3)})`)
     );
     root.style.setProperty('--accent-contrast', adaptiveEnabled ? adaptivePalette.accentText : '#0b0c10');
     root.style.setProperty('--accent-btn-bg', accentBtnBg);
@@ -177,6 +210,7 @@ export function useAdaptiveTheme(): void {
     root.style.setProperty('--karaoke-accent', karaokeAdaptive ? adaptivePalette.vibrant : tokens.accent);
     root.style.setProperty('--karaoke-glow', karaokeAdaptive ? adaptivePalette.glow : `${tokens.accent}55`);
     root.style.setProperty('--scrollbar-width', `${sbWidth}px`);
+    root.style.setProperty('--scrollbar-radius', sbRadius);
     root.style.setProperty('--scrollbar-thumb', thumbColor);
     root.style.setProperty('--scrollbar-thumb-hover', thumbHoverColor);
   }, [

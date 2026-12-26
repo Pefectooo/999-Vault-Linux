@@ -249,19 +249,34 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
   },
 
   setLayoutConfig: (patch) => {
-    set((s) => ({
-      sidebarLayout:
-        patch.sidebarWidth === 'compact'
-          ? 'compact'
-          : patch.sidebarWidth === 'standard' || patch.sidebarWidth === 'wide'
-            ? (s.sidebarLayout === 'floating' ? 'floating' : 'expanded')
-            : s.sidebarLayout,
-      layout: {
+    set((s) => {
+      const nextOverrides = { ...s.customOverrides };
+      if (patch.cornerStyle !== undefined) {
+        delete nextOverrides.radiusPx;
+      }
+      const nextLayout: AppLayoutConfig = {
         ...s.layout,
         ...patch,
         layoutPresetId: patch.layoutPresetId ?? 'custom',
-      },
-    }));
+      };
+      if (patch.sidebarWidth === 'wide' && patch.sidebarPx === undefined) {
+        nextLayout.sidebarPx = 296;
+      } else if (patch.sidebarWidth === 'standard' && patch.sidebarPx === undefined && s.layout.sidebarWidth === 'wide') {
+        nextLayout.sidebarPx = 236;
+      } else if (patch.sidebarPx !== undefined && s.layout.sidebarWidth === 'wide') {
+        nextLayout.sidebarWidth = 'standard';
+      }
+      return {
+        customOverrides: nextOverrides,
+        sidebarLayout:
+          patch.sidebarWidth === 'compact'
+            ? 'compact'
+            : patch.sidebarWidth === 'standard' || patch.sidebarWidth === 'wide'
+              ? (s.sidebarLayout === 'floating' ? 'floating' : 'expanded')
+              : s.sidebarLayout,
+        layout: nextLayout,
+      };
+    });
     void get().persist();
   },
 

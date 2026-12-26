@@ -247,6 +247,128 @@ export function sortTracksHarmonically(
   };
 }
 
+export interface AutoMixPairScore {
+  score: number;
+  camelotDistance: number | null;
+  fromCamelot: string | null;
+  toCamelot: string | null;
+  bpmDelta: number;
+  tempoRatio: number;
+  label: string;
+}
+
+export interface AutoMixCandidateChoice {
+  track: AudioTrack;
+  queueIdx: number;
+  pair: AutoMixPairScore;
+}
+
+/**
+ * Evaluates how smoothly a DJ crossfade transitions from `fromTrack` into `toTrack`
+ * using Camelot Wheel harmonic distance and effective BPM proximity (including half/double time).
+ */
+export function scoreAutoMixPair(
+  fromTrack: Pick<AudioTrack, 'musicalKey' | 'bpm' | 'eraCode'>,
+  toTrack: Pick<AudioTrack, 'musicalKey' | 'bpm' | 'eraCode'>
+): AutoMixPairScore {
+  const fromCam = parseMusicalKeyToCamelot(fromTrack.musicalKey);
+  const toCam = parseMusicalKeyToCamelot(toTrack.musicalKey);
+  const bpmDelta = computeEffectiveBpmDelta(fromTrack.bpm, toTrack.bpm);
+
+  let camelotDistance: number | null = null;
+  let keyScore = 30;
+  if (fromCam && toCam) {
+    camelotDistance = computeCamelotDistance(fromCam, toCam);
+    if (camelotDistance === 0) keyScore = 60;
+    else if (camelotDistance === 1) keyScore = 54;
+    else if (camelotDistance === 2) keyScore = 38;
+    else keyScore = Math.max(8, 32 - camelotDistance * 5);
+  }
+
+  // BPM proximity score (0..40)
+  const bpmScore = Math.max(0, 40 - Math.min(40, bpmDelta * 1.45));
+  const eraBonus = fromTrack.eraCode && toTrack.eraCode && fromTrack.eraCode === toTrack.eraCode ? 4 : 0;
+  const score = Math.max(0, Math.min(100, Math.round(keyScore + bpmScore + eraBonus)));
+
+  // Gentle tempo sync ratio within ±8% (accounting for half/double time)
+  let tempoRatio = 1;
+  if (fromTrack.bpm && toTrack.bpm && fromTrack.bpm > 0 && toTrack.bpm > 0) {
+    const candidates = [
+      fromTrack.bpm / toTrack.bpm,
+      fromTrack.bpm / (toTrack.bpm * 0.5),
+      fromTrack.bpm / (toTrack.bpm * 2),
+    ];
+    let closest = 1;
+    let bestErr = Infinity;
+    for (const r of candidates) {
+      const err = Math.abs(r - 1);
+      if (err < bestErr) {
+        bestErr = err;
+        closest = r;
+      }
+    }
+    if (bestErr <= 0.08) {
+      tempoRatio = Math.round(closest * 1000) / 1000;
+    }
+  }
+
+  let label = 'Smooth Blend';
+  if (camelotDistance === 0 && bpmDelta <= 6) label = 'Exact Key + BPM';
+  else if (camelotDistance === 0) label = 'Exact Key Match';
+  else if (camelotDistance === 1 && bpmDelta <= 10) label = 'Harmonic Lock';
+  else if (camelotDistance === 1) label = 'Harmonic Match';
+  else if (camelotDistance === 2 && bpmDelta <= 8) label = 'Energy Lift';
+  else if (bpmDelta <= 5) label = 'BPM Match';
+
+  return {
+    score,
+    camelotDistance,
+    fromCamelot: fromCam?.code ?? null,
+    toCamelot: toCam?.code ?? null,
+    bpmDelta,
+    tempoRatio,
+    label,
+  };
+}
+
+/**
+ * Picks the highest-compatibility upcoming track for Auto-Mix DJ mode.
+ * Gives a small proximity bonus to tracks near the top of the queue so natural order wins ties.
+ */
+export function pickBestAutoMixCandidate(
+  currentTrack: AudioTrack,
+  upcoming: Array<{ track: AudioTrack; queueIdx: number }>
+): AutoMixCandidateChoice | null {
+  if (upcoming.length === 0) return null;
+  let best: AutoMixCandidateChoice | null = null;
+  let bestAdjusted = -Infinity;
+
+  // Inspect up to 40 upcoming tracks for instant O(1) latency even on huge queues
+  const window = upcoming.slice(0, 40);
+  for (let i = 0; i < window.length; i++) {
+    const entry = window[i]!;
+    if (entry.track.id === currentTrack.id) continue;
+    const pair = scoreAutoMixPair(currentTrack, entry.track);
+    // Small bias toward immediate next track so near-ties keep natural flow
+    const orderBonus = i === 0 ? 5 : Math.max(0, 2 - i * 0.12);
+    const adjusted = pair.score + orderBonus;
+    if (adjusted > bestAdjusted) {
+      bestAdjusted = adjusted;
+      best = {
+        track: entry.track,
+        queueIdx: entry.queueIdx,
+        pair,
+      };
+    }
+  }
+
+  return best ?? {
+    track: window[0]!.track,
+    queueIdx: window[0]!.queueIdx,
+    pair: scoreAutoMixPair(currentTrack, window[0]!.track),
+  };
+}
+
 function extractTrackYear(track: AudioTrack): number | null {
   if (track.year && track.year >= 2010 && track.year <= 2035) return track.year;
   const fromDate = track.recordedDate?.match(/\b(20\d{2})\b/)?.[1];

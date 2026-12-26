@@ -54,7 +54,7 @@ export class KaraokeClock {
   }
 
   public setTrackSyncOffsetMs(offsetMs: number): void {
-    const safe = Number.isFinite(offsetMs) ? Math.max(-5000, Math.min(5000, offsetMs)) : 0;
+    const safe = Number.isFinite(offsetMs) ? Math.max(-60000, Math.min(60000, offsetMs)) : 0;
     this.trackSyncOffsetSec = safe / 1000;
   }
 

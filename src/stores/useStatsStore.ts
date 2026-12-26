@@ -5,8 +5,10 @@ import type { AudioTrack, ListeningStats } from '../types';
 
 interface StatsState extends ListeningStats {
   hydrated: boolean;
+  dailyGoalMinutes: number;
   hydrate: () => Promise<void>;
   persist: () => Promise<void>;
+  setDailyGoalMinutes: (minutes: number) => void;
   recordTrackOpened: (trackId: string) => void;
   recordListeningTick: (deltaSeconds: number, trackId: string | null, eraCode: string | null) => void;
   recordVerifiedPlay: (track: AudioTrack) => void;
@@ -38,9 +40,13 @@ const EMPTY: ListeningStats = {
 export const useStatsStore = create<StatsState>((set, get) => ({
   ...EMPTY,
   hydrated: false,
+  dailyGoalMinutes: 30,
 
   hydrate: async () => {
-    const saved = await vaultApi.storage.read<Partial<ListeningStats>>('stats', EMPTY);
+    const saved = await vaultApi.storage.read<Partial<ListeningStats> & { dailyGoalMinutes?: number }>('stats', EMPTY);
+    const rawGoal = typeof saved.dailyGoalMinutes === 'number' && Number.isFinite(saved.dailyGoalMinutes)
+      ? Math.max(5, Math.min(480, Math.round(saved.dailyGoalMinutes)))
+      : 30;
     set({
       totalSeconds: saved.totalSeconds ?? 0,
       totalPlays: saved.totalPlays ?? 0,
@@ -52,6 +58,7 @@ export const useStatsStore = create<StatsState>((set, get) => ({
       dailyActivity: saved.dailyActivity ?? {},
       verifiedPlayLog: Array.isArray(saved.verifiedPlayLog) ? saved.verifiedPlayLog.slice(0, 2000) : [],
       recentTrackIds: Array.isArray(saved.recentTrackIds) ? saved.recentTrackIds : [],
+      dailyGoalMinutes: rawGoal,
       hydrated: true,
     });
   },
@@ -69,7 +76,14 @@ export const useStatsStore = create<StatsState>((set, get) => ({
       dailyActivity: s.dailyActivity,
       verifiedPlayLog: s.verifiedPlayLog.slice(0, 2000),
       recentTrackIds: s.recentTrackIds,
+      dailyGoalMinutes: s.dailyGoalMinutes,
     });
+  },
+
+  setDailyGoalMinutes: (minutes) => {
+    const clamped = Math.max(5, Math.min(480, Math.round(minutes)));
+    set({ dailyGoalMinutes: clamped });
+    void get().persist();
   },
 
   // Updates Recently Played ONLY — does NOT increment play count (70% anti-cheat rule)

@@ -23,11 +23,16 @@
   --karaoke-accent: #f59e0b;
   --karaoke-glow: rgba(245, 158, 11, 0.36);
   --scrollbar-width: 6px;
-  --scrollbar-thumb: rgba(245, 158, 11, 0.4);
-  --scrollbar-thumb-hover: rgba(245, 158, 11, 0.72);
+  --scrollbar-radius: 9999px;
+  --scrollbar-thumb: rgba(245, 158, 11, 0.45);
+  --scrollbar-thumb-hover: rgba(245, 158, 11, 0.78);
+  --sidebar-opacity: 0.58;
+  --topbar-opacity: 0.62;
+  --right-panel-opacity: 0.52;
+  --accent-gradient: linear-gradient(135deg, var(--accent), var(--accent-secondary));
   --sidebar-w: 236px;
   --right-panel-w: 328px;
-  --content-pad-x: 26px;
+  --content-pad-x: 24px;
   --content-pad-y: 22px;
   --cover-radius: 14px;
   --cover-glow-alpha: 0.32;
@@ -204,10 +209,38 @@ html[data-surface-material="flat-matte"] .vault-popover {
   mix-blend-mode: overlay;
 }
 
-/* Ultra-sleek global custom scrollbars (Gray, Adaptive & Custom modes) */
-* {
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
+/* Content padding density utility wired to --content-pad-x / --content-pad-y */
+.vault-view-pad {
+  padding-left: var(--content-pad-x, 24px);
+  padding-right: var(--content-pad-x, 24px);
+  padding-top: var(--content-pad-y, 22px);
+}
+
+/* High-Contrast accessibility mode */
+html[data-high-contrast="true"] .vault-glass,
+html[data-high-contrast="true"] .vault-panel,
+html[data-high-contrast="true"] .vault-card,
+html[data-high-contrast="true"] .vault-modal,
+html[data-high-contrast="true"] .vault-popover {
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+html[data-high-contrast="true"] button:focus-visible,
+html[data-high-contrast="true"] input:focus-visible,
+html[data-high-contrast="true"] select:focus-visible {
+  outline: 2.5px solid #ffffff;
+  outline-offset: 2px;
+}
+
+/* Ultra-sleek global custom scrollbars (Gray, Adaptive & Custom modes)
+ * Note: Putting scrollbar-width/scrollbar-color inside @supports not selector(::-webkit-scrollbar)
+ * guarantees Chromium/Electron renders ::-webkit-scrollbar with exact pixel --scrollbar-width,
+ * --scrollbar-radius, opacity, and auto-hide hover behavior. */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
 }
 
 *::-webkit-scrollbar {
@@ -221,13 +254,26 @@ html[data-surface-material="flat-matte"] .vault-popover {
 
 *::-webkit-scrollbar-thumb {
   background-color: var(--scrollbar-thumb);
-  border-radius: 9999px;
+  border-radius: var(--scrollbar-radius, 9999px);
   border: 1px solid transparent;
   background-clip: content-box;
-  transition: background-color 260ms ease;
+  transition: background-color 220ms ease;
 }
 
 *::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+html[data-scrollbar-autohide="true"] *::-webkit-scrollbar-thumb {
+  background-color: transparent;
+}
+
+html[data-scrollbar-autohide="true"] *:hover::-webkit-scrollbar-thumb,
+html[data-scrollbar-autohide="true"] *:focus-within::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+}
+
+html[data-scrollbar-autohide="true"] *::-webkit-scrollbar-thumb:hover {
   background-color: var(--scrollbar-thumb-hover);
 }
 

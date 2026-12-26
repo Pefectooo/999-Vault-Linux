@@ -501,10 +501,11 @@ export const useStemsStore = create<StemsState>((set, get) => {
       set({ vocalCleaner: next });
       void persistVocalCleanerPrefs(next);
 
-      // If user toggled AI De-Reverb on/off while stems are active, hot-swap vocals immediately!
+      // If user toggled AI De-Reverb on/off while stems are active for the CURRENT track, hot-swap vocals immediately!
       if (patch.useAiDereverb !== undefined && patch.useAiDereverb !== prev.useAiDereverb) {
         const state = get();
-        if (state.stemsActive && state.activeTrackId) {
+        const currentTrackId = usePlayerStore.getState().currentTrackId;
+        if (state.stemsActive && state.activeTrackId && state.activeTrackId === currentTrackId) {
           const activeEntry =
             (state.activePerformanceMode
               ? state.variantsByTrackId[state.activeTrackId]?.[state.activePerformanceMode]
@@ -1054,8 +1055,21 @@ export const useStemsStore = create<StemsState>((set, get) => {
         vocalLevel = 0.0;
         instLevel = 1.0;
       }
-      audioEngine.setStemMix(vocalLevel, instLevel);
       set({ mode, vocalLevel, instLevel });
+      audioEngine.setStemMix(vocalLevel, instLevel);
+
+      // Self-heal if Zustand thought stems were active but AudioEngine recovered back to single deck
+      const state = get();
+      const currentTrackId = usePlayerStore.getState().currentTrackId;
+      if (state.stemsActive && !audioEngine.isStemsActive() && !audioEngine.isStemSwapInFlight() && currentTrackId) {
+        const entry =
+          (state.activePerformanceMode
+            ? state.variantsByTrackId[currentTrackId]?.[state.activePerformanceMode]
+            : undefined) ?? state.readyByTrackId[currentTrackId];
+        if (entry) {
+          void get().activateCachedForTrack(currentTrackId, entry, mode, vocalLevel);
+        }
+      }
     },
 
     setVocalLevel: (level) => {
@@ -1063,8 +1077,20 @@ export const useStemsStore = create<StemsState>((set, get) => {
       const instLevel = 1.0;
       const mode: StemPlaybackMode =
         clamped <= 0.01 ? 'instrumental' : clamped >= 0.99 ? 'full' : 'custom';
-      audioEngine.setStemMix(clamped, instLevel);
       set({ vocalLevel: clamped, instLevel, mode });
+      audioEngine.setStemMix(clamped, instLevel);
+
+      const state = get();
+      const currentTrackId = usePlayerStore.getState().currentTrackId;
+      if (state.stemsActive && !audioEngine.isStemsActive() && !audioEngine.isStemSwapInFlight() && currentTrackId) {
+        const entry =
+          (state.activePerformanceMode
+            ? state.variantsByTrackId[currentTrackId]?.[state.activePerformanceMode]
+            : undefined) ?? state.readyByTrackId[currentTrackId];
+        if (entry) {
+          void get().activateCachedForTrack(currentTrackId, entry, mode, clamped);
+        }
+      }
     },
 
     deactivateStemsForTrackChange: (nextTrackId) => {
@@ -1072,6 +1098,9 @@ export const useStemsStore = create<StemsState>((set, get) => {
         pendingStemActivation = null;
       }
       if (get().activeTrackId !== nextTrackId) {
+        if (audioEngine.isStemSwapInFlight()) {
+          audioEngine.disableStems(false);
+        }
         set({
           activeTrackId: null,
           activePerformanceMode: null,

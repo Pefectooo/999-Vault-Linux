@@ -155,40 +155,106 @@ function reconcileWordsWithLineText(lines: LyricLine[]): LyricLine[] {
   for (let i = 0; i < lines.length - 1; i++) {
     const cur = lines[i]!;
     const nxt = lines[i + 1]!;
-    if (!cur.words || cur.words.length < 2 || !nxt.words || nxt.words.length === 0) continue;
+    if (!cur.words || cur.words.length === 0 || !nxt.words || nxt.words.length === 0) continue;
 
+    // Direction 1: Opening word(s) of line N+1 leaked onto the end of line N's words[]
     const nextTextTokens = stripParentheticalAdlibs(nxt.text).split(/\s+/).filter(Boolean);
     const nextTextFirstNorm = normalizeWordToken(nextTextTokens[0] ?? '');
-    if (!nextTextFirstNorm) continue;
+    if (nextTextFirstNorm) {
+      while (cur.words.length > 1) {
+        const last = cur.words[cur.words.length - 1]!;
+        const lastNorm = normalizeWordToken(last.text);
+        const nextWordFirstNorm = normalizeWordToken(nxt.words[0]?.text ?? '');
+        if (lastNorm && lastNorm === nextTextFirstNorm && lastNorm !== nextWordFirstNorm) {
+          const moved = cur.words.pop()!;
+          nxt.words.unshift(moved);
+          nxt.startMs = Math.min(nxt.startMs, moved.startMs);
+          cur.endMs = Math.min(cur.endMs, moved.startMs);
+        } else {
+          break;
+        }
+      }
+    }
 
-    while (cur.words.length > 1) {
-      const last = cur.words[cur.words.length - 1]!;
-      const lastNorm = normalizeWordToken(last.text);
-      const nextWordFirstNorm = normalizeWordToken(nxt.words[0]?.text ?? '');
-      if (lastNorm && lastNorm === nextTextFirstNorm && lastNorm !== nextWordFirstNorm) {
-        const moved = cur.words.pop()!;
-        nxt.words.unshift(moved);
-        nxt.startMs = Math.min(nxt.startMs, moved.startMs);
-        cur.endMs = Math.min(cur.endMs, moved.startMs);
-      } else {
-        break;
+    // Direction 2: Trailing word(s) of line N leaked onto the start of line N+1's words[]
+    const curTextTokens = stripParentheticalAdlibs(cur.text).split(/\s+/).filter(Boolean);
+    const curTextLastNorm = normalizeWordToken(curTextTokens[curTextTokens.length - 1] ?? '');
+    if (curTextLastNorm && nextTextFirstNorm) {
+      while (nxt.words.length > 1) {
+        const curWordLastNorm = normalizeWordToken(cur.words[cur.words.length - 1]?.text ?? '');
+        const nextWordFirst = nxt.words[0]!;
+        const nextWordFirstNorm = normalizeWordToken(nextWordFirst.text);
+        const nextWordSecondNorm = normalizeWordToken(nxt.words[1]?.text ?? '');
+        if (
+          nextWordFirstNorm === curTextLastNorm &&
+          curWordLastNorm !== curTextLastNorm &&
+          nextWordSecondNorm === nextTextFirstNorm
+        ) {
+          const moved = nxt.words.shift()!;
+          cur.words.push(moved);
+          nxt.startMs = nxt.words[0]!.startMs;
+          cur.endMs = Math.min(nxt.startMs, Math.max(cur.endMs, moved.endMs));
+        } else {
+          break;
+        }
       }
     }
   }
   return lines;
 }
 
+const DANGLING_TRAILER_REGEX =
+  /^(?:it|me|him|her|them|us|you|up|out|off|on|in|down|back|away|over|now|too|though|again|here|there|yeah|aye|uh|oh|woah|ya|yuh)[.,!?…]*$/i;
+
 /**
- * Guard against upstream cross-line word leakage:
- * 1) Drops duplicate trailing word when it matches line N+1's opening word near the boundary.
- * 2) Repairs shifted opening words (including in already-cached serialized .LRC files)
- *    by moving the word back onto the start of line N+1 and updating both lines' bounds.
+ * Guard against upstream cross-line word leakage in BOTH directions:
+ * 1) Drops duplicate trailing/leading words at line boundaries.
+ * 2) Repairs shifted opening words (line N+1 opener stuck on end of line N).
+ * 3) Repairs shifted trailing words (line N final word leaked onto start of line N+1,
+ *    e.g. "Least somebody gon' take it, hate to waste" / "it Wasted, GTA love...").
  */
 function guardCrossLineBleed(lines: LyricLine[]): LyricLine[] {
+  // Determine whether this lyric sheet consistently capitalizes line openers
+  let nonEmptyCount = 0;
+  let capitalizedStartCount = 0;
+  for (const line of lines) {
+    const trimmed = line.text.trim();
+    if (!trimmed) continue;
+    nonEmptyCount++;
+    if (/^["'(“‘[]*[A-Z]/.test(trimmed)) capitalizedStartCount++;
+  }
+  const songCapitalizesLines = nonEmptyCount >= 2 && capitalizedStartCount / nonEmptyCount >= 0.6;
+
   for (let i = 0; i < lines.length - 1; i++) {
     const cur = lines[i]!;
     const nxt = lines[i + 1]!;
-    if (!cur.words || cur.words.length < 2) continue;
+
+    // Handle line-synced (no word array) spillover when the song capitalizes line starts
+    if ((!cur.words || cur.words.length === 0) && (!nxt.words || nxt.words.length === 0)) {
+      const curTokens = cur.text.trim().split(/\s+/).filter(Boolean);
+      const nxtTokens = nxt.text.trim().split(/\s+/).filter(Boolean);
+      if (curTokens.length >= 2 && nxtTokens.length >= 2) {
+        const prevLast = curTokens[curTokens.length - 1]!;
+        const first = nxtTokens[0]!;
+        const second = nxtTokens[1]!;
+        const curStartedUpper = /^["'(“‘[]*[A-Z]/.test(curTokens[0]!);
+        const secondIsTitleCase = /^["'(“‘[]*[A-Z][a-z]/.test(second);
+        if (
+          (songCapitalizesLines || DANGLING_TRAILER_REGEX.test(first)) &&
+          curStartedUpper &&
+          !/[.!?,;:—–]$/.test(prevLast) &&
+          /^[a-z][a-z''-]*[.,!?…]*$/.test(first) &&
+          secondIsTitleCase
+        ) {
+          curTokens.push(nxtTokens.shift()!);
+          cur.text = curTokens.join(' ');
+          nxt.text = nxtTokens.join(' ');
+        }
+      }
+      continue;
+    }
+
+    if (!cur.words || cur.words.length < 1) continue;
 
     const nextFirstWord = normalizeWordToken(
       nxt.words?.[0]?.text ?? nxt.text.trim().split(/\s+/)[0] ?? ''
@@ -207,7 +273,22 @@ function guardCrossLineBleed(lines: LyricLine[]): LyricLine[] {
       }
     }
 
-    // Detect shifted opening word moved onto end of previous line in cached .LRC
+    // Drop duplicate leading word on line N+1 if it echoes line N's last word immediately
+    if (nxt.words && nxt.words.length >= 2 && cur.words.length >= 1) {
+      const prevLast = cur.words[cur.words.length - 1]!;
+      const nextFirst = nxt.words[0]!;
+      if (
+        normalizeWordToken(prevLast.text) &&
+        normalizeWordToken(prevLast.text) === normalizeWordToken(nextFirst.text) &&
+        nextFirst.startMs <= prevLast.endMs + 80
+      ) {
+        nxt.words.shift();
+        nxt.text = nxt.words.map((w) => w.text).join(' ');
+        nxt.startMs = nxt.words[0]!.startMs;
+      }
+    }
+
+    // Direction 1: Detect shifted opening word moved onto end of previous line in cached .LRC
     if (cur.words.length >= 2 && nxt.words && nxt.words.length >= 1) {
       const nextFirst = nxt.words[0]!;
       const prev = cur.words[cur.words.length - 2]!;
@@ -226,6 +307,51 @@ function guardCrossLineBleed(lines: LyricLine[]): LyricLine[] {
         nxt.text = nxt.words.map((w) => w.text).join(' ');
         nxt.startMs = Math.min(nxt.startMs, last.startMs);
         cur.endMs = Math.min(cur.endMs, last.startMs);
+      }
+    }
+
+    // Direction 2: Detect trailing word of line N leaked onto the start of line N+1
+    // e.g. Line N: "Least somebody gon' take it, hate to waste"
+    //      Line N+1: "it Wasted, GTA love, bitches wasted"
+    if (cur.words.length >= 2 && nxt.words && nxt.words.length >= 2) {
+      const curFirst = cur.words[0]!;
+      const prevLast = cur.words[cur.words.length - 1]!;
+      const nextFirst = nxt.words[0]!;
+      const nextSecond = nxt.words[1]!;
+
+      const curStartedUpper = /^["'(“‘[]*[A-Z]/.test(curFirst.text);
+      const nextFirstLower = /^[a-z][a-z''-]*[.,!?…]*$/.test(nextFirst.text);
+      const nextSecondTitleCase = /^["'(“‘[]*[A-Z][a-z]/.test(nextSecond.text);
+      const nextSecondUpperAny = /^["'(“‘[]*[A-Z]/.test(nextSecond.text);
+      const gapPrevToFirst = nextFirst.startMs - prevLast.endMs;
+      const gapFirstToSecond = nextSecond.startMs - nextFirst.endMs;
+
+      const strongCaseSignal =
+        (songCapitalizesLines || curStartedUpper) &&
+        nextFirstLower &&
+        nextSecondTitleCase &&
+        !/[.!?—–]$/.test(prevLast.text);
+
+      const timingOrPunctSignal =
+        /[.!?…]$/.test(nextFirst.text) ||
+        (gapPrevToFirst <= 450 && (gapFirstToSecond >= 120 || nextSecond.startMs - nextFirst.startMs >= 280)) ||
+        (DANGLING_TRAILER_REGEX.test(nextFirst.text) && gapPrevToFirst <= 800);
+
+      const looksLikeShiftedTrailer =
+        (strongCaseSignal && (timingOrPunctSignal || gapPrevToFirst <= 650)) ||
+        (nextFirstLower &&
+          nextSecondUpperAny &&
+          !/[.!?,;:—–]$/.test(prevLast.text) &&
+          gapPrevToFirst <= 180 &&
+          gapFirstToSecond >= 240);
+
+      if (looksLikeShiftedTrailer) {
+        const moved = nxt.words.shift()!;
+        cur.words.push(moved);
+        cur.text = cur.words.map((w) => w.text).join(' ');
+        nxt.text = nxt.words.map((w) => w.text).join(' ');
+        nxt.startMs = nxt.words[0]!.startMs;
+        cur.endMs = Math.min(nxt.startMs, Math.max(cur.endMs, moved.endMs));
       }
     }
 

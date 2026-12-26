@@ -12,12 +12,14 @@ import { useGamesStore } from './stores/useGamesStore';
 import { useStemsStore } from './stores/useStemsStore';
 import { useAnalyzerStore } from './stores/useAnalyzerStore';
 import { usePinsStore } from './stores/usePinsStore';
+import { useShortcutsStore } from './stores/useShortcutsStore';
 import { useUIStore } from './stores/useUIStore';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useAdaptiveTheme } from './hooks/useAdaptiveTheme';
 import { useMprisSync } from './hooks/useMprisSync';
 import { configurePeriodicGc } from './utils/memoryManager';
 import { getEffectiveCoverUrl } from './utils/format';
+import { formatBackupAge, isBackupOverdue } from './utils/vaultBackup';
 import { vaultApi } from './utils/vaultBridge';
 import { SplashScreen } from './components/SplashScreen';
 import { AudioReactiveBackground } from './components/AudioReactiveBackground';
@@ -221,10 +223,38 @@ const MainWorkspace: React.FC = () => {
       useEqStore.getState().hydrate(),
       useStemsStore.getState().hydrate(),
       usePinsStore.getState().hydrate(),
+      useShortcutsStore.getState().hydrate(),
     ]).then(() => {
       const settingsState = useSettingsStore.getState();
       if (settingsState.resumeSessionOnLaunch && !usePlayerStore.getState().currentTrackId) {
         void usePlayerStore.getState().restorePlaybackSession(settingsState.autoPlayOnResume);
+      }
+
+      const trackCount = useLibraryStore.getState().tracks.length;
+      if (
+        trackCount > 0 &&
+        settingsState.autoBackupEnabled &&
+        isBackupOverdue(settingsState.lastBackupAt, settingsState.backupReminderDays)
+      ) {
+        useUIStore.getState().pushToast(
+          'Vault Backup Reminder',
+          `${formatBackupAge(settingsState.lastBackupAt)} · Schedule: every ${settingsState.backupReminderDays}d`,
+          'warning',
+          {
+            actionLabel: 'Backup Now',
+            onAction: () => {
+              void vaultApi.backup.export().then((res) => {
+                if (res.cancelled) return;
+                if (res.ok) {
+                  useSettingsStore.getState().markBackupCompleted();
+                  useUIStore.getState().pushToast('Backup Exported', res.filePath || 'Saved backup JSON', 'success');
+                } else {
+                  useUIStore.getState().pushToast('Backup Failed', res.error || 'Unknown error', 'error');
+                }
+              });
+            },
+          }
+        );
       }
     });
 

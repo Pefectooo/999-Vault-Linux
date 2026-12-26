@@ -119,6 +119,10 @@ export const KaraokeLineContent: React.FC<KaraokeLineContentProps> = React.memo(
     const wordScale = compact
       ? Math.min(1.07, karaoke.activeWordScale ?? 1.09)
       : (karaoke.activeWordScale ?? 1.09);
+    const align = karaoke.alignment ?? 'center';
+    const textAlignClass = align === 'left' ? 'text-left' : align === 'right' ? 'text-right' : 'text-center';
+    const flexJustify = align === 'left' ? 'flex-start' : align === 'right' ? 'flex-end' : 'center';
+    const gradAngle = karaoke.gradientAngleDeg ?? 90;
 
     // WORD, POP, SPOTLIGHT & BOUNCE Modes
     if (
@@ -153,13 +157,13 @@ export const KaraokeLineContent: React.FC<KaraokeLineContentProps> = React.memo(
 
       return (
         <span
-          className={`inline-flex flex-wrap gap-x-[0.26em] gap-y-[0.04em] justify-center text-center lyric-balance ${
+          className={`inline-flex flex-wrap gap-x-[0.26em] gap-y-[0.04em] ${textAlignClass} lyric-balance ${
             isHalo ? 'karaoke-halo-pulse' : ''
           }`}
           style={
             {
-              justifyContent: 'center',
-              textAlign: 'center',
+              justifyContent: flexJustify,
+              textAlign: align,
               '--kw-pending': isActive ? hexToRgba('#ffffff', 0.58) : karaoke.inactiveTextColor,
               '--kw-active': activeColor,
               '--kw-word': wordColor,
@@ -187,10 +191,10 @@ export const KaraokeLineContent: React.FC<KaraokeLineContentProps> = React.memo(
                     style={{
                       backgroundImage:
                         wordAnim === 'gradient-shift' || isChromatic
-                          ? `linear-gradient(90deg, ${wordColor} 0%, ${endStop} 55%, ${activeColor} 100%)`
+                          ? `linear-gradient(${gradAngle}deg, ${wordColor} 0%, ${endStop} 55%, ${activeColor} 100%)`
                           : wordColor === activeColor
-                            ? `linear-gradient(90deg, ${wordColor} 0%, color-mix(in srgb, ${activeColor} 78%, #ffffff) 100%)`
-                            : `linear-gradient(90deg, ${wordColor} 0%, ${activeColor} 100%)`,
+                            ? `linear-gradient(${gradAngle}deg, ${wordColor} 0%, color-mix(in srgb, ${activeColor} 78%, #ffffff) 100%)`
+                            : `linear-gradient(${gradAngle}deg, ${wordColor} 0%, ${activeColor} 100%)`,
                     }}
                   >
                     {w.text}
@@ -218,9 +222,10 @@ export const KaraokeLineContent: React.FC<KaraokeLineContentProps> = React.memo(
       const chars = Array.from(display || '♪');
       return (
         <span
-          className={`inline text-center lyric-balance ${isHalo ? 'karaoke-halo-pulse' : ''}`}
+          className={`inline ${textAlignClass} lyric-balance ${isHalo ? 'karaoke-halo-pulse' : ''}`}
           style={
             {
+              textAlign: align,
               '--kc-pending': isActive ? hexToRgba('#ffffff', 0.54) : karaoke.inactiveTextColor,
               '--kc-active': activeColor,
               '--kc-lead-shadow': karaoke.activeGlowPx > 0 ? `0 0 ${glowPx}px var(--karaoke-glow)` : 'none',
@@ -247,7 +252,7 @@ export const KaraokeLineContent: React.FC<KaraokeLineContentProps> = React.memo(
       karaoke.highlightEffect === 'gradient-wipe' ||
       isChromatic;
     return (
-      <span className={`relative inline-block text-center lyric-balance ${isHalo ? 'karaoke-halo-pulse' : ''}`}>
+      <span className={`relative inline-block ${textAlignClass} lyric-balance ${isHalo ? 'karaoke-halo-pulse' : ''}`} style={{ textAlign: align }}>
         <span
           style={{
             color: !isActive
@@ -267,8 +272,8 @@ export const KaraokeLineContent: React.FC<KaraokeLineContentProps> = React.memo(
             style={{
               opacity: isActive ? 1 : 0,
               backgroundImage: isChromatic
-                ? `linear-gradient(90deg, ${wordColor} 0%, #ffffff 50%, ${endStop} 100%)`
-                : `linear-gradient(90deg, ${wordColor} 0%, ${endStop} 100%)`,
+                ? `linear-gradient(${gradAngle}deg, ${wordColor} 0%, #ffffff 50%, ${endStop} 100%)`
+                : `linear-gradient(${gradAngle}deg, ${wordColor} 0%, ${endStop} 100%)`,
               filter:
                 isActive && karaoke.activeGlowPx > 2
                   ? `drop-shadow(0 0 ${Math.round(karaoke.activeGlowPx * (compact ? 0.45 : 0.6))}px var(--karaoke-glow))`
