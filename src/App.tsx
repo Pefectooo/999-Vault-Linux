@@ -33,6 +33,8 @@ import { TrackerView } from './components/TrackerView';
 import { SnippetsVault } from './components/SnippetsVault';
 import { RadioView } from './components/RadioView';
 import { GamesView } from './components/GamesView';
+import { GrailArenaView } from './components/GrailArenaView';
+import { ProgressionHudOverlay } from './components/ProgressionHudOverlay';
 import { PlaylistView } from './components/PlaylistView';
 import { SongInfoView } from './components/SongInfoView';
 import { StatsView } from './components/StatsView';
@@ -353,6 +355,7 @@ const MainWorkspace: React.FC = () => {
           {activeView === 'snippets' && <SnippetsVault />}
           {activeView === 'radio' && <RadioView />}
           {activeView === 'games' && <GamesView />}
+          {activeView === 'grail-arena' && <GrailArenaView />}
           {activeView === 'playlist' && <PlaylistView />}
           {activeView === 'song-info' && <SongInfoView />}
           {activeView === 'stats' && <StatsView />}
@@ -390,6 +393,7 @@ const MainWorkspace: React.FC = () => {
       <AnalyzerProgressPill />
       <HudToastPill />
       <ToastStack />
+      <ProgressionHudOverlay />
 
       {showSplash && <SplashScreen onFinish={dismissSplash} />}
     </div>

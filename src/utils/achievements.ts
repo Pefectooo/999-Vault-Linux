@@ -1,6 +1,8 @@
 import type {
   AchievementCategory,
+  AchievementRarity,
   AchievementTier,
+  ArenaModeStats,
   AudioTrack,
   DailyGameRecord,
   GameModeId,
@@ -8,8 +10,10 @@ import type {
   ModeGameStats,
   Playlist,
   VaultAchievement,
+  VaultArenaModeId,
 } from '../types';
 import { computeListeningStreaks, getLocalDateKey } from './statsHelpers';
+import { computeEraMasteryList, type EraMasteryInfo } from './xpEngine';
 
 export interface DailyGoalProgress {
   todaySec: number;
@@ -31,6 +35,16 @@ export interface AchievementExtras {
   savedQuotesCount?: number;
   claimedQuestsCount?: number;
   topGrailIds?: string[];
+  arenaStats?: Partial<Record<VaultArenaModeId, ArenaModeStats>>;
+  savedTournamentsCount?: number;
+  savedTierListsCount?: number;
+  prestigeLevel?: number;
+  shieldedDates?: string[];
+  dailyBoosterUsed?: boolean;
+  pinnedAchievementsCount?: number;
+  passportExportCount?: number;
+  dataExportCount?: number;
+  eraMasteryList?: EraMasteryInfo[];
 }
 
 export const ACHIEVEMENT_TIER_POINTS: Record<AchievementTier, number> = {
@@ -39,6 +53,27 @@ export const ACHIEVEMENT_TIER_POINTS: Record<AchievementTier, number> = {
   gold: 75,
   diamond: 150,
   legendary: 300,
+};
+
+export const ACHIEVEMENT_RARITY_POINTS: Record<AchievementRarity, number> = {
+  common: 15,
+  uncommon: 35,
+  rare: 75,
+  epic: 140,
+  legendary: 260,
+  mythic: 500,
+};
+
+export const ACHIEVEMENT_RARITY_META: Record<
+  AchievementRarity,
+  { label: string; color: string; order: number }
+> = {
+  common: { label: 'Common', color: '#94a3b8', order: 1 },
+  uncommon: { label: 'Uncommon', color: '#38bdf8', order: 2 },
+  rare: { label: 'Rare', color: '#34d399', order: 3 },
+  epic: { label: 'Epic', color: '#a78bfa', order: 4 },
+  legendary: { label: 'Legendary', color: '#f5b942', order: 5 },
+  mythic: { label: 'Mythic 999', color: '#f43f5e', order: 6 },
 };
 
 export interface AchievementSummary {
@@ -50,22 +85,107 @@ export interface AchievementSummary {
   rankTitle: string;
   nextRankTitle: string | null;
   nextRankPoints: number | null;
+  trophyDivision: string;
+  trophyDivisionAccent: string;
+  nextDivisionTitle: string | null;
+  nextDivisionPoints: number | null;
   byTier: Record<AchievementTier, { unlocked: number; total: number }>;
+  byRarity: Record<AchievementRarity, { unlocked: number; total: number }>;
   byCategory: Record<AchievementCategory, { unlocked: number; total: number }>;
   closestLocked: VaultAchievement[];
 }
 
-const VAULT_RANKS: Array<{ minPoints: number; title: string }> = [
-  { minPoints: 0, title: 'Vault Initiate' },
-  { minPoints: 150, title: 'Crate Digger' },
-  { minPoints: 400, title: 'Studio Regular' },
-  { minPoints: 800, title: 'Era Archivist' },
-  { minPoints: 1400, title: 'Session Engineer' },
-  { minPoints: 2200, title: 'Grail Hunter' },
-  { minPoints: 3200, title: '999 Virtuoso' },
-  { minPoints: 4500, title: 'Vault Master' },
-  { minPoints: 6000, title: '999 Immortal' },
+const VAULT_RANKS: Array<{ minPoints: number; title: string; accent: string }> = [
+  { minPoints: 0, title: 'Vault Initiate', accent: '#94a3b8' },
+  { minPoints: 200, title: 'Crate Digger', accent: '#60a5fa' },
+  { minPoints: 600, title: 'Studio Regular', accent: '#38bdf8' },
+  { minPoints: 1200, title: 'Era Archivist', accent: '#34d399' },
+  { minPoints: 2200, title: 'Session Engineer', accent: '#a78bfa' },
+  { minPoints: 3600, title: 'Grail Hunter', accent: '#f472b6' },
+  { minPoints: 5500, title: '999 Virtuoso', accent: '#fb923c' },
+  { minPoints: 8000, title: 'Vault Master', accent: '#facc15' },
+  { minPoints: 11000, title: 'Abyss Legend', accent: '#f43f5e' },
+  { minPoints: 15000, title: '999 Mythic Hall', accent: '#e879f9' },
 ];
+
+function tierToDefaultRarity(tier: AchievementTier): AchievementRarity {
+  switch (tier) {
+    case 'bronze':
+      return 'common';
+    case 'silver':
+      return 'uncommon';
+    case 'gold':
+      return 'rare';
+    case 'diamond':
+      return 'epic';
+    case 'legendary':
+      return 'legendary';
+  }
+}
+
+/**
+ * Maps core progressive achievement families to 5-step Tier I -> V chains.
+ */
+const CHAIN_REGISTRY: Record<
+  string,
+  { chainId: string; chainLabel: string; chainStep: number; chainTotal: number }
+> = {
+  // Verified Plays Chain (I..V)
+  'first-verified-play': { chainId: 'chain-plays', chainLabel: 'Verified Spins', chainStep: 1, chainTotal: 5 },
+  'twenty-five-plays': { chainId: 'chain-plays', chainLabel: 'Verified Spins', chainStep: 2, chainTotal: 5 },
+  'hundred-plays': { chainId: 'chain-plays', chainLabel: 'Verified Spins', chainStep: 3, chainTotal: 5 },
+  'five-hundred-plays': { chainId: 'chain-plays', chainLabel: 'Verified Spins', chainStep: 4, chainTotal: 5 },
+  'thousand-plays': { chainId: 'chain-plays', chainLabel: 'Verified Spins', chainStep: 5, chainTotal: 5 },
+
+  // Listening Hours Chain (I..V)
+  'ten-hours': { chainId: 'chain-hours', chainLabel: 'Listening Hours', chainStep: 1, chainTotal: 5 },
+  'fifty-hours': { chainId: 'chain-hours', chainLabel: 'Listening Hours', chainStep: 2, chainTotal: 5 },
+  'hundred-hours': { chainId: 'chain-hours', chainLabel: 'Listening Hours', chainStep: 3, chainTotal: 5 },
+  'two-fifty-hours': { chainId: 'chain-hours', chainLabel: 'Listening Hours', chainStep: 4, chainTotal: 5 },
+  'five-hundred-hours': { chainId: 'chain-hours', chainLabel: 'Listening Hours', chainStep: 5, chainTotal: 5 },
+
+  // Streak Chain (I..V)
+  'streak-3': { chainId: 'chain-streak', chainLabel: 'Listening Streak', chainStep: 1, chainTotal: 5 },
+  'streak-7': { chainId: 'chain-streak', chainLabel: 'Listening Streak', chainStep: 2, chainTotal: 5 },
+  'streak-14': { chainId: 'chain-streak', chainLabel: 'Listening Streak', chainStep: 3, chainTotal: 5 },
+  'streak-30': { chainId: 'chain-streak', chainLabel: 'Listening Streak', chainStep: 4, chainTotal: 5 },
+  'streak-99': { chainId: 'chain-streak', chainLabel: 'Listening Streak', chainStep: 5, chainTotal: 5 },
+
+  // Vaultle Wins Chain (I..V)
+  'vaultle-first-win': { chainId: 'chain-vaultle', chainLabel: '999 Vaultle Wins', chainStep: 1, chainTotal: 5 },
+  'vaultle-10-wins': { chainId: 'chain-vaultle', chainLabel: '999 Vaultle Wins', chainStep: 2, chainTotal: 5 },
+  'vaultle-25-wins': { chainId: 'chain-vaultle', chainLabel: '999 Vaultle Wins', chainStep: 3, chainTotal: 5 },
+  'vaultle-50-wins': { chainId: 'chain-vaultle', chainLabel: '999 Vaultle Wins', chainStep: 4, chainTotal: 5 },
+  'vaultle-100-wins': { chainId: 'chain-vaultle', chainLabel: '999 Vaultle Wins', chainStep: 5, chainTotal: 5 },
+
+  // Vault Arena Runs Chain (I..V)
+  'arena-first-run': { chainId: 'chain-arena', chainLabel: 'Vault Arena Runs', chainStep: 1, chainTotal: 5 },
+  'arena-10-runs': { chainId: 'chain-arena', chainLabel: 'Vault Arena Runs', chainStep: 2, chainTotal: 5 },
+  'arena-25-runs': { chainId: 'chain-arena', chainLabel: 'Vault Arena Runs', chainStep: 3, chainTotal: 5 },
+  'arena-60-runs': { chainId: 'chain-arena', chainLabel: 'Vault Arena Runs', chainStep: 4, chainTotal: 5 },
+  'arena-150-runs': { chainId: 'chain-arena', chainLabel: 'Vault Arena Runs', chainStep: 5, chainTotal: 5 },
+
+  // Era Mastery Peak Chain (I..V)
+  'mastery-era-lvl-5': { chainId: 'chain-era-mastery', chainLabel: 'Era Mastery Peak', chainStep: 1, chainTotal: 5 },
+  'mastery-era-lvl-15': { chainId: 'chain-era-mastery', chainLabel: 'Era Mastery Peak', chainStep: 2, chainTotal: 5 },
+  'mastery-era-lvl-25': { chainId: 'chain-era-mastery', chainLabel: 'Era Mastery Peak', chainStep: 3, chainTotal: 5 },
+  'mastery-era-lvl-40': { chainId: 'chain-era-mastery', chainLabel: 'Era Mastery Peak', chainStep: 4, chainTotal: 5 },
+  'mastery-era-lvl-50': { chainId: 'chain-era-mastery', chainLabel: 'Era Mastery Peak', chainStep: 5, chainTotal: 5 },
+
+  // Grail Tournaments Chain (I..V)
+  'arena-bracket-1': { chainId: 'chain-brackets', chainLabel: 'Grail Tournaments', chainStep: 1, chainTotal: 5 },
+  'arena-bracket-3': { chainId: 'chain-brackets', chainLabel: 'Grail Tournaments', chainStep: 2, chainTotal: 5 },
+  'arena-bracket-10': { chainId: 'chain-brackets', chainLabel: 'Grail Tournaments', chainStep: 3, chainTotal: 5 },
+  'arena-bracket-25': { chainId: 'chain-brackets', chainLabel: 'Grail Tournaments', chainStep: 4, chainTotal: 5 },
+  'arena-bracket-50': { chainId: 'chain-brackets', chainLabel: 'Grail Tournaments', chainStep: 5, chainTotal: 5 },
+
+  // Lyric Quote Collector Chain (I..V)
+  'social-quotes-1': { chainId: 'chain-quotes', chainLabel: 'Quote Archivist', chainStep: 1, chainTotal: 5 },
+  'social-quotes-5': { chainId: 'chain-quotes', chainLabel: 'Quote Archivist', chainStep: 2, chainTotal: 5 },
+  'social-quotes-15': { chainId: 'chain-quotes', chainLabel: 'Quote Archivist', chainStep: 3, chainTotal: 5 },
+  'social-quotes-30': { chainId: 'chain-quotes', chainLabel: 'Quote Archivist', chainStep: 4, chainTotal: 5 },
+  'social-quotes-50': { chainId: 'chain-quotes', chainLabel: 'Quote Archivist', chainStep: 5, chainTotal: 5 },
+};
 
 /**
  * Computes today's progress toward the user's daily listening goal, plus how many of the
@@ -116,30 +236,35 @@ function makeAch(
   target: number,
   formatLabel: (clamped: number, target: number) => string,
   unlockedOverride?: boolean,
-  secretMeta?: { secret: true; secretHint: string }
+  secretMeta?: { secret: true; secretHint: string },
+  rarityOverride?: AchievementRarity
 ): VaultAchievement {
   const safeTarget = Math.max(1, target);
   const clamped = Math.max(0, Math.min(rawProgress, safeTarget));
   const unlocked = unlockedOverride ?? rawProgress >= safeTarget;
+  const rarity = rarityOverride ?? tierToDefaultRarity(tier);
+  const chain = CHAIN_REGISTRY[id];
   return {
     id,
     title,
     description,
     category,
     tier,
-    points: ACHIEVEMENT_TIER_POINTS[tier],
+    rarity,
+    points: ACHIEVEMENT_RARITY_POINTS[rarity],
     unlocked,
     progress: clamped,
     target: safeTarget,
     progressLabel: formatLabel(clamped, safeTarget),
     ...(secretMeta ? { secret: true, secretHint: secretMeta.secretHint } : {}),
+    ...(chain ? chain : {}),
   };
 }
 
 /**
- * Evaluates 84 real verified achievements (including 12 Secret Trophies) derived purely
- * from local Vault library, playlists, Vaultle game records, quests, quote cards, and
- * anti-cheat verified listening stats.
+ * Evaluates 136 real verified achievements (across 10 categories including 25 Secret Trophies,
+ * 6-grade Rarity up to Mythic 999, and multi-tier I->V chains) derived purely from local Vault
+ * library, playlists, Vaultle, Vault Arena, Grail Brackets, Era Mastery, Prestige, and stats.
  */
 export function computeVaultAchievements(
   stats: Pick<
@@ -155,7 +280,11 @@ export function computeVaultAchievements(
   tracks: AudioTrack[],
   extras?: AchievementExtras
 ): VaultAchievement[] {
-  const { longestStreak } = computeListeningStreaks(stats.dailyActivity);
+  const { longestStreak } = computeListeningStreaks(
+    stats.dailyActivity,
+    new Date(),
+    extras?.shieldedDates ?? []
+  );
   const totalMinutes = Math.floor((stats.totalSeconds || 0) / 60);
   const totalHours = Math.round((stats.totalSeconds / 3600) * 10) / 10;
   const totalPlays = stats.totalPlays || 0;
@@ -323,6 +452,52 @@ export function computeVaultAchievements(
   const savedQuotesCount = extras?.savedQuotesCount ?? 0;
   const claimedQuestsCount = extras?.claimedQuestsCount ?? 0;
   const topGrailsCount = extras?.topGrailIds?.length ?? 0;
+
+  // Vault Arena, Brackets, Tiers, Mastery, Prestige, Social & Exports metrics
+  const arenaStats = extras?.arenaStats;
+  const lyricFillStats = arenaStats?.['lyric-fill'];
+  const eraClashStats = arenaStats?.['era-clash'];
+  const speedBlitzStats = arenaStats?.['speed-blitz'];
+  const arenaTotalPlayed =
+    (lyricFillStats?.gamesPlayed ?? 0) +
+    (eraClashStats?.gamesPlayed ?? 0) +
+    (speedBlitzStats?.gamesPlayed ?? 0);
+  const arenaBestCombo = Math.max(
+    lyricFillStats?.bestCombo ?? 0,
+    eraClashStats?.bestCombo ?? 0,
+    speedBlitzStats?.bestCombo ?? 0
+  );
+  const arenaModesPlayed = [lyricFillStats, eraClashStats, speedBlitzStats].filter(
+    (s) => (s?.gamesPlayed ?? 0) > 0
+  ).length;
+  const blitzHighScore = speedBlitzStats?.highScore ?? 0;
+  const lyricFillWins = lyricFillStats?.gamesWon ?? 0;
+  const eraClashWins = eraClashStats?.gamesWon ?? 0;
+
+  const savedTournamentsCount = extras?.savedTournamentsCount ?? 0;
+  const savedTierListsCount = extras?.savedTierListsCount ?? 0;
+  const prestigeLevel = extras?.prestigeLevel ?? 0;
+  const shieldedCount = extras?.shieldedDates?.length ?? 0;
+  const dailyBoosterUsed = extras?.dailyBoosterUsed ? 1 : 0;
+  const pinnedAchievementsCount = extras?.pinnedAchievementsCount ?? 0;
+  const passportExportCount = extras?.passportExportCount ?? 0;
+  const dataExportCount = extras?.dataExportCount ?? 0;
+
+  const eraMasteryList =
+    extras?.eraMasteryList ??
+    computeEraMasteryList({
+      tracks,
+      eraSeconds: stats.eraSeconds,
+      trackPlays: stats.trackPlays,
+      topGrailIds: extras?.topGrailIds,
+    });
+  const maxEraMasteryLevel = eraMasteryList.reduce((max, e) => (e.level > max ? e.level : max), 1);
+  const erasMastery10Plus = eraMasteryList.filter((e) => e.level >= 10).length;
+  const erasMastery25Plus = eraMasteryList.filter((e) => e.level >= 25).length;
+  const erasMastery50Count = eraMasteryList.filter((e) => e.level >= 50).length;
+  const sumEraMasteryLevels = eraMasteryList.reduce((sum, e) => sum + e.level, 0);
+  const allVaultleAndArenaModesPlayed =
+    (vaultleModesWon >= 4 ? 4 : vaultleModesWon) + arenaModesPlayed;
 
   return [
     // ── LISTENING (15) ───────────────────────────────────────────────────────
@@ -1206,12 +1381,579 @@ export function computeVaultAchievements(
       undefined,
       { secret: true, secretHint: 'Dedicate a quarter of a full day to non-stop 999 playback.' }
     ),
+
+    // ── VAULT ARENA & BRACKETS (15) ──────────────────────────────────────────
+    makeAch(
+      'arena-first-run',
+      'Arena Debut I',
+      'Complete your first mini-game run in the 999 Vault Arena.',
+      'arena',
+      'bronze',
+      arenaTotalPlayed,
+      1,
+      (c, t) => `${c} / ${t} run`
+    ),
+    makeAch(
+      'arena-10-runs',
+      'Arena Challenger II',
+      'Complete 10 total runs across Vault Arena mini-games.',
+      'arena',
+      'silver',
+      arenaTotalPlayed,
+      10,
+      (c, t) => `${c} / ${t} runs`
+    ),
+    makeAch(
+      'arena-25-runs',
+      'Arena Veteran III',
+      'Complete 25 total runs across Vault Arena mini-games.',
+      'arena',
+      'gold',
+      arenaTotalPlayed,
+      25,
+      (c, t) => `${c} / ${t} runs`
+    ),
+    makeAch(
+      'arena-60-runs',
+      'Arena Gladiators IV',
+      'Complete 60 total runs across Vault Arena mini-games.',
+      'arena',
+      'diamond',
+      arenaTotalPlayed,
+      60,
+      (c, t) => `${c} / ${t} runs`
+    ),
+    makeAch(
+      'arena-150-runs',
+      'Arena Immortal V',
+      'Complete 150 total runs across Vault Arena mini-games.',
+      'arena',
+      'legendary',
+      arenaTotalPlayed,
+      150,
+      (c, t) => `${c} / ${t} runs`,
+      undefined,
+      undefined,
+      'mythic'
+    ),
+    makeAch(
+      'arena-lyric-fill-5',
+      'Bar Finisher',
+      'Win 5 rounds of Lyric Fill in the Vault Arena.',
+      'arena',
+      'silver',
+      lyricFillWins,
+      5,
+      (c, t) => `${c} / ${t} Lyric Fill wins`
+    ),
+    makeAch(
+      'arena-era-clash-5',
+      'Timeline Tactician',
+      'Win 5 runs of Era Clash in the Vault Arena.',
+      'arena',
+      'silver',
+      eraClashWins,
+      5,
+      (c, t) => `${c} / ${t} Era Clash wins`
+    ),
+    makeAch(
+      'arena-blitz-500',
+      'Speed Demon',
+      'Score 500+ points in a single 60-second Speed Blitz run.',
+      'arena',
+      'gold',
+      blitzHighScore,
+      500,
+      (c, t) => `${c} / ${t} Blitz pts`
+    ),
+    makeAch(
+      'arena-blitz-1500',
+      '999 Hyperdrive',
+      'Score 1,500+ points in a single 60-second Speed Blitz run.',
+      'arena',
+      'diamond',
+      blitzHighScore,
+      1500,
+      (c, t) => `${c} / ${t} Blitz pts`
+    ),
+    makeAch(
+      'arena-combo-10',
+      'Untouchable Combo',
+      'Chain a 10+ correct answer combo in any Vault Arena mode.',
+      'arena',
+      'gold',
+      arenaBestCombo,
+      10,
+      (c, t) => `${c} / ${t} combo`
+    ),
+    makeAch(
+      'arena-bracket-1',
+      'Grail Judge I',
+      'Crown your first champion in a 1v1 Grail Tournament.',
+      'arena',
+      'bronze',
+      savedTournamentsCount,
+      1,
+      (c, t) => `${c} / ${t} bracket`
+    ),
+    makeAch(
+      'arena-bracket-3',
+      'Bracket Host II',
+      'Complete 3 full 1v1 Grail Tournaments.',
+      'arena',
+      'silver',
+      savedTournamentsCount,
+      3,
+      (c, t) => `${c} / ${t} brackets`
+    ),
+    makeAch(
+      'arena-bracket-10',
+      'Championship Curator III',
+      'Complete 10 full 1v1 Grail Tournaments.',
+      'arena',
+      'gold',
+      savedTournamentsCount,
+      10,
+      (c, t) => `${c} / ${t} brackets`
+    ),
+    makeAch(
+      'arena-bracket-25',
+      'Grand Arbiter IV',
+      'Complete 25 full 1v1 Grail Tournaments.',
+      'arena',
+      'diamond',
+      savedTournamentsCount,
+      25,
+      (c, t) => `${c} / ${t} brackets`
+    ),
+    makeAch(
+      'arena-bracket-50',
+      'Sovereign of Brackets V',
+      'Complete 50 full 1v1 Grail Tournaments.',
+      'arena',
+      'legendary',
+      savedTournamentsCount,
+      50,
+      (c, t) => `${c} / ${t} brackets`
+    ),
+
+    // ── ERA MASTERY & PRESTIGE (12) ──────────────────────────────────────────
+    makeAch(
+      'mastery-era-lvl-5',
+      'Era Apprentice I',
+      'Reach Era Mastery Level 5 in any Juice WRLD era.',
+      'mastery',
+      'bronze',
+      maxEraMasteryLevel,
+      5,
+      (c, t) => `Lv ${c} / ${t}`
+    ),
+    makeAch(
+      'mastery-era-lvl-15',
+      'Era Devotee II',
+      'Reach Era Mastery Level 15 in any Juice WRLD era.',
+      'mastery',
+      'silver',
+      maxEraMasteryLevel,
+      15,
+      (c, t) => `Lv ${c} / ${t}`
+    ),
+    makeAch(
+      'mastery-era-lvl-25',
+      'Era Virtuoso III',
+      'Reach Era Mastery Level 25 in any Juice WRLD era.',
+      'mastery',
+      'gold',
+      maxEraMasteryLevel,
+      25,
+      (c, t) => `Lv ${c} / ${t}`
+    ),
+    makeAch(
+      'mastery-era-lvl-40',
+      'Era Specialist IV',
+      'Reach Era Mastery Level 40 in any Juice WRLD era.',
+      'mastery',
+      'diamond',
+      maxEraMasteryLevel,
+      40,
+      (c, t) => `Lv ${c} / ${t}`
+    ),
+    makeAch(
+      'mastery-era-lvl-50',
+      '999 Era Sovereign V',
+      'Max out Era Mastery to Level 50 in any Juice WRLD era.',
+      'mastery',
+      'legendary',
+      maxEraMasteryLevel,
+      50,
+      (c, t) => `Lv ${c} / ${t}`,
+      undefined,
+      undefined,
+      'mythic'
+    ),
+    makeAch(
+      'mastery-3-eras-10',
+      'Tri-Era Archivist',
+      'Reach Era Mastery Level 10+ across 3 different eras.',
+      'mastery',
+      'gold',
+      erasMastery10Plus,
+      3,
+      (c, t) => `${c} / ${t} eras Lv 10+`
+    ),
+    makeAch(
+      'mastery-6-eras-10',
+      'Hex-Era Scholar',
+      'Reach Era Mastery Level 10+ across 6 different eras.',
+      'mastery',
+      'diamond',
+      erasMastery10Plus,
+      6,
+      (c, t) => `${c} / ${t} eras Lv 10+`
+    ),
+    makeAch(
+      'mastery-3-eras-25',
+      'Mastery Pantheon',
+      'Reach Era Mastery Level 25+ across 3 different eras.',
+      'mastery',
+      'legendary',
+      erasMastery25Plus,
+      3,
+      (c, t) => `${c} / ${t} eras Lv 25+`
+    ),
+    makeAch(
+      'mastery-total-100',
+      'Centurion of Eras',
+      'Accumulate 100 combined Era Mastery levels across all 12 eras.',
+      'mastery',
+      'gold',
+      sumEraMasteryLevels,
+      100,
+      (c, t) => `${c} / ${t} total era lvls`
+    ),
+    makeAch(
+      'mastery-prestige-1',
+      '999 Ascension I',
+      'Ascend to Prestige Tier I in the 999 Vault.',
+      'mastery',
+      'diamond',
+      prestigeLevel,
+      1,
+      (c, t) => `Ascension ${c} / ${t}`
+    ),
+    makeAch(
+      'mastery-prestige-3',
+      '999 Ascension III',
+      'Ascend to Prestige Tier III for a permanent 1.30x multiplier.',
+      'mastery',
+      'legendary',
+      prestigeLevel,
+      3,
+      (c, t) => `Ascension ${c} / ${t}`
+    ),
+    makeAch(
+      'mastery-prestige-10',
+      'Ascended Immortal X',
+      'Reach maximum Prestige Ascension X in 999 Vault.',
+      'mastery',
+      'legendary',
+      prestigeLevel,
+      10,
+      (c, t) => `Ascension ${c} / ${t}`,
+      undefined,
+      undefined,
+      'mythic'
+    ),
+
+    // ── SOCIAL, PROFILE & EXPORTS (12) ───────────────────────────────────────
+    makeAch(
+      'social-quotes-1',
+      'First Verse Framed I',
+      'Save your first Karaoke Lyric Quote Card to your profile.',
+      'social',
+      'bronze',
+      savedQuotesCount,
+      1,
+      (c, t) => `${c} / ${t} quote`
+    ),
+    makeAch(
+      'social-quotes-5',
+      'Verse Collector II',
+      'Save 5 Karaoke Lyric Quote Cards to your gallery.',
+      'social',
+      'silver',
+      savedQuotesCount,
+      5,
+      (c, t) => `${c} / ${t} quotes`
+    ),
+    makeAch(
+      'social-quotes-15',
+      'Lyric Anthology III',
+      'Save 15 Karaoke Lyric Quote Cards to your gallery.',
+      'social',
+      'gold',
+      savedQuotesCount,
+      15,
+      (c, t) => `${c} / ${t} quotes`
+    ),
+    makeAch(
+      'social-quotes-30',
+      'Poetic Archive IV',
+      'Save 30 Karaoke Lyric Quote Cards to your gallery.',
+      'social',
+      'diamond',
+      savedQuotesCount,
+      30,
+      (c, t) => `${c} / ${t} quotes`
+    ),
+    makeAch(
+      'social-quotes-50',
+      'Living Lyric Book V',
+      'Save 50 Karaoke Lyric Quote Cards to your gallery.',
+      'social',
+      'legendary',
+      savedQuotesCount,
+      50,
+      (c, t) => `${c} / ${t} quotes`
+    ),
+    makeAch(
+      'social-tierlist-1',
+      'Tier Architect',
+      'Create and save your first custom track Tier List.',
+      'social',
+      'bronze',
+      savedTierListsCount,
+      1,
+      (c, t) => `${c} / ${t} tier list`
+    ),
+    makeAch(
+      'social-tierlist-5',
+      'Rankings Syndicate',
+      'Create and save 5 custom track Tier Lists.',
+      'social',
+      'gold',
+      savedTierListsCount,
+      5,
+      (c, t) => `${c} / ${t} tier lists`
+    ),
+    makeAch(
+      'social-pinned-6',
+      'Badge Showcase',
+      'Pin a full display of 6 unlocked trophies on your profile.',
+      'social',
+      'silver',
+      pinnedAchievementsCount,
+      6,
+      (c, t) => `${c} / ${t} pinned badges`
+    ),
+    makeAch(
+      'social-passport-1',
+      'Vault Passport Issued',
+      'Export your 999 Collector Passport PNG card.',
+      'social',
+      'bronze',
+      passportExportCount,
+      1,
+      (c, t) => `${c} / ${t} export`
+    ),
+    makeAch(
+      'social-data-export-1',
+      'Data Archivist',
+      'Export your Vault statistics or collection to JSON or CSV.',
+      'social',
+      'bronze',
+      dataExportCount,
+      1,
+      (c, t) => `${c} / ${t} export`
+    ),
+    makeAch(
+      'social-overdrive-1',
+      'Overdrive Activated',
+      'Activate your Daily 2x XP Overdrive Booster.',
+      'social',
+      'bronze',
+      dailyBoosterUsed,
+      1,
+      (c, t) => `${c} / ${t} activation`
+    ),
+    makeAch(
+      'social-shield-1',
+      'Streak Guardian',
+      'Protect a listening streak using your Weekly Streak Shield.',
+      'social',
+      'silver',
+      shieldedCount,
+      1,
+      (c, t) => `${c} / ${t} shield used`
+    ),
+
+    // ── 13 ADDITIONAL SECRET TROPHIES (TOTAL 25 SECRETS) ─────────────────────
+    makeAch(
+      'secret-arena-trifecta',
+      'Arena Trifecta',
+      'Play all 3 Vault Arena mini-games (Lyric Fill, Era Clash, and Speed Blitz).',
+      'secret',
+      'silver',
+      arenaModesPlayed,
+      3,
+      (c, t) => `${c} / ${t} arena modes`,
+      undefined,
+      { secret: true, secretHint: 'Step into all three wings of the Vault Arena at least once.' }
+    ),
+    makeAch(
+      'secret-blitz-unbroken',
+      'Lightning Reflexes',
+      'Reach a 15+ uninterrupted combo streak inside Vault Arena.',
+      'secret',
+      'diamond',
+      arenaBestCombo,
+      15,
+      (c, t) => `${c} / ${t} combo`,
+      undefined,
+      { secret: true, secretHint: 'Answer fifteen times in a row without a single miss.' }
+    ),
+    makeAch(
+      'secret-all-games-grandmaster',
+      '7-Mode Grandmaster',
+      'Play and conquer all 4 Vaultle modes plus all 3 Vault Arena modes.',
+      'secret',
+      'legendary',
+      allVaultleAndArenaModesPlayed,
+      7,
+      (c, t) => `${c} / ${t} modes`,
+      undefined,
+      { secret: true, secretHint: 'Leave your mark across every game mode in the entire Vault.' }
+    ),
+    makeAch(
+      'secret-double-sovereign',
+      'Twin Era Sovereigns',
+      'Reach Level 50 Era Mastery in at least 2 distinct Juice WRLD eras.',
+      'secret',
+      'legendary',
+      erasMastery50Count,
+      2,
+      (c, t) => `${c} / ${t} maxed eras`,
+      undefined,
+      { secret: true, secretHint: 'Push two entire chapters of the discography to absolute mastery.' },
+      'mythic'
+    ),
+    makeAch(
+      'secret-quest-titan',
+      'Fifty Quests Claimed',
+      'Claim XP from 50 Daily or Weekly Vault Quests.',
+      'secret',
+      'diamond',
+      claimedQuestsCount,
+      50,
+      (c, t) => `${c} / ${t} quests`,
+      undefined,
+      { secret: true, secretHint: 'Make claiming Vault challenges an unbreakable ritual.' }
+    ),
+    makeAch(
+      'secret-five-star-vault',
+      'Golden Ears',
+      'Award 5-star ratings to 25 tracks in your Vault.',
+      'secret',
+      'gold',
+      fiveStarCount,
+      25,
+      (c, t) => `${c} / ${t} 5-star tracks`,
+      undefined,
+      { secret: true, secretHint: 'Hand out twenty-five perfect five-star crowns.' }
+    ),
+    makeAch(
+      'secret-producer-encyclopedia',
+      'Studio Credits Savant',
+      'Log verified plays across 25 different producers.',
+      'secret',
+      'gold',
+      distinctProducersPlayed,
+      25,
+      (c, t) => `${c} / ${t} producers`,
+      undefined,
+      { secret: true, secretHint: 'Explore beats crafted by twenty-five different producers.' }
+    ),
+    makeAch(
+      'secret-weekend-warrior',
+      'Weekend 999 Ritual',
+      'Complete 100 verified plays on Saturdays and Sundays.',
+      'secret',
+      'gold',
+      weekendPlays,
+      100,
+      (c, t) => `${c} / ${t} weekend plays`,
+      undefined,
+      { secret: true, secretHint: 'Turn weekends into marathon Vault listening sessions.' }
+    ),
+    makeAch(
+      'secret-sunrise-devotion',
+      'Dawn Patrol',
+      'Complete 25 verified plays between 5:00 AM and 9:00 AM.',
+      'secret',
+      'silver',
+      earlyMorningPlays,
+      25,
+      (c, t) => `${c} / ${t} morning plays`,
+      undefined,
+      { secret: true, secretHint: 'Start twenty-five mornings with Juice before 9 AM.' }
+    ),
+    makeAch(
+      'secret-vault-marathon-1000-min',
+      '999 Minutes Logged',
+      'Cross 999 verified minutes of local playback.',
+      'secret',
+      'gold',
+      totalMinutes,
+      999,
+      (c, t) => `${c} / ${t} min`,
+      undefined,
+      { secret: true, secretHint: 'Hit the iconic three-digit number in verified listening minutes.' }
+    ),
+    makeAch(
+      'secret-bracket-and-tier-master',
+      'Curator Supreme',
+      'Complete a Grail Tournament, save a Tier List, and export a Collector Passport.',
+      'secret',
+      'gold',
+      (savedTournamentsCount > 0 ? 1 : 0) +
+        (savedTierListsCount > 0 ? 1 : 0) +
+        (passportExportCount > 0 ? 1 : 0),
+      3,
+      (c, t) => `${c} / ${t} curator milestones`,
+      savedTournamentsCount > 0 && savedTierListsCount > 0 && passportExportCount > 0,
+      { secret: true, secretHint: 'Crown a bracket champion, rank a tier board, and stamp your passport.' }
+    ),
+    makeAch(
+      'secret-shield-veteran',
+      'Ironclad Streak',
+      'Use Weekly Streak Shields 4 times to preserve long-term momentum.',
+      'secret',
+      'gold',
+      shieldedCount,
+      4,
+      (c, t) => `${c} / ${t} shields`,
+      undefined,
+      { secret: true, secretHint: 'Rely on your weekly shield four times to keep the flame alive.' }
+    ),
+    makeAch(
+      'secret-999-mythic-soul',
+      '999 Mythic Soul',
+      'Log 999 verified plays AND ascend to at least Prestige Tier I.',
+      'secret',
+      'legendary',
+      totalPlays >= 999 && prestigeLevel >= 1 ? 2 : (totalPlays >= 999 ? 1 : 0) + (prestigeLevel >= 1 ? 1 : 0),
+      2,
+      (c, t) => `${c} / ${t} mythic conditions`,
+      totalPlays >= 999 && prestigeLevel >= 1,
+      { secret: true, secretHint: 'Reach 999 verified plays and transcend into Ascension.' },
+      'mythic'
+    ),
   ];
 }
 
 /**
- * Summarizes achievement completion, trophy XP score, rank progression, tier breakdown,
- * and closest locked non-secret milestones.
+ * Summarizes achievement completion, trophy XP score, rank & division progression,
+ * tier/rarity/category breakdowns, and closest locked non-secret milestones.
  */
 export function summarizeVaultAchievements(achievements: VaultAchievement[]): AchievementSummary {
   const byTier: Record<AchievementTier, { unlocked: number; total: number }> = {
@@ -1221,6 +1963,14 @@ export function summarizeVaultAchievements(achievements: VaultAchievement[]): Ac
     diamond: { unlocked: 0, total: 0 },
     legendary: { unlocked: 0, total: 0 },
   };
+  const byRarity: Record<AchievementRarity, { unlocked: number; total: number }> = {
+    common: { unlocked: 0, total: 0 },
+    uncommon: { unlocked: 0, total: 0 },
+    rare: { unlocked: 0, total: 0 },
+    epic: { unlocked: 0, total: 0 },
+    legendary: { unlocked: 0, total: 0 },
+    mythic: { unlocked: 0, total: 0 },
+  };
   const byCategory: Record<AchievementCategory, { unlocked: number; total: number }> = {
     listening: { unlocked: 0, total: 0 },
     streak: { unlocked: 0, total: 0 },
@@ -1228,6 +1978,9 @@ export function summarizeVaultAchievements(achievements: VaultAchievement[]): Ac
     eras: { unlocked: 0, total: 0 },
     studio: { unlocked: 0, total: 0 },
     vaultle: { unlocked: 0, total: 0 },
+    arena: { unlocked: 0, total: 0 },
+    mastery: { unlocked: 0, total: 0 },
+    social: { unlocked: 0, total: 0 },
     secret: { unlocked: 0, total: 0 },
   };
 
@@ -1238,11 +1991,13 @@ export function summarizeVaultAchievements(achievements: VaultAchievement[]): Ac
   for (const ach of achievements) {
     maxPoints += ach.points;
     byTier[ach.tier].total += 1;
+    byRarity[ach.rarity].total += 1;
     byCategory[ach.category].total += 1;
     if (ach.unlocked) {
       unlocked += 1;
       earnedPoints += ach.points;
       byTier[ach.tier].unlocked += 1;
+      byRarity[ach.rarity].unlocked += 1;
       byCategory[ach.category].unlocked += 1;
     }
   }
@@ -1276,7 +2031,12 @@ export function summarizeVaultAchievements(achievements: VaultAchievement[]): Ac
     rankTitle: currentRank.title,
     nextRankTitle: nextRank?.title ?? null,
     nextRankPoints: nextRank?.minPoints ?? null,
+    trophyDivision: currentRank.title,
+    trophyDivisionAccent: currentRank.accent,
+    nextDivisionTitle: nextRank?.title ?? null,
+    nextDivisionPoints: nextRank?.minPoints ?? null,
     byTier,
+    byRarity,
     byCategory,
     closestLocked,
   };

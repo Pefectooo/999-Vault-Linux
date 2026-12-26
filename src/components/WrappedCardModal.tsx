@@ -179,7 +179,27 @@ export const WrappedCardModal: React.FC<WrappedCardModalProps> = ({
     ]
   );
 
-  const streaks = useMemo(() => computeListeningStreaks(dailyActivity), [dailyActivity]);
+  const dailyGoalMinutes = useStatsStore((s) => s.dailyGoalMinutes);
+  const playlists = usePlaylistStore((s) => s.playlists);
+  const gameStats = useGamesStore((s) => s.stats);
+  const dailyRecords = useGamesStore((s) => s.dailyRecords);
+  const claimedQuestIds = useXpStore((s) => s.claimedQuestIds);
+  const savedQuotes = useXpStore((s) => s.savedQuotes);
+  const topGrailIds = useXpStore((s) => s.topGrailIds);
+  const streakShieldDates = useXpStore((s) => s.streakShieldDates);
+  const arenaStats = useXpStore((s) => s.arenaStats);
+  const savedTournaments = useXpStore((s) => s.savedTournaments);
+  const savedTierLists = useXpStore((s) => s.savedTierLists);
+  const prestigeLevel = useXpStore((s) => s.prestigeLevel);
+  const dailyBoosterLastDateKey = useXpStore((s) => s.dailyBoosterLastDateKey);
+  const pinnedAchievementIds = useXpStore((s) => s.pinnedAchievementIds);
+  const passportExportCount = useXpStore((s) => s.passportExportCount);
+  const dataExportCount = useXpStore((s) => s.dataExportCount);
+
+  const streaks = useMemo(
+    () => computeListeningStreaks(dailyActivity, undefined, streakShieldDates),
+    [dailyActivity, streakShieldDates]
+  );
   const clockStats = useMemo(
     () => computeListeningClock(rangeStats.filteredLog),
     [rangeStats.filteredLog]
@@ -200,14 +220,6 @@ export const WrappedCardModal: React.FC<WrappedCardModalProps> = ({
       }),
     [clockStats, statusPlays, rangeStats.totalPlays, sonic]
   );
-
-  const dailyGoalMinutes = useStatsStore((s) => s.dailyGoalMinutes);
-  const playlists = usePlaylistStore((s) => s.playlists);
-  const gameStats = useGamesStore((s) => s.stats);
-  const dailyRecords = useGamesStore((s) => s.dailyRecords);
-  const claimedQuestIds = useXpStore((s) => s.claimedQuestIds);
-  const savedQuotes = useXpStore((s) => s.savedQuotes);
-  const topGrailIds = useXpStore((s) => s.topGrailIds);
 
   const achievements = useMemo(
     () =>
@@ -233,6 +245,15 @@ export const WrappedCardModal: React.FC<WrappedCardModalProps> = ({
           savedQuotesCount: savedQuotes.length,
           claimedQuestsCount: Object.keys(claimedQuestIds).length,
           topGrailIds,
+          arenaStats,
+          savedTournamentsCount: savedTournaments.length,
+          savedTierListsCount: savedTierLists.length,
+          prestigeLevel,
+          shieldedDates: streakShieldDates,
+          dailyBoosterUsed: Boolean(dailyBoosterLastDateKey),
+          pinnedAchievementsCount: pinnedAchievementIds.length,
+          passportExportCount,
+          dataExportCount,
         }
       ),
     [
@@ -252,6 +273,15 @@ export const WrappedCardModal: React.FC<WrappedCardModalProps> = ({
       savedQuotes.length,
       claimedQuestIds,
       topGrailIds,
+      arenaStats,
+      savedTournaments.length,
+      savedTierLists.length,
+      prestigeLevel,
+      streakShieldDates,
+      dailyBoosterLastDateKey,
+      pinnedAchievementIds.length,
+      passportExportCount,
+      dataExportCount,
     ]
   );
 

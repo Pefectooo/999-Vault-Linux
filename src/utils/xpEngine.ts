@@ -1,4 +1,5 @@
 import type {
+  ArenaModeStats,
   AudioTrack,
   DailyGameRecord,
   GameModeId,
@@ -6,9 +7,12 @@ import type {
   ModeGameStats,
   Playlist,
   SavedLyricQuote,
+  UnlockableItem,
+  VaultArenaModeId,
   VaultQuest,
   VerifiedPlayEntry,
 } from '../types';
+import { ERA_STATIONS } from '../constants/eras';
 import { computeListeningStreaks, getLocalDateKey } from './statsHelpers';
 
 export interface CollectorRankDef {
@@ -111,13 +115,39 @@ export function computeStreakMultiplier(currentStreak: number): number {
   return Math.round((1 + bonus) * 100) / 100;
 }
 
+export const PRESTIGE_MIN_LEVEL = 100;
+export const MAX_PRESTIGE_LEVEL = 10;
+export const PRESTIGE_ROMAN = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'] as const;
+
+/**
+ * Permanent +10% Prestige XP multiplier per Ascension tier (Ascension I = 1.10x .. X = 2.00x).
+ */
+export function computePrestigeMultiplier(prestigeLevel: number): number {
+  const safe = Math.max(0, Math.min(MAX_PRESTIGE_LEVEL, Math.floor(prestigeLevel || 0)));
+  return Math.round((1 + safe * 0.1) * 100) / 100;
+}
+
+/**
+ * Session Combo Multiplier: consecutive verified plays in a listening session ramp XP:
+ * 0-2 plays = 1.00x, 3-5 plays = 1.10x, 6-9 plays = 1.20x, 10+ plays = 1.35x.
+ */
+export function computeSessionComboMultiplier(sessionComboCount: number): number {
+  const safe = Math.max(0, Math.floor(sessionComboCount || 0));
+  if (safe >= 10) return 1.35;
+  if (safe >= 6) return 1.2;
+  if (safe >= 3) return 1.1;
+  return 1.0;
+}
+
 export type XpBreakdownBucketId =
   | 'listening'
   | 'vaultle'
+  | 'arena'
   | 'quests-goals'
   | 'curation'
   | 'trophies'
-  | 'streak-bonus';
+  | 'streak-bonus'
+  | 'prestige-bonus';
 
 export interface XpBreakdownItem {
   id: XpBreakdownBucketId;
@@ -133,6 +163,11 @@ export interface UnifiedXpSummary {
   currentStreak: number;
   longestStreak: number;
   streakMultiplier: number;
+  prestigeLevel: number;
+  prestigeRoman: string;
+  prestigeMultiplier: number;
+  canAscend: boolean;
+  nextAscensionLevelReq: number | null;
   sources: XpBreakdownItem[];
 }
 
@@ -149,6 +184,12 @@ export function computeUnifiedXpSummary(params: {
   dailyGoalMinutes: number;
   claimedQuestIds?: Record<string, { xp: number; claimedAt: number }>;
   savedQuotesCount?: number;
+  arenaStats?: Partial<Record<VaultArenaModeId, ArenaModeStats>>;
+  savedTournamentsCount?: number;
+  savedTierListsCount?: number;
+  bonusBoosterXp?: number;
+  prestigeLevel?: number;
+  shieldedDates?: string[];
   now?: Date;
 }): UnifiedXpSummary {
   const {
@@ -161,11 +202,23 @@ export function computeUnifiedXpSummary(params: {
     dailyGoalMinutes,
     claimedQuestIds = {},
     savedQuotesCount = 0,
+    arenaStats,
+    savedTournamentsCount = 0,
+    savedTierListsCount = 0,
+    bonusBoosterXp = 0,
+    prestigeLevel = 0,
+    shieldedDates = [],
     now = new Date(),
   } = params;
 
-  const { currentStreak, longestStreak } = computeListeningStreaks(stats.dailyActivity, now);
+  const { currentStreak, longestStreak } = computeListeningStreaks(
+    stats.dailyActivity,
+    now,
+    shieldedDates
+  );
   const streakMultiplier = computeStreakMultiplier(currentStreak);
+  const safePrestige = Math.max(0, Math.min(MAX_PRESTIGE_LEVEL, Math.floor(prestigeLevel || 0)));
+  const prestigeMultiplier = computePrestigeMultiplier(safePrestige);
 
   // 1. Listening XP: 3 XP per verified minute + 12 XP per verified play
   const verifiedMinutes = Math.floor((stats.totalSeconds || 0) / 60);
@@ -197,6 +250,24 @@ export function computeUnifiedXpSummary(params: {
     dailyWins * 25 +
     firstGuessWins * 20 +
     Math.floor(vaultlePoints / 25);
+
+  // 2b. Vault Arena & Grail Tournaments XP
+  const arenaModes: VaultArenaModeId[] = ['lyric-fill', 'era-clash', 'speed-blitz'];
+  let arenaPlayed = 0;
+  let arenaWins = 0;
+  let arenaXpDirect = 0;
+  if (arenaStats) {
+    for (const m of arenaModes) {
+      const st = arenaStats[m];
+      if (!st) continue;
+      arenaPlayed += st.gamesPlayed || 0;
+      arenaWins += st.gamesWon || 0;
+      arenaXpDirect += st.totalXpEarned || 0;
+    }
+  }
+  const tournamentXp = Math.max(0, savedTournamentsCount) * 120;
+  const tierListXp = Math.max(0, savedTierListsCount) * 60;
+  const arenaAndBracketsXp = arenaXpDirect + tournamentXp + tierListXp;
 
   // 3. Quests & Daily Listening Goals XP
   const goalSec = Math.max(5, Math.min(480, Math.round(dailyGoalMinutes || 30))) * 60;
@@ -247,16 +318,35 @@ export function computeUnifiedXpSummary(params: {
   // 5. Trophy Room Achievements XP
   const trophiesXp = Math.max(0, Math.round(achievementsEarnedPoints || 0));
 
-  // 6. Active Streak Multiplier Bonus applied to Listening + Vaultle
-  const streakBonusXp = Math.round((listeningXp + vaultleXp) * (streakMultiplier - 1));
+  // 6. Active Streak Multiplier Bonus applied to Listening + Vaultle + Arena
+  const streakBonusXp = Math.round(
+    (listeningXp + vaultleXp + arenaAndBracketsXp) * (streakMultiplier - 1)
+  );
 
-  const totalXp =
+  // 7. Prestige Ascension + Daily Booster / Combo Bonus XP
+  const subtotalBeforePrestige =
     listeningXp +
     vaultleXp +
+    arenaAndBracketsXp +
     questsAndGoalsXp +
     curationXp +
     trophiesXp +
     streakBonusXp;
+
+  const prestigeAndBoosterXp =
+    Math.round(subtotalBeforePrestige * (prestigeMultiplier - 1)) +
+    Math.max(0, Math.round(bonusBoosterXp || 0));
+
+  const totalXp = subtotalBeforePrestige + prestigeAndBoosterXp;
+  const levelInfo = computeLevelFromXp(totalXp);
+
+  // Each Prestige Ascension requires Level 100 + (prestigeLevel * 50), up to Ascension X
+  const nextAscensionLevelReq =
+    safePrestige >= MAX_PRESTIGE_LEVEL
+      ? null
+      : Math.min(999, PRESTIGE_MIN_LEVEL + safePrestige * 50);
+  const canAscend =
+    nextAscensionLevelReq !== null && levelInfo.level >= nextAscensionLevelReq;
 
   const pct = (v: number) => (totalXp > 0 ? Math.round((v / totalXp) * 100) : 0);
 
@@ -296,6 +386,17 @@ export function computeUnifiedXpSummary(params: {
       pct: pct(vaultleXp),
       detail: `${vaultleWins} wins · ${vaultlePlayed} played`,
     },
+    ...(arenaAndBracketsXp > 0 || arenaPlayed > 0 || savedTournamentsCount > 0 || savedTierListsCount > 0
+      ? [
+          {
+            id: 'arena' as const,
+            label: 'Vault Arena & Brackets',
+            xp: arenaAndBracketsXp,
+            pct: pct(arenaAndBracketsXp),
+            detail: `${arenaWins}/${arenaPlayed} Arena · ${savedTournamentsCount} Brackets · ${savedTierListsCount} Tiers`,
+          },
+        ]
+      : []),
     {
       id: 'streak-bonus',
       label: 'Streak Multiplier Bonus',
@@ -303,14 +404,33 @@ export function computeUnifiedXpSummary(params: {
       pct: pct(streakBonusXp),
       detail: `${currentStreak}d active (${streakMultiplier.toFixed(2)}x)`,
     },
+    ...(prestigeAndBoosterXp > 0 || safePrestige > 0
+      ? [
+          {
+            id: 'prestige-bonus' as const,
+            label: 'Prestige & Booster Bonus',
+            xp: prestigeAndBoosterXp,
+            pct: pct(prestigeAndBoosterXp),
+            detail:
+              safePrestige > 0
+                ? `Ascension ${PRESTIGE_ROMAN[safePrestige]} (${prestigeMultiplier.toFixed(2)}x) + Overdrive`
+                : 'Daily 2x Overdrive & Session Combos',
+          },
+        ]
+      : []),
   ];
 
   return {
     totalXp,
-    levelInfo: computeLevelFromXp(totalXp),
+    levelInfo,
     currentStreak,
     longestStreak,
     streakMultiplier,
+    prestigeLevel: safePrestige,
+    prestigeRoman: PRESTIGE_ROMAN[safePrestige] ?? '',
+    prestigeMultiplier,
+    canAscend,
+    nextAscensionLevelReq,
     sources,
   };
 }
@@ -935,4 +1055,308 @@ export function computePersonalRecords(params: {
     peakHour,
     topProducer,
   };
+}
+
+// ── QUARTERLY SEASONAL COLLECTOR RANK ────────────────────────────────────────
+
+export interface SeasonalRankInfo {
+  seasonId: string;
+  seasonLabel: string;
+  seasonXp: number;
+  seasonPlays: number;
+  seasonHours: number;
+  tierTitle: string;
+  tierAccent: string;
+  nextTierTitle: string | null;
+  nextTierXp: number | null;
+  progressPct: number;
+  daysRemaining: number;
+}
+
+const SEASONAL_TIERS = [
+  { minXp: 0, title: 'Bronze Listener', accent: '#cd7f32' },
+  { minXp: 400, title: 'Silver Regular', accent: '#cbd5e1' },
+  { minXp: 1200, title: 'Gold Curator', accent: '#facc15' },
+  { minXp: 2800, title: 'Emerald Archivist', accent: '#34d399' },
+  { minXp: 5500, title: 'Diamond Specialist', accent: '#38bdf8' },
+  { minXp: 10000, title: 'Abyss Apex', accent: '#f43f5e' },
+  { minXp: 18000, title: '999 Mythic Champion', accent: '#e879f9' },
+];
+
+export function computeSeasonalRankInfo(
+  dailyActivity: Record<string, { seconds: number; plays: number }>,
+  now = new Date()
+): SeasonalRankInfo {
+  const year = now.getFullYear();
+  const month = now.getMonth(); // 0..11
+  const quarter = Math.floor(month / 3) + 1;
+  const seasonNames = ['Winter', 'Spring', 'Summer', 'Autumn'] as const;
+  const seasonLabel = `${seasonNames[quarter - 1]} ${year} · S${quarter}`;
+  const seasonId = `${year}-Q${quarter}`;
+
+  const startMonth = (quarter - 1) * 3;
+  const startDate = new Date(year, startMonth, 1);
+  const endDate = new Date(year, startMonth + 3, 0); // last day of quarter
+  const startMs = startDate.getTime();
+  const endMs = new Date(year, startMonth + 3, 1).getTime();
+
+  let seasonSec = 0;
+  let seasonPlays = 0;
+  for (const [dateKey, rec] of Object.entries(dailyActivity)) {
+    const [y, m, d] = dateKey.split('-').map((n) => parseInt(n, 10));
+    const dt = new Date(y ?? 1970, (m ?? 1) - 1, d ?? 1).getTime();
+    if (dt >= startMs && dt < endMs) {
+      seasonSec += rec?.seconds ?? 0;
+      seasonPlays += rec?.plays ?? 0;
+    }
+  }
+
+  const seasonXp = Math.floor(seasonSec / 60) * 4 + seasonPlays * 18;
+  let tierIdx = 0;
+  for (let i = 0; i < SEASONAL_TIERS.length; i++) {
+    if (seasonXp >= SEASONAL_TIERS[i]!.minXp) tierIdx = i;
+  }
+  const tier = SEASONAL_TIERS[tierIdx]!;
+  const nextTier = SEASONAL_TIERS[tierIdx + 1] ?? null;
+  const progressPct = nextTier
+    ? Math.min(
+        100,
+        Math.round(((seasonXp - tier.minXp) / Math.max(1, nextTier.minXp - tier.minXp)) * 100)
+      )
+    : 100;
+
+  const daysRemaining = Math.max(
+    1,
+    Math.ceil((endDate.getTime() - new Date(year, month, now.getDate()).getTime()) / 86400000) + 1
+  );
+
+  return {
+    seasonId,
+    seasonLabel,
+    seasonXp,
+    seasonPlays,
+    seasonHours: Math.round((seasonSec / 3600) * 10) / 10,
+    tierTitle: tier.title,
+    tierAccent: tier.accent,
+    nextTierTitle: nextTier?.title ?? null,
+    nextTierXp: nextTier?.minXp ?? null,
+    progressPct,
+    daysRemaining,
+  };
+}
+
+// ── 12-ERA MASTERY SYSTEM (LEVELS 1..50 PER ERA) ─────────────────────────────
+
+export interface EraMasteryInfo {
+  eraCode: string;
+  eraName: string;
+  shortName: string;
+  accent: string;
+  dateSpan: string;
+  eraXp: number;
+  level: number;
+  nextLevelXp: number;
+  currentLevelFloorXp: number;
+  progressPct: number;
+  emblemTitle: string;
+  emblemColor: string;
+  listeningSeconds: number;
+  listeningHours: number;
+  ownedTracks: number;
+  uniquePlayedTracks: number;
+  coveragePct: number;
+  favoritesInEra: number;
+}
+
+export const ERA_MASTERY_EMBLEMS = [
+  { minLevel: 1, title: 'Era Initiate', color: '#94a3b8' },
+  { minLevel: 5, title: 'Era Listener', color: '#60a5fa' },
+  { minLevel: 12, title: 'Era Archivist', color: '#34d399' },
+  { minLevel: 25, title: 'Era Virtuoso', color: '#facc15' },
+  { minLevel: 40, title: 'Era Specialist', color: '#a78bfa' },
+  { minLevel: 50, title: '999 Era Sovereign', color: '#f43f5e' },
+] as const;
+
+export function xpRequiredForEraMasteryLevel(level: number): number {
+  const clamped = Math.max(1, Math.min(50, Math.floor(level)));
+  if (clamped <= 1) return 0;
+  const n = clamped - 1;
+  return 80 * n + 18 * n * n;
+}
+
+export function computeEraMasteryList(params: {
+  tracks: AudioTrack[];
+  eraSeconds: Record<string, number>;
+  trackPlays: Record<string, number>;
+  topGrailIds?: string[];
+}): EraMasteryInfo[] {
+  const { tracks, eraSeconds, trackPlays, topGrailIds = [] } = params;
+  const grailSet = new Set(topGrailIds);
+
+  const byEra = new Map<
+    string,
+    {
+      owned: number;
+      playedUnique: number;
+      favorites: number;
+      rated: number;
+      syncedLrc: number;
+      grails: number;
+      playsSum: number;
+    }
+  >();
+
+  for (const t of tracks) {
+    const code = t.eraCode;
+    if (!code || code === 'UNTAGGED') continue;
+    let bucket = byEra.get(code);
+    if (!bucket) {
+      bucket = { owned: 0, playedUnique: 0, favorites: 0, rated: 0, syncedLrc: 0, grails: 0, playsSum: 0 };
+      byEra.set(code, bucket);
+    }
+    bucket.owned += 1;
+    const p = trackPlays[t.id] ?? 0;
+    if (p > 0) {
+      bucket.playedUnique += 1;
+      bucket.playsSum += p;
+    }
+    if (t.isFavorite) bucket.favorites += 1;
+    if (typeof t.rating === 'number' && t.rating >= 4) bucket.rated += 1;
+    if (t.hasSyncedLyrics) bucket.syncedLrc += 1;
+    if (grailSet.has(t.id)) bucket.grails += 1;
+  }
+
+  return ERA_STATIONS.filter((e) => Boolean(e.eraCode)).map((era) => {
+    const code = era.eraCode!;
+    const bucket = byEra.get(code) ?? {
+      owned: 0,
+      playedUnique: 0,
+      favorites: 0,
+      rated: 0,
+      syncedLrc: 0,
+      grails: 0,
+      playsSum: 0,
+    };
+    const listeningSeconds = Math.max(0, eraSeconds[code] ?? 0);
+    const listeningMinutes = Math.floor(listeningSeconds / 60);
+
+    // Deterministic Era Mastery XP: listening minutes + verified plays + unique tracks + curation
+    const eraXp =
+      listeningMinutes * 6 +
+      bucket.playsSum * 14 +
+      bucket.playedUnique * 20 +
+      bucket.favorites * 10 +
+      bucket.rated * 8 +
+      bucket.syncedLrc * 5 +
+      bucket.grails * 50;
+
+    let lo = 1;
+    let hi = 50;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (xpRequiredForEraMasteryLevel(mid) <= eraXp) lo = mid;
+      else hi = mid - 1;
+    }
+    const level = lo;
+    const currentLevelFloorXp = xpRequiredForEraMasteryLevel(level);
+    const nextLevelXp = level >= 50 ? currentLevelFloorXp : xpRequiredForEraMasteryLevel(level + 1);
+    const span = Math.max(1, nextLevelXp - currentLevelFloorXp);
+    const progressPct =
+      level >= 50 ? 100 : Math.min(100, Math.round(((eraXp - currentLevelFloorXp) / span) * 100));
+
+    let emblem: (typeof ERA_MASTERY_EMBLEMS)[number] = ERA_MASTERY_EMBLEMS[0];
+    for (const em of ERA_MASTERY_EMBLEMS) {
+      if (level >= em.minLevel) emblem = em;
+    }
+
+    const coveragePct =
+      bucket.owned > 0 ? Math.min(100, Math.round((bucket.playedUnique / bucket.owned) * 100)) : 0;
+
+    return {
+      eraCode: code,
+      eraName: era.name,
+      shortName: era.shortName,
+      accent: era.accent,
+      dateSpan: era.dateSpan ?? '',
+      eraXp,
+      level,
+      nextLevelXp,
+      currentLevelFloorXp,
+      progressPct,
+      emblemTitle: emblem.title,
+      emblemColor: emblem.color,
+      listeningSeconds,
+      listeningHours: Math.round((listeningSeconds / 3600) * 10) / 10,
+      ownedTracks: bucket.owned,
+      uniquePlayedTracks: bucket.playedUnique,
+      coveragePct,
+      favoritesInEra: bucket.favorites,
+    };
+  });
+}
+
+// ── LEVEL UNLOCKABLES CATALOG (TITLES, PROFILE FRAMES & UI AURAS) ────────────
+
+export const VAULT_UNLOCKABLE_TITLES: UnlockableItem[] = [
+  { id: 'title-initiate', kind: 'title', name: '999 Initiate', description: 'Starting Vault collector title.', unlockLevel: 1, previewColor: '#94a3b8' },
+  { id: 'title-crate-digger', kind: 'title', name: 'Crate Digger', description: 'Unlocked at Level 5.', unlockLevel: 5, previewColor: '#60a5fa' },
+  { id: 'title-late-night', kind: 'title', name: 'Late Night Archivist', description: 'Unlocked at Level 10.', unlockLevel: 10, previewColor: '#38bdf8' },
+  { id: 'title-studio-ghost', kind: 'title', name: 'Studio Ghost', description: 'Unlocked at Level 18.', unlockLevel: 18, previewColor: '#34d399' },
+  { id: 'title-tape-curator', kind: 'title', name: 'Tape Curator', description: 'Unlocked at Level 28.', unlockLevel: 28, previewColor: '#a78bfa' },
+  { id: 'title-grail-hunter', kind: 'title', name: 'Grail Hunter', description: 'Unlocked at Level 40.', unlockLevel: 40, previewColor: '#f472b6' },
+  { id: 'title-abyss-navigator', kind: 'title', name: 'Abyss Navigator', description: 'Unlocked at Level 60.', unlockLevel: 60, previewColor: '#fb923c' },
+  { id: 'title-999-virtuoso', kind: 'title', name: '999 Virtuoso', description: 'Unlocked at Level 85.', unlockLevel: 85, previewColor: '#facc15' },
+  { id: 'title-vault-sovereign', kind: 'title', name: 'Vault Sovereign', description: 'Unlocked at Level 120.', unlockLevel: 120, previewColor: '#f43f5e' },
+  { id: 'title-ascended-999', kind: 'title', name: 'Ascended 999', description: 'Unlocked upon Prestige Ascension I.', unlockLevel: 100, minPrestige: 1, previewColor: '#e879f9' },
+  { id: 'title-mythic-architect', kind: 'title', name: 'Mythic Architect', description: 'Unlocked upon Prestige Ascension III.', unlockLevel: 200, minPrestige: 3, previewColor: '#fbbf24' },
+  { id: 'title-immortal-999', kind: 'title', name: 'Immortal 999', description: 'Unlocked upon Prestige Ascension V.', unlockLevel: 300, minPrestige: 5, previewColor: '#f43f5e' },
+];
+
+export const VAULT_UNLOCKABLE_FRAMES: UnlockableItem[] = [
+  { id: 'frame-obsidian', kind: 'frame', name: 'Obsidian Hairline', description: 'Clean subtle studio frame.', unlockLevel: 1, previewColor: 'rgba(255,255,255,0.14)' },
+  { id: 'frame-cobalt', kind: 'frame', name: 'Cobalt Signal', description: 'Crisp sapphire perimeter trim (Level 8).', unlockLevel: 8, previewColor: '#38bdf8' },
+  { id: 'frame-emerald', kind: 'frame', name: 'Emerald Archive', description: 'Precision studio-meter emerald trim (Level 20).', unlockLevel: 20, previewColor: '#34d399' },
+  { id: 'frame-violet', kind: 'frame', name: 'Violet Resonance', description: 'Deep amethyst edge luminescence (Level 35).', unlockLevel: 35, previewColor: '#a78bfa' },
+  { id: 'frame-gold', kind: 'frame', name: 'Gold Foil 999', description: 'Collector gold collector trim (Level 55).', unlockLevel: 55, previewColor: '#f5b942' },
+  { id: 'frame-crimson', kind: 'frame', name: 'Crimson Abyss', description: 'High-contrast crimson studio ring (Level 80).', unlockLevel: 80, previewColor: '#f43f5e' },
+  { id: 'frame-prism', kind: 'frame', name: 'Prism Holo', description: 'Dual-tone cyan-to-magenta spectral trim (Level 110).', unlockLevel: 110, previewColor: '#38bdf8', secondaryColor: '#e879f9' },
+  { id: 'frame-ascended', kind: 'frame', name: 'Ascended Obsidian', description: 'Prestige-exclusive gold-crimson crest frame.', unlockLevel: 100, minPrestige: 1, previewColor: '#f59e0b', secondaryColor: '#f43f5e' },
+];
+
+export const VAULT_UNLOCKABLE_AURAS: UnlockableItem[] = [
+  { id: 'aura-default', kind: 'aura', name: 'Adaptive Vault', description: 'Uses your current theme accent palette.', unlockLevel: 1, previewColor: '#a855f7', secondaryColor: '#38bdf8' },
+  { id: 'aura-midnight-blue', kind: 'aura', name: 'Midnight Studio', description: 'Cool sapphire + cyan dual glow (Level 12).', unlockLevel: 12, previewColor: '#3b82f6', secondaryColor: '#06b6d4' },
+  { id: 'aura-gbgr-ember', kind: 'aura', name: 'GB&GR Ember', description: 'Warm amber + rose sunset aura (Level 25).', unlockLevel: 25, previewColor: '#f59e0b', secondaryColor: '#f43f5e' },
+  { id: 'aura-drfl-crimson', kind: 'aura', name: 'DRFL Redline', description: 'Bold crimson + orange studio aura (Level 45).', unlockLevel: 45, previewColor: '#ef4444', secondaryColor: '#fb923c' },
+  { id: 'aura-lnd-violet', kind: 'aura', name: 'Legends Violet', description: 'Royal violet + rose aura (Level 70).', unlockLevel: 70, previewColor: '#a855f7', secondaryColor: '#f472b6' },
+  { id: 'aura-999-gold', kind: 'aura', name: 'Ascended Gold 999', description: 'Prestige gold + magenta aura.', unlockLevel: 100, minPrestige: 1, previewColor: '#facc15', secondaryColor: '#e879f9' },
+];
+
+export const ALL_VAULT_UNLOCKABLES: UnlockableItem[] = [
+  ...VAULT_UNLOCKABLE_TITLES,
+  ...VAULT_UNLOCKABLE_FRAMES,
+  ...VAULT_UNLOCKABLE_AURAS,
+];
+
+export function isUnlockableEarned(
+  item: UnlockableItem,
+  level: number,
+  prestigeLevel: number
+): boolean {
+  const meetsPrestige = item.minPrestige ? prestigeLevel >= item.minPrestige : true;
+  const meetsLevel = level >= item.unlockLevel || (item.minPrestige ? prestigeLevel >= item.minPrestige : false);
+  return meetsPrestige && meetsLevel;
+}
+
+export function getNewlyUnlockedItemsBetweenLevels(
+  fromLevel: number,
+  toLevel: number,
+  prestigeLevel: number
+): UnlockableItem[] {
+  if (toLevel <= fromLevel) return [];
+  return ALL_VAULT_UNLOCKABLES.filter(
+    (item) =>
+      !isUnlockableEarned(item, fromLevel, prestigeLevel) &&
+      isUnlockableEarned(item, toLevel, prestigeLevel)
+  );
 }

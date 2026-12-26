@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { vaultApi } from '../utils/vaultBridge';
-import { computeListeningStreaks, getLocalDateKey } from '../utils/statsHelpers';
+import { computeListeningStreaks, getLocalDateKey, getStreakShieldStatus } from '../utils/statsHelpers';
 import { computeStreakMultiplier } from '../utils/xpEngine';
 import { useXpStore } from './useXpStore';
 import type { AudioTrack, ListeningStats } from '../types';
@@ -164,14 +164,45 @@ export const useStatsStore = create<StatsState>((set, get) => ({
       };
     });
 
-    const { currentStreak } = computeListeningStreaks(get().dailyActivity);
-    const mult = computeStreakMultiplier(currentStreak);
-    const playXp = Math.round(12 * mult);
+    const xpState = useXpStore.getState();
+    const dailyAct = get().dailyActivity;
+
+    // Auto-engage Weekly Streak Shield if yesterday was a single missed gap
+    if (xpState.streakShieldAutoProtect) {
+      const shieldStatus = getStreakShieldStatus(dailyAct, xpState.streakShieldDates);
+      if (shieldStatus.availableThisWeek && shieldStatus.yesterdayNeedsShield) {
+        xpState.useStreakShieldForDate(shieldStatus.yesterdayKey, dailyAct);
+      }
+    }
+
+    const { currentStreak } = computeListeningStreaks(
+      dailyAct,
+      new Date(),
+      useXpStore.getState().streakShieldDates
+    );
+    const streakMult = computeStreakMultiplier(currentStreak);
+    const { comboCount, comboMultiplier, boosterActive } = xpState.registerVerifiedPlayCombo();
+
+    const baseWithStreak = Math.round(12 * streakMult);
+    const comboExtra = Math.round(baseWithStreak * (comboMultiplier - 1));
+    const boosterExtra = boosterActive ? baseWithStreak + comboExtra : 0;
+    const totalShownXp = baseWithStreak + comboExtra + boosterExtra;
+    const bonusPoolAdd = comboExtra + boosterExtra;
+
+    const tags: string[] = [];
+    if (streakMult > 1) tags.push(`${streakMult.toFixed(2)}x streak`);
+    if (comboMultiplier > 1) tags.push(`${comboMultiplier.toFixed(2)}x combo (${comboCount})`);
+    if (boosterActive) tags.push('2x Overdrive');
+
     useXpStore.getState().logXpEvent(
       'verified-play',
-      playXp,
+      totalShownXp,
       `Verified Play · ${track.title}`,
-      mult > 1 ? `${mult.toFixed(2)}x streak bonus (${currentStreak}d)` : track.artist
+      tags.length > 0 ? tags.join(' · ') : track.artist,
+      {
+        addToBonusPool: bonusPoolAdd,
+        multiplierText: tags.length > 0 ? tags[tags.length - 1] : undefined,
+      }
     );
 
     scheduleStatsPersist(() => get().persist());

@@ -25,12 +25,15 @@ import {
   Tag,
   Trophy,
   Repeat,
-  Layers,
   Activity,
   Target,
   Lock,
   Search,
   EyeOff,
+  Download,
+  Shield,
+  Pin,
+  GitBranch,
 } from 'lucide-react';
 import { useStatsStore } from '../stores/useStatsStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
@@ -56,18 +59,28 @@ import {
   type StatsTimeRange,
 } from '../utils/historyAnalytics';
 import {
+  ACHIEVEMENT_RARITY_META,
   computeDailyGoalProgress,
   computeVaultAchievements,
   summarizeVaultAchievements,
 } from '../utils/achievements';
 import {
   computeActiveQuests,
+  computeEraMasteryList,
   computePeriodComparisons,
   computePersonalRecords,
+  computeSeasonalRankInfo,
   computeUnifiedXpSummary,
 } from '../utils/xpEngine';
+import {
+  buildAchievementsCsv,
+  buildTracksStatsCsv,
+  buildVaultStatsJsonExport,
+  triggerFileDownload,
+} from '../utils/statsExport';
 import { TrackCover } from './TrackCover';
 import { WrappedCardModal } from './WrappedCardModal';
+import { CollectorPassportModal } from './CollectorPassportModal';
 import {
   PeriodComparisonsAndRecordsSection,
   QuestsChallengesSection,
@@ -75,7 +88,13 @@ import {
   TopGrailsShowcaseSection,
   VaultXpHubSection,
 } from './StatsXpHubSections';
-import type { AchievementTier, GameModeId, VaultAchievement } from '../types';
+import {
+  ActiveBuffsAndShieldSection,
+  EraMasteryGridSection,
+  PrestigeSeasonalAndPinnedSection,
+  UnlockablesWardrobeSection,
+} from './StatsMasteryAndPrestigeSections';
+import type { AchievementRarity, GameModeId, VaultAchievement } from '../types';
 
 const ERA_BY_CODE = new Map(
   ERA_STATIONS.flatMap((e) => (e.eraCode ? [[e.eraCode, e] as const] : []))
@@ -106,6 +125,7 @@ export const StatsView: React.FC = () => {
   const playTrack = usePlayerStore((s) => s.playTrack);
   const openTrackerWithFilter = useUIStore((s) => s.openTrackerWithFilter);
   const setActiveView = useUIStore((s) => s.setActiveView);
+  const pushToast = useUIStore((s) => s.pushToast);
   const gameStats = useGamesStore((s) => s.stats);
   const dailyRecords = useGamesStore((s) => s.dailyRecords);
   const playlists = usePlaylistStore((s) => s.playlists);
@@ -113,17 +133,35 @@ export const StatsView: React.FC = () => {
   const xpLedger = useXpStore((s) => s.xpLedger);
   const topGrailIds = useXpStore((s) => s.topGrailIds);
   const savedQuotes = useXpStore((s) => s.savedQuotes);
+  const collectorHandle = useXpStore((s) => s.collectorHandle);
+  const prestigeLevel = useXpStore((s) => s.prestigeLevel);
+  const streakShieldDates = useXpStore((s) => s.streakShieldDates);
+  const dailyBoosterLastDateKey = useXpStore((s) => s.dailyBoosterLastDateKey);
+  const bonusBoosterXp = useXpStore((s) => s.bonusBoosterXp);
+  const arenaStats = useXpStore((s) => s.arenaStats);
+  const savedTournaments = useXpStore((s) => s.savedTournaments);
+  const savedTierLists = useXpStore((s) => s.savedTierLists);
+  const pinnedAchievementIds = useXpStore((s) => s.pinnedAchievementIds);
+  const passportExportCount = useXpStore((s) => s.passportExportCount);
+  const dataExportCount = useXpStore((s) => s.dataExportCount);
+  const togglePinnedAchievement = useXpStore((s) => s.togglePinnedAchievement);
+  const recordDataExport = useXpStore((s) => s.recordDataExport);
 
   const [confirmReset, setConfirmReset] = useState(false);
   const [wrappedOpen, setWrappedOpen] = useState(false);
+  const [passportOpen, setPassportOpen] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [activityDays, setActivityDays] = useState<14 | 30>(14);
   const [topTrackSort, setTopTrackSort] = useState<'plays' | 'time'>('plays');
   const [timeRange, setTimeRange] = useState<StatsTimeRange>('all');
   const [achievementFilter, setAchievementFilter] = useState<'all' | VaultAchievement['category']>('all');
   const [achievementStatusFilter, setAchievementStatusFilter] = useState<'all' | 'unlocked' | 'locked'>('all');
-  const [achievementTierFilter, setAchievementTierFilter] = useState<'all' | AchievementTier>('all');
+  const [achievementRarityFilter, setAchievementRarityFilter] = useState<'all' | AchievementRarity>('all');
   const [achievementSearch, setAchievementSearch] = useState('');
-  const [achievementSort, setAchievementSort] = useState<'default' | 'closest' | 'xp-desc' | 'unlocked-first'>('default');
+  const [achievementSort, setAchievementSort] = useState<
+    'default' | 'closest' | 'xp-desc' | 'rarity-desc' | 'unlocked-first'
+  >('default');
+  const [groupChains, setGroupChains] = useState(true);
 
   const trackById = useMemo(() => new Map(tracks.map((t) => [t.id, t])), [tracks]);
 
@@ -198,8 +236,8 @@ export const StatsView: React.FC = () => {
   const uniqueTracksPlayed = rangeStats.uniqueTracks;
 
   const { currentStreak, longestStreak } = useMemo(
-    () => computeListeningStreaks(dailyActivity),
-    [dailyActivity]
+    () => computeListeningStreaks(dailyActivity, undefined, streakShieldDates),
+    [dailyActivity, streakShieldDates]
   );
 
   const activitySummary = useMemo(
@@ -282,6 +320,22 @@ export const StatsView: React.FC = () => {
     [dailyActivity, dailyGoalMinutes]
   );
 
+  const eraMasteryList = useMemo(
+    () =>
+      computeEraMasteryList({
+        tracks,
+        eraSeconds,
+        trackPlays,
+        topGrailIds,
+      }),
+    [tracks, eraSeconds, trackPlays, topGrailIds]
+  );
+
+  const seasonalRank = useMemo(
+    () => computeSeasonalRankInfo(dailyActivity),
+    [dailyActivity]
+  );
+
   const achievements = useMemo(
     () =>
       computeVaultAchievements(
@@ -306,6 +360,16 @@ export const StatsView: React.FC = () => {
           savedQuotesCount: savedQuotes.length,
           claimedQuestsCount: Object.keys(claimedQuestIds).length,
           topGrailIds,
+          arenaStats,
+          savedTournamentsCount: savedTournaments.length,
+          savedTierListsCount: savedTierLists.length,
+          prestigeLevel,
+          shieldedDates: streakShieldDates,
+          dailyBoosterUsed: Boolean(dailyBoosterLastDateKey),
+          pinnedAchievementsCount: pinnedAchievementIds.length,
+          passportExportCount,
+          dataExportCount,
+          eraMasteryList,
         }
       ),
     [
@@ -325,6 +389,16 @@ export const StatsView: React.FC = () => {
       savedQuotes.length,
       claimedQuestIds,
       topGrailIds,
+      arenaStats,
+      savedTournaments.length,
+      savedTierLists.length,
+      prestigeLevel,
+      streakShieldDates,
+      dailyBoosterLastDateKey,
+      pinnedAchievementIds.length,
+      passportExportCount,
+      dataExportCount,
+      eraMasteryList,
     ]
   );
 
@@ -345,6 +419,12 @@ export const StatsView: React.FC = () => {
         dailyGoalMinutes,
         claimedQuestIds,
         savedQuotesCount: savedQuotes.length,
+        arenaStats,
+        savedTournamentsCount: savedTournaments.length,
+        savedTierListsCount: savedTierLists.length,
+        bonusBoosterXp,
+        prestigeLevel,
+        shieldedDates: streakShieldDates,
       }),
     [
       totalSeconds,
@@ -358,6 +438,12 @@ export const StatsView: React.FC = () => {
       dailyGoalMinutes,
       claimedQuestIds,
       savedQuotes.length,
+      arenaStats,
+      savedTournaments.length,
+      savedTierLists.length,
+      bonusBoosterXp,
+      prestigeLevel,
+      streakShieldDates,
     ]
   );
 
@@ -397,12 +483,12 @@ export const StatsView: React.FC = () => {
       if (achievementFilter !== 'all' && a.category !== achievementFilter) return false;
       if (achievementStatusFilter === 'unlocked' && !a.unlocked) return false;
       if (achievementStatusFilter === 'locked' && a.unlocked) return false;
-      if (achievementTierFilter !== 'all' && a.tier !== achievementTierFilter) return false;
+      if (achievementRarityFilter !== 'all' && a.rarity !== achievementRarityFilter) return false;
       if (q) {
         const isHiddenSecret = Boolean(a.secret && !a.unlocked);
         const hay = isHiddenSecret
           ? `secret vault trophy ${a.secretHint ?? ''}`.toLowerCase()
-          : `${a.title} ${a.description} ${a.tier} ${a.category}`.toLowerCase();
+          : `${a.title} ${a.description} ${a.rarity} ${a.category} ${a.chainLabel ?? ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -419,6 +505,11 @@ export const StatsView: React.FC = () => {
       });
     } else if (achievementSort === 'xp-desc') {
       copy.sort((a, b) => b.points - a.points);
+    } else if (achievementSort === 'rarity-desc') {
+      copy.sort((a, b) => {
+        const diff = ACHIEVEMENT_RARITY_META[b.rarity].order - ACHIEVEMENT_RARITY_META[a.rarity].order;
+        return diff !== 0 ? diff : b.points - a.points;
+      });
     } else if (achievementSort === 'unlocked-first') {
       copy.sort((a, b) => {
         if (a.unlocked !== b.unlocked) return a.unlocked ? -1 : 1;
@@ -430,10 +521,97 @@ export const StatsView: React.FC = () => {
     achievements,
     achievementFilter,
     achievementStatusFilter,
-    achievementTierFilter,
+    achievementRarityFilter,
     achievementSearch,
     achievementSort,
   ]);
+
+  const groupedAchievementDisplay = useMemo(() => {
+    if (!groupChains || achievementStatusFilter !== 'all' || achievementRarityFilter !== 'all') {
+      return {
+        chains: [] as Array<{ chainId: string; chainLabel: string; steps: VaultAchievement[] }>,
+        singles: visibleAchievements,
+      };
+    }
+    const chainMap = new Map<string, { chainId: string; chainLabel: string; steps: VaultAchievement[] }>();
+    const singles: VaultAchievement[] = [];
+    for (const ach of visibleAchievements) {
+      if (ach.chainId && ach.chainStep) {
+        let bucket = chainMap.get(ach.chainId);
+        if (!bucket) {
+          bucket = {
+            chainId: ach.chainId,
+            chainLabel: ach.chainLabel ?? ach.title,
+            steps: [],
+          };
+          chainMap.set(ach.chainId, bucket);
+        }
+        bucket.steps.push(ach);
+      } else {
+        singles.push(ach);
+      }
+    }
+    const chains: Array<{ chainId: string; chainLabel: string; steps: VaultAchievement[] }> = [];
+    for (const bucket of chainMap.values()) {
+      bucket.steps.sort((a, b) => (a.chainStep ?? 0) - (b.chainStep ?? 0));
+      if (bucket.steps.length >= 2) {
+        chains.push(bucket);
+      } else {
+        singles.push(...bucket.steps);
+      }
+    }
+    return { chains, singles };
+  }, [visibleAchievements, groupChains, achievementStatusFilter, achievementRarityFilter]);
+
+  const topGrailTracks = useMemo(
+    () => topGrailIds.map((id) => trackById.get(id)).filter((t): t is NonNullable<typeof t> => Boolean(t)),
+    [topGrailIds, trackById]
+  );
+
+  const handleExportJson = () => {
+    const json = buildVaultStatsJsonExport({
+      collectorHandle,
+      stats: { totalSeconds, totalPlays, eraSeconds, producerPlays, statusPlays, dailyActivity },
+      xpSummary,
+      seasonalRank,
+      eraMastery: eraMasteryList,
+      achievementSummary,
+      achievements,
+      topGrailTitles: topGrailTracks.map((t) => t.title),
+      savedTournaments,
+      savedTierLists,
+    });
+    triggerFileDownload(json, `999-vault-stats-${getLocalDateKey()}.json`, 'application/json;charset=utf-8');
+    recordDataExport();
+    setExportMenuOpen(false);
+    pushToast('Stats Exported (JSON)', 'Saved full Vault stats snapshot.', 'success');
+  };
+
+  const handleExportTracksCsv = () => {
+    const csv = buildTracksStatsCsv({ tracks, trackPlays, trackSeconds, topGrailIds });
+    triggerFileDownload(csv, `999-vault-tracks-${getLocalDateKey()}.csv`, 'text/csv;charset=utf-8');
+    recordDataExport();
+    setExportMenuOpen(false);
+    pushToast('Track Ledger Exported (CSV)', `Exported ${tracks.length} tracks with plays & metadata.`, 'success');
+  };
+
+  const handleExportTrophiesCsv = () => {
+    const csv = buildAchievementsCsv(achievements);
+    triggerFileDownload(csv, `999-vault-trophies-${getLocalDateKey()}.csv`, 'text/csv;charset=utf-8');
+    recordDataExport();
+    setExportMenuOpen(false);
+    pushToast('Trophy Report Exported (CSV)', `Exported all ${achievements.length} Vault achievements.`, 'success');
+  };
+
+  const handlePinToggle = (ach: VaultAchievement) => {
+    if (!ach.unlocked) return;
+    const res = togglePinnedAchievement(ach.id);
+    if (res === 'full') {
+      pushToast('Showcase Full (6/6)', 'Unpin a badge in the Pinned Trophy Showcase first.', 'warning');
+    } else if (res === 'pinned') {
+      pushToast('Trophy Pinned', `${ach.title} added to your Profile & Collector Passport.`, 'success');
+    }
+  };
 
   const handleReplayLongestSession = () => {
     const sess = deepStats.sessions.longestSession;
@@ -520,6 +698,54 @@ export const StatsView: React.FC = () => {
             <History size={13} style={{ color: 'var(--accent)' }} />
             <span>History</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => setPassportOpen(true)}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-[var(--border-subtle)] text-xs font-semibold text-white transition whitespace-nowrap shrink-0"
+          >
+            <Shield size={13} style={{ color: 'var(--accent)' }} />
+            <span>Passport PNG</span>
+          </button>
+
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setExportMenuOpen((v) => !v)}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-[var(--border-subtle)] text-xs font-semibold text-white transition whitespace-nowrap shrink-0"
+            >
+              <Download size={13} style={{ color: 'var(--accent)' }} />
+              <span>Export</span>
+            </button>
+            {exportMenuOpen && (
+              <div className="absolute right-0 top-full mt-1.5 w-56 rounded-xl bg-[#0e1018] border border-white/15 shadow-2xl p-1.5 z-40 space-y-0.5">
+                <button
+                  type="button"
+                  onClick={handleExportJson}
+                  className="w-full text-left px-3 py-2 rounded-lg text-xs text-white hover:bg-white/10 transition flex items-center justify-between"
+                >
+                  <span>Full Stats Snapshot</span>
+                  <span className="font-mono text-[10px] text-[var(--text-muted)]">.JSON</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportTracksCsv}
+                  className="w-full text-left px-3 py-2 rounded-lg text-xs text-white hover:bg-white/10 transition flex items-center justify-between"
+                >
+                  <span>Track Listening Ledger</span>
+                  <span className="font-mono text-[10px] text-[var(--text-muted)]">.CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportTrophiesCsv}
+                  className="w-full text-left px-3 py-2 rounded-lg text-xs text-white hover:bg-white/10 transition flex items-center justify-between"
+                >
+                  <span>{achievements.length}-Trophy Report</span>
+                  <span className="font-mono text-[10px] text-[var(--text-muted)]">.CSV</span>
+                </button>
+              </div>
+            )}
+          </div>
 
           <button
             type="button"
@@ -694,9 +920,19 @@ export const StatsView: React.FC = () => {
         </div>
       </section>
 
-      {/* Unified Vault Collector XP Hub, Quests, Top 5 Grails & Period/Records Analytics */}
+      {/* Unified Vault Collector XP Hub, Active Buffs, Prestige/Seasonal/Pinned, Quests, Wardrobe, Grails & Analytics */}
       <VaultXpHubSection xpSummary={xpSummary} xpLedger={xpLedger} />
+      <ActiveBuffsAndShieldSection dailyActivity={dailyActivity} />
+      <PrestigeSeasonalAndPinnedSection
+        xpSummary={xpSummary}
+        seasonalRank={seasonalRank}
+        achievements={achievements}
+      />
       <QuestsChallengesSection quests={activeQuests} />
+      <UnlockablesWardrobeSection
+        level={xpSummary.levelInfo.level}
+        prestigeLevel={xpSummary.prestigeLevel}
+      />
       <TopGrailsShowcaseSection tracks={tracks} trackPlays={trackPlays} topEras={topEras} />
       <PeriodComparisonsAndRecordsSection
         comparisons={periodComparisons}
@@ -1603,69 +1839,8 @@ export const StatsView: React.FC = () => {
         </section>
       </div>
 
-      {/* 12-Era Vault Mastery Matrix */}
-      {deepStats.eraMastery.length > 0 && (
-        <section className="vault-glass rounded-2xl border p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white flex items-center gap-2">
-                <Layers size={14} style={{ color: 'var(--accent)' }} />
-                <span>Vault Era Mastery Matrix</span>
-              </h2>
-              <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                How much of each owned Juice WRLD era you have explored. Click any era to open it in the Tracker.
-              </p>
-            </div>
-            <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
-              {deepStats.eraMastery.length} active eras in Vault
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {deepStats.eraMastery.map((item) => {
-              const accent = getEraAccent(item.eraCode);
-              return (
-                <button
-                  key={item.eraCode}
-                  type="button"
-                  onClick={() =>
-                    openTrackerWithFilter({
-                      kind: 'era',
-                      label: `Era: ${item.eraName}`,
-                      value: item.eraCode,
-                      sortMode: 'oldest-recorded',
-                    })
-                  }
-                  className="group text-left rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.06] p-3.5 space-y-2 transition cursor-pointer"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-white truncate group-hover:text-[var(--accent)] transition">
-                      {item.eraName}
-                    </span>
-                    <span className="text-[11px] font-mono font-bold tabular-nums shrink-0" style={{ color: accent }}>
-                      {item.completionPct}%
-                    </span>
-                  </div>
-                  <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
-                    <div
-                      className="h-full rounded-full transition-all"
-                      style={{ width: `${item.completionPct}%`, background: accent }}
-                    />
-                  </div>
-                  <div className="flex items-center justify-between text-[10.5px] font-mono text-[var(--text-muted)] tabular-nums">
-                    <span>
-                      {item.playedCount} / {item.ownedCount} explored
-                    </span>
-                    <span>
-                      {item.totalSeconds > 0 ? formatMinutes(item.totalSeconds) : `${item.plays}p`}
-                    </span>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      )}
+      {/* 12-Era Mastery Progression (Levels 1-50 & Emblems) */}
+      <EraMasteryGridSection eraMastery={eraMasteryList} />
 
       {/* 5-Star Ratings & Custom Tags Breakdown */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -1866,7 +2041,7 @@ export const StatsView: React.FC = () => {
       {/* Saved Lyric Quote Cards Gallery */}
       <SavedLyricQuotesSection quotes={savedQuotes} tracks={tracks} />
 
-      {/* 999 Vault Trophy Room (84 Achievements incl. 12 Secret Trophies) */}
+      {/* 999 Vault Trophy Room (136 Achievements incl. 25 Secret Trophies, 6 Rarities & Tier I-V Chains) */}
       <section className="vault-glass rounded-2xl border p-5 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
@@ -1876,12 +2051,17 @@ export const StatsView: React.FC = () => {
             </h2>
             <p className="text-[11px] text-[var(--text-muted)] tabular-nums">
               {achievementSummary.unlocked} of {achievementSummary.total} achievements unlocked ({achievementSummary.completionPct}%) ·{' '}
-              <span className="text-white font-semibold">{achievementSummary.rankTitle}</span> ·{' '}
-              <span className="font-mono">{achievementSummary.earnedPoints.toLocaleString()} / {achievementSummary.maxPoints.toLocaleString()} Trophy XP</span>
+              <span className="font-semibold" style={{ color: achievementSummary.trophyDivisionAccent }}>
+                {achievementSummary.trophyDivision}
+              </span>{' '}
+              ·{' '}
+              <span className="font-mono">
+                {achievementSummary.earnedPoints.toLocaleString()} / {achievementSummary.maxPoints.toLocaleString()} Trophy Score
+              </span>
             </p>
           </div>
 
-          {/* Search, Sort & Status Controls */}
+          {/* Search, Chain Grouping, Sort & Status Controls */}
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative">
               <Search size={12} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
@@ -1889,10 +2069,24 @@ export const StatsView: React.FC = () => {
                 type="text"
                 value={achievementSearch}
                 onChange={(e) => setAchievementSearch(e.target.value)}
-                placeholder="Search trophies..."
-                className="vault-input pl-7 pr-2.5 py-1 text-[11px] text-white placeholder:text-[var(--text-muted)] w-40"
+                placeholder="Search 136 trophies..."
+                className="vault-input pl-7 pr-2.5 py-1 text-[11px] text-white placeholder:text-[var(--text-muted)] w-44"
               />
             </div>
+
+            <button
+              type="button"
+              onClick={() => setGroupChains((v) => !v)}
+              className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10.5px] font-semibold border transition whitespace-nowrap ${
+                groupChains
+                  ? 'bg-white text-black border-white'
+                  : 'bg-white/[0.04] border-white/[0.1] text-[var(--text-secondary)] hover:text-white'
+              }`}
+              title="Group multi-tier Tier I–V progression chains into compact cards"
+            >
+              <GitBranch size={11} />
+              <span>Group Chains</span>
+            </button>
 
             <select
               value={achievementSort}
@@ -1902,6 +2096,7 @@ export const StatsView: React.FC = () => {
             >
               <option value="default">Sort: Default</option>
               <option value="closest">Sort: Closest</option>
+              <option value="rarity-desc">Sort: Rarity</option>
               <option value="xp-desc">Sort: Highest XP</option>
               <option value="unlocked-first">Sort: Unlocked First</option>
             </select>
@@ -1931,82 +2126,80 @@ export const StatsView: React.FC = () => {
           </div>
         </div>
 
-        {/* Vault Rank & Tier Breakdown Banner */}
+        {/* Trophy Score Division & 6-Rarity Breakdown Banner */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 rounded-xl bg-white/[0.03] border border-white/[0.07] p-4">
-          <div className="lg:col-span-5 space-y-2">
+          <div className="lg:col-span-4 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--text-muted)]">
-                Trophy Mastery Rank
+                Trophy Score Division
               </span>
               <span className="text-[11px] font-mono font-bold text-amber-400 tabular-nums">
-                {achievementSummary.earnedPoints.toLocaleString()} XP
+                {achievementSummary.earnedPoints.toLocaleString()} pts
               </span>
             </div>
-            <div className="text-lg font-extrabold text-white tracking-tight">
-              {achievementSummary.rankTitle}
+            <div
+              className="text-lg font-extrabold tracking-tight"
+              style={{ color: achievementSummary.trophyDivisionAccent }}
+            >
+              {achievementSummary.trophyDivision}
             </div>
             <div className="h-2 rounded-full bg-white/[0.07] overflow-hidden">
               <div
                 className="h-full rounded-full transition-all"
                 style={{
                   width: `${
-                    achievementSummary.nextRankPoints
-                      ? Math.min(100, Math.round((achievementSummary.earnedPoints / achievementSummary.nextRankPoints) * 100))
+                    achievementSummary.nextDivisionPoints
+                      ? Math.min(100, Math.round((achievementSummary.earnedPoints / achievementSummary.nextDivisionPoints) * 100))
                       : 100
                   }%`,
-                  background: 'linear-gradient(90deg, var(--accent), #f5b942)',
+                  background: `linear-gradient(90deg, var(--accent), ${achievementSummary.trophyDivisionAccent})`,
                 }}
               />
             </div>
             <div className="text-[10.5px] font-mono text-[var(--text-muted)] tabular-nums">
-              {achievementSummary.nextRankTitle && achievementSummary.nextRankPoints
-                ? `${Math.max(0, achievementSummary.nextRankPoints - achievementSummary.earnedPoints).toLocaleString()} Trophy XP to ${achievementSummary.nextRankTitle}`
-                : 'Maximum Trophy Rank Reached'}
+              {achievementSummary.nextDivisionTitle && achievementSummary.nextDivisionPoints
+                ? `${Math.max(0, achievementSummary.nextDivisionPoints - achievementSummary.earnedPoints).toLocaleString()} pts to ${achievementSummary.nextDivisionTitle}`
+                : 'Highest Trophy Division Reached'}
             </div>
           </div>
 
-          {/* Tier Filter Buttons */}
-          <div className="lg:col-span-7 flex flex-col justify-between gap-2">
+          {/* 6-Rarity Filter Buttons */}
+          <div className="lg:col-span-8 flex flex-col justify-between gap-2">
             <div className="flex items-center justify-between">
               <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--text-muted)]">
-                Trophies by Tier (Click to Filter)
+                Trophies by Rarity (Click to Filter)
               </span>
-              {achievementTierFilter !== 'all' && (
+              {achievementRarityFilter !== 'all' && (
                 <button
                   type="button"
-                  onClick={() => setAchievementTierFilter('all')}
+                  onClick={() => setAchievementRarityFilter('all')}
                   className="text-[10px] font-semibold hover:underline"
                   style={{ color: 'var(--accent)' }}
                 >
-                  Clear Tier
+                  Clear Rarity
                 </button>
               )}
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
               {(
-                [
-                  ['bronze', 'Bronze', '#d97706'],
-                  ['silver', 'Silver', '#cbd5e1'],
-                  ['gold', 'Gold', '#f5b942'],
-                  ['diamond', 'Diamond', '#38bdf8'],
-                  ['legendary', 'Legendary', '#c084fc'],
-                ] as const
-              ).map(([tier, label, color]) => {
-                const counts = achievementSummary.byTier[tier];
-                const active = achievementTierFilter === tier;
+                ['common', 'uncommon', 'rare', 'epic', 'legendary', 'mythic'] as AchievementRarity[]
+              ).map((rarity) => {
+                const meta = ACHIEVEMENT_RARITY_META[rarity];
+                const counts = achievementSummary.byRarity[rarity];
+                const active = achievementRarityFilter === rarity;
                 return (
                   <button
-                    key={tier}
+                    key={rarity}
                     type="button"
-                    onClick={() => setAchievementTierFilter(active ? 'all' : tier)}
+                    onClick={() => setAchievementRarityFilter(active ? 'all' : rarity)}
                     className={`rounded-lg border px-2.5 py-2 text-left transition cursor-pointer ${
                       active
-                        ? 'bg-white/[0.12] border-white/30'
+                        ? 'bg-white/[0.14] border-white/35'
                         : 'bg-white/[0.03] border-white/[0.07] hover:bg-white/[0.07]'
                     }`}
                   >
-                    <div className="text-[10px] font-mono uppercase font-bold" style={{ color }}>
-                      {label}
+                    <div className="text-[9.5px] font-mono uppercase font-bold truncate" style={{ color: meta.color }}>
+                      {meta.label}
                     </div>
                     <div className="text-xs font-bold font-mono text-white tabular-nums mt-0.5">
                       {counts.unlocked}
@@ -2028,6 +2221,7 @@ export const StatsView: React.FC = () => {
             <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
               {achievementSummary.closestLocked.map((ach) => {
                 const pct = ach.target > 0 ? Math.min(100, Math.round((ach.progress / ach.target) * 100)) : 0;
+                const rMeta = ACHIEVEMENT_RARITY_META[ach.rarity];
                 return (
                   <div
                     key={ach.id}
@@ -2035,14 +2229,14 @@ export const StatsView: React.FC = () => {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-bold text-white truncate">{ach.title}</span>
-                      <span className="text-[10px] font-mono font-semibold text-amber-300 shrink-0 tabular-nums">
+                      <span className="text-[10px] font-mono font-semibold shrink-0 tabular-nums" style={{ color: rMeta.color }}>
                         +{ach.points} XP · {pct}%
                       </span>
                     </div>
                     <div className="h-1.5 rounded-full bg-white/[0.07] overflow-hidden">
                       <div
                         className="h-full rounded-full transition-all"
-                        style={{ width: `${pct}%`, background: 'var(--accent)' }}
+                        style={{ width: `${pct}%`, background: rMeta.color }}
                       />
                     </div>
                     <div className="text-[10px] font-mono text-[var(--text-muted)] truncate tabular-nums">
@@ -2055,25 +2249,28 @@ export const StatsView: React.FC = () => {
           </div>
         )}
 
-        {/* Category Filter Tabs (All 7 Categories including Secret Trophies) */}
+        {/* All 10 Category Filter Tabs */}
         <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
-              ['all', 'All Categories', achievementSummary.unlocked, achievementSummary.total],
+              ['all', 'All', achievementSummary.unlocked, achievementSummary.total],
               ['listening', 'Listening', achievementSummary.byCategory.listening.unlocked, achievementSummary.byCategory.listening.total],
-              ['streak', 'Streaks & Habits', achievementSummary.byCategory.streak.unlocked, achievementSummary.byCategory.streak.total],
+              ['streak', 'Streaks', achievementSummary.byCategory.streak.unlocked, achievementSummary.byCategory.streak.total],
               ['collection', 'Collection', achievementSummary.byCategory.collection.unlocked, achievementSummary.byCategory.collection.total],
-              ['eras', 'Eras & Producers', achievementSummary.byCategory.eras.unlocked, achievementSummary.byCategory.eras.total],
-              ['studio', 'Studio & Audio', achievementSummary.byCategory.studio.unlocked, achievementSummary.byCategory.studio.total],
-              ['vaultle', '999 Vaultle', achievementSummary.byCategory.vaultle.unlocked, achievementSummary.byCategory.vaultle.total],
-              ['secret', 'Secret Trophies', achievementSummary.byCategory.secret.unlocked, achievementSummary.byCategory.secret.total],
+              ['eras', 'Eras', achievementSummary.byCategory.eras.unlocked, achievementSummary.byCategory.eras.total],
+              ['studio', 'Studio', achievementSummary.byCategory.studio.unlocked, achievementSummary.byCategory.studio.total],
+              ['vaultle', 'Vaultle', achievementSummary.byCategory.vaultle.unlocked, achievementSummary.byCategory.vaultle.total],
+              ['arena', 'Arena & Brackets', achievementSummary.byCategory.arena.unlocked, achievementSummary.byCategory.arena.total],
+              ['mastery', 'Mastery & Prestige', achievementSummary.byCategory.mastery.unlocked, achievementSummary.byCategory.mastery.total],
+              ['social', 'Profile & Social', achievementSummary.byCategory.social.unlocked, achievementSummary.byCategory.social.total],
+              ['secret', 'Secrets', achievementSummary.byCategory.secret.unlocked, achievementSummary.byCategory.secret.total],
             ] as const
           ).map(([cat, label, uCount, tCount]) => (
             <button
               key={cat}
               type="button"
               onClick={() => setAchievementFilter(cat)}
-              className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold transition whitespace-nowrap tabular-nums border ${
+              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition whitespace-nowrap tabular-nums border ${
                 achievementFilter === cat
                   ? 'bg-white text-black border-white'
                   : 'bg-white/[0.04] border-white/[0.08] text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.08]'
@@ -2087,109 +2284,234 @@ export const StatsView: React.FC = () => {
           ))}
         </div>
 
-        {/* Achievements Grid */}
+        {/* Grouped Multi-Tier Tier I-V Chains */}
+        {groupedAchievementDisplay.chains.length > 0 && (
+          <div className="space-y-2.5">
+            <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--text-muted)]">
+              Multi-Tier Progressive Chains (Tier I → V)
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {groupedAchievementDisplay.chains.map((chain) => {
+                const unlockedSteps = chain.steps.filter((s) => s.unlocked);
+                const highestUnlocked = unlockedSteps[unlockedSteps.length - 1] ?? null;
+                const activeStep = chain.steps.find((s) => !s.unlocked) ?? chain.steps[chain.steps.length - 1]!;
+                const activeMeta = ACHIEVEMENT_RARITY_META[activeStep.rarity];
+                const pct =
+                  activeStep.target > 0
+                    ? Math.min(100, Math.round((activeStep.progress / activeStep.target) * 100))
+                    : 0;
+                const isPinned = highestUnlocked
+                  ? pinnedAchievementIds.includes(highestUnlocked.id)
+                  : false;
+                const chainXpEarned = unlockedSteps.reduce((sum, s) => sum + s.points, 0);
+                const chainXpTotal = chain.steps.reduce((sum, s) => sum + s.points, 0);
+
+                return (
+                  <div
+                    key={chain.chainId}
+                    className="rounded-xl border border-white/[0.1] bg-white/[0.03] p-4 space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-extrabold text-white truncate">
+                            {chain.chainLabel}
+                          </span>
+                          <span className="text-[10px] font-mono text-[var(--text-muted)] tabular-nums shrink-0">
+                            {unlockedSteps.length}/{chain.steps.length} Tiers
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-[var(--text-muted)] mt-0.5 truncate">
+                          {activeStep.unlocked
+                            ? `Chain Complete · ${activeStep.title}`
+                            : `Next: ${activeStep.title} — ${activeStep.description}`}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {highestUnlocked && (
+                          <button
+                            type="button"
+                            onClick={() => handlePinToggle(highestUnlocked)}
+                            className={`p-1.5 rounded-lg border text-[10px] transition ${
+                              isPinned
+                                ? 'bg-amber-500/20 border-amber-400/40 text-amber-300'
+                                : 'bg-white/[0.04] border-white/[0.1] text-white/60 hover:text-white'
+                            }`}
+                            title={isPinned ? 'Unpin from Showcase' : `Pin ${highestUnlocked.title}`}
+                          >
+                            <Pin size={11} />
+                          </button>
+                        )}
+                        <div className="text-right font-mono tabular-nums">
+                          <div className="text-[10.5px] font-bold text-amber-300">
+                            {chainXpEarned}/{chainXpTotal} XP
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 5-Pip Staircase */}
+                    <div className="grid grid-cols-5 gap-1.5">
+                      {chain.steps.map((st, idx) => {
+                        const rMeta = ACHIEVEMENT_RARITY_META[st.rarity];
+                        const roman = ['I', 'II', 'III', 'IV', 'V'][idx] ?? String(idx + 1);
+                        return (
+                          <div
+                            key={st.id}
+                            title={`${st.title} (${rMeta.label}, +${st.points} XP) — ${st.progressLabel}`}
+                            className={`rounded-lg px-2 py-1.5 text-center border font-mono ${
+                              st.unlocked
+                                ? 'bg-white/[0.08] text-white'
+                                : 'bg-white/[0.02] border-white/[0.06] text-[var(--text-muted)]'
+                            }`}
+                            style={st.unlocked ? { borderColor: `${rMeta.color}66` } : undefined}
+                          >
+                            <div className="text-[10px] font-black" style={{ color: st.unlocked ? rMeta.color : undefined }}>
+                              {roman}
+                            </div>
+                            <div className="text-[9px] tabular-nums opacity-75">+{st.points}</div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="h-1.5 rounded-full bg-white/[0.07] overflow-hidden">
+                        <div
+                          className="h-full rounded-full transition-all"
+                          style={{
+                            width: `${pct}%`,
+                            background: activeStep.unlocked ? activeMeta.color : 'var(--accent)',
+                          }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] font-mono text-[var(--text-muted)] tabular-nums">
+                        <span>{activeStep.progressLabel}</span>
+                        <span style={{ color: activeMeta.color }}>{activeMeta.label}</span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Standalone / Flat Achievements Grid */}
         {visibleAchievements.length === 0 ? (
           <div className="py-8 text-center text-xs text-[var(--text-muted)]">
             No achievements match the selected filters.
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {visibleAchievements.map((ach) => {
-              const isHiddenSecret = Boolean(ach.secret && !ach.unlocked);
-              const pct = ach.target > 0 ? Math.min(100, Math.round((ach.progress / ach.target) * 100)) : 0;
-              const tierColor =
-                ach.tier === 'legendary'
-                  ? '#c084fc'
-                  : ach.tier === 'diamond'
-                    ? '#38bdf8'
-                    : ach.tier === 'gold'
-                      ? '#f5b942'
-                      : ach.tier === 'silver'
-                        ? '#cbd5e1'
-                        : '#d97706';
-              return (
-                <div
-                  key={ach.id}
-                  className={`rounded-xl border p-3.5 space-y-2.5 transition ${
-                    ach.unlocked
-                      ? 'bg-white/[0.05] border-white/[0.15]'
-                      : isHiddenSecret
-                        ? 'bg-purple-500/[0.04] border-purple-400/20'
-                        : 'bg-white/[0.02] border-white/[0.06] opacity-85'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <div
-                        className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-                        style={{
-                          background: ach.unlocked
-                            ? `${tierColor}22`
-                            : isHiddenSecret
-                              ? 'rgba(192,132,252,0.14)'
-                              : 'rgba(255,255,255,0.05)',
-                          color: ach.unlocked
-                            ? tierColor
-                            : isHiddenSecret
-                              ? '#c084fc'
-                              : 'rgba(255,255,255,0.35)',
-                        }}
-                      >
-                        {ach.unlocked ? (
-                          <Trophy size={14} />
-                        ) : isHiddenSecret ? (
-                          <EyeOff size={13} />
-                        ) : (
-                          <Lock size={13} />
-                        )}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-white truncate">
-                          {isHiddenSecret ? 'Secret Vault Trophy' : ach.title}
-                        </div>
+          groupedAchievementDisplay.singles.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {groupedAchievementDisplay.singles.map((ach) => {
+                const isHiddenSecret = Boolean(ach.secret && !ach.unlocked);
+                const pct = ach.target > 0 ? Math.min(100, Math.round((ach.progress / ach.target) * 100)) : 0;
+                const rMeta = ACHIEVEMENT_RARITY_META[ach.rarity];
+                const isPinned = pinnedAchievementIds.includes(ach.id);
+                return (
+                  <div
+                    key={ach.id}
+                    className={`rounded-xl border p-3.5 space-y-2.5 transition ${
+                      ach.unlocked
+                        ? 'bg-white/[0.05] border-white/[0.15]'
+                        : isHiddenSecret
+                          ? 'bg-purple-500/[0.04] border-purple-400/20'
+                          : 'bg-white/[0.02] border-white/[0.06] opacity-85'
+                    }`}
+                    style={ach.unlocked && ach.rarity === 'mythic' ? { borderColor: `${rMeta.color}66` } : undefined}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
                         <div
-                          className="text-[10px] font-mono uppercase tracking-wider"
-                          style={{ color: isHiddenSecret ? '#c084fc' : tierColor }}
+                          className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+                          style={{
+                            background: ach.unlocked
+                              ? `${rMeta.color}22`
+                              : isHiddenSecret
+                                ? 'rgba(192,132,252,0.14)'
+                                : 'rgba(255,255,255,0.05)',
+                            color: ach.unlocked
+                              ? rMeta.color
+                              : isHiddenSecret
+                                ? '#c084fc'
+                                : 'rgba(255,255,255,0.35)',
+                          }}
                         >
-                          {ach.secret ? 'Secret · ' : ''}
-                          {ach.tier} · {ach.unlocked ? 'Unlocked' : 'Locked'}
+                          {ach.unlocked ? (
+                            <Trophy size={14} />
+                          ) : isHiddenSecret ? (
+                            <EyeOff size={13} />
+                          ) : (
+                            <Lock size={13} />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-white truncate">
+                            {isHiddenSecret ? 'Secret Vault Trophy' : ach.title}
+                          </div>
+                          <div
+                            className="text-[10px] font-mono uppercase tracking-wider truncate"
+                            style={{ color: isHiddenSecret ? '#c084fc' : rMeta.color }}
+                          >
+                            {ach.secret ? 'Secret · ' : ''}
+                            {rMeta.label} · {ach.unlocked ? 'Unlocked' : 'Locked'}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {ach.unlocked && (
+                          <button
+                            type="button"
+                            onClick={() => handlePinToggle(ach)}
+                            className={`p-1 rounded-md border transition ${
+                              isPinned
+                                ? 'bg-amber-500/20 border-amber-400/40 text-amber-300'
+                                : 'bg-white/[0.04] border-white/[0.08] text-white/50 hover:text-white'
+                            }`}
+                            title={isPinned ? 'Unpin from Showcase' : 'Pin to Profile & Passport (max 6)'}
+                          >
+                            <Pin size={10.5} />
+                          </button>
+                        )}
+                        <div className="text-right">
+                          <div className="text-[10px] font-mono font-bold text-amber-300 tabular-nums">
+                            +{ach.points} XP
+                          </div>
+                          <div className="text-[10px] font-mono text-[var(--text-secondary)] tabular-nums">
+                            {isHiddenSecret ? '???' : `${pct}%`}
+                          </div>
                         </div>
                       </div>
                     </div>
-                    <div className="text-right shrink-0">
-                      <div className="text-[10px] font-mono font-bold text-amber-300 tabular-nums">
-                        +{ach.points} XP
+
+                    <p className={`text-[11px] text-[var(--text-muted)] leading-snug ${isHiddenSecret ? 'italic' : ''}`}>
+                      {isHiddenSecret
+                        ? ach.secretHint ?? 'Hidden Vault milestone — keep exploring to uncover.'
+                        : ach.description}
+                    </p>
+
+                    <div className="space-y-1">
+                      <div className="h-1.5 rounded-full bg-white/[0.07] overflow-hidden">
+                        <div
+                          className="h-full rounded-full transition-all"
+                          style={{
+                            width: `${isHiddenSecret ? 0 : pct}%`,
+                            background: ach.unlocked ? rMeta.color : 'var(--accent)',
+                          }}
+                        />
                       </div>
-                      <div className="text-[10px] font-mono text-[var(--text-secondary)] tabular-nums">
-                        {isHiddenSecret ? '???' : `${pct}%`}
+                      <div className="text-[10px] font-mono text-[var(--text-muted)] tabular-nums">
+                        {isHiddenSecret ? 'Hidden progress — unlock to reveal' : ach.progressLabel}
                       </div>
                     </div>
                   </div>
-
-                  <p className={`text-[11px] text-[var(--text-muted)] leading-snug ${isHiddenSecret ? 'italic' : ''}`}>
-                    {isHiddenSecret
-                      ? ach.secretHint ?? 'Hidden Vault milestone — keep exploring to uncover.'
-                      : ach.description}
-                  </p>
-
-                  <div className="space-y-1">
-                    <div className="h-1.5 rounded-full bg-white/[0.07] overflow-hidden">
-                      <div
-                        className="h-full rounded-full transition-all"
-                        style={{
-                          width: `${isHiddenSecret ? 0 : pct}%`,
-                          background: ach.unlocked ? tierColor : 'var(--accent)',
-                        }}
-                      />
-                    </div>
-                    <div className="text-[10px] font-mono text-[var(--text-muted)] tabular-nums">
-                      {isHiddenSecret ? 'Hidden progress — unlock to reveal' : ach.progressLabel}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )
         )}
       </section>
 
@@ -2270,6 +2592,19 @@ export const StatsView: React.FC = () => {
         avgBpm={sonic.avgBpm}
         topKey={sonic.topKeys[0]?.key ?? null}
         topLocation={sonic.topLocations[0]?.location ?? null}
+      />
+
+      <CollectorPassportModal
+        open={passportOpen}
+        onClose={() => setPassportOpen(false)}
+        xpSummary={xpSummary}
+        seasonalRank={seasonalRank}
+        achievementSummary={achievementSummary}
+        achievements={achievements}
+        eraMastery={eraMasteryList}
+        topGrails={topGrailTracks}
+        verifiedHours={totalSeconds / 3600}
+        verifiedPlays={totalPlays}
       />
       </div>
     </div>

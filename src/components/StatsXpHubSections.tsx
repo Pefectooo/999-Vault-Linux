@@ -37,11 +37,15 @@ import type {
   XpEventSource,
   XpLedgerEntry,
 } from '../types';
-import type {
-  PeriodComparisonsResult,
-  PeriodMetricDelta,
-  PersonalRecordsSummary,
-  UnifiedXpSummary,
+import {
+  PRESTIGE_ROMAN,
+  VAULT_UNLOCKABLE_AURAS,
+  VAULT_UNLOCKABLE_FRAMES,
+  VAULT_UNLOCKABLE_TITLES,
+  type PeriodComparisonsResult,
+  type PeriodMetricDelta,
+  type PersonalRecordsSummary,
+  type UnifiedXpSummary,
 } from '../utils/xpEngine';
 
 const ERA_BY_CODE = new Map(
@@ -56,6 +60,12 @@ function formatSourceLabel(source: XpEventSource): string {
       return 'Listening';
     case 'vaultle':
       return 'Vaultle';
+    case 'arena':
+      return 'Vault Arena';
+    case 'tournament':
+      return 'Tournament';
+    case 'tier-list':
+      return 'Tier List';
     case 'quest':
       return 'Quest';
     case 'daily-goal':
@@ -64,6 +74,12 @@ function formatSourceLabel(source: XpEventSource): string {
       return 'Quote';
     case 'curation':
       return 'Curation';
+    case 'booster':
+      return '2x Overdrive';
+    case 'prestige':
+      return 'Prestige';
+    default:
+      return 'Vault XP';
   }
 }
 
@@ -85,17 +101,45 @@ export const VaultXpHubSection: React.FC<{
   xpSummary: UnifiedXpSummary;
   xpLedger: XpLedgerEntry[];
 }> = ({ xpSummary, xpLedger }) => {
-  const { levelInfo, streakMultiplier, currentStreak, sources } = xpSummary;
+  const collectorHandle = useXpStore((s) => s.collectorHandle);
+  const equippedTitleId = useXpStore((s) => s.equippedTitleId);
+  const equippedFrameId = useXpStore((s) => s.equippedFrameId);
+  const equippedAuraId = useXpStore((s) => s.equippedAuraId);
+
+  const { levelInfo, streakMultiplier, currentStreak, prestigeLevel, prestigeMultiplier, sources } = xpSummary;
   const xpToNext = Math.max(0, levelInfo.nextLevelXp - levelInfo.totalXp);
 
+  const equippedTitle =
+    VAULT_UNLOCKABLE_TITLES.find((t) => t.id === equippedTitleId)?.name ?? null;
+  const equippedFrame =
+    VAULT_UNLOCKABLE_FRAMES.find((f) => f.id === equippedFrameId) ?? VAULT_UNLOCKABLE_FRAMES[0]!;
+  const equippedAura =
+    VAULT_UNLOCKABLE_AURAS.find((a) => a.id === equippedAuraId) ?? VAULT_UNLOCKABLE_AURAS[0]!;
+
+  const frameBorderColor =
+    equippedFrame.id === 'frame-obsidian'
+      ? undefined
+      : equippedFrame.previewColor.startsWith('#')
+        ? `${equippedFrame.previewColor}66`
+        : undefined;
+  const barStart = equippedAura.id === 'aura-default' ? 'var(--accent)' : equippedAura.previewColor;
+  const barEnd =
+    equippedAura.id === 'aura-default'
+      ? levelInfo.rankAccent
+      : equippedAura.secondaryColor ?? levelInfo.rankAccent;
+
   return (
-    <section className="vault-glass rounded-2xl border p-5 space-y-5">
+    <section
+      className="vault-glass rounded-2xl border p-5 space-y-5"
+      style={frameBorderColor ? { borderColor: frameBorderColor } : undefined}
+    >
       {/* Top Level & Rank Strip */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[var(--border-subtle)]">
         <div className="flex items-center gap-4 min-w-0">
           <div
-            className="w-14 h-14 rounded-2xl flex flex-col items-center justify-center shrink-0 border border-white/15"
+            className="w-14 h-14 rounded-2xl flex flex-col items-center justify-center shrink-0 border"
             style={{
+              borderColor: frameBorderColor ?? 'rgba(255,255,255,0.15)',
               background: `color-mix(in srgb, ${levelInfo.rankAccent} 18%, rgba(255,255,255,0.03))`,
             }}
           >
@@ -109,18 +153,21 @@ export const VaultXpHubSection: React.FC<{
           </div>
 
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <h2 className="text-lg font-extrabold text-white tracking-tight">
-                {levelInfo.rankTitle}
+                {collectorHandle}
               </h2>
+              <span className="text-xs font-semibold text-white/80">
+                · {equippedTitle && equippedTitle !== '999 Initiate' ? equippedTitle : levelInfo.rankTitle}
+              </span>
+              {prestigeLevel > 0 && (
+                <span className="text-[11px] font-mono font-bold text-amber-300 tabular-nums">
+                  · Ascension {PRESTIGE_ROMAN[prestigeLevel]}
+                </span>
+              )}
               <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
                 · {levelInfo.totalXp.toLocaleString()} Total XP
               </span>
-              {streakMultiplier > 1 && (
-                <span className="text-[11px] font-mono font-semibold text-emerald-400 tabular-nums">
-                  · {streakMultiplier.toFixed(2)}x Streak Boost ({currentStreak}d)
-                </span>
-              )}
             </div>
             <div className="mt-2 flex items-center gap-3 max-w-xl">
               <div className="flex-1 h-2 rounded-full bg-white/[0.07] overflow-hidden">
@@ -128,7 +175,7 @@ export const VaultXpHubSection: React.FC<{
                   className="h-full rounded-full transition-all duration-500"
                   style={{
                     width: `${levelInfo.levelProgressPct}%`,
-                    background: `linear-gradient(90deg, var(--accent), ${levelInfo.rankAccent})`,
+                    background: `linear-gradient(90deg, ${barStart}, ${barEnd})`,
                   }}
                 />
               </div>
@@ -147,7 +194,20 @@ export const VaultXpHubSection: React.FC<{
           </div>
         </div>
 
-        <div className="flex items-center gap-4 shrink-0 text-right">
+        <div className="flex items-center gap-5 shrink-0 text-right">
+          {prestigeLevel > 0 && (
+            <div>
+              <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--text-muted)]">
+                Prestige Mult
+              </div>
+              <div className="text-lg font-bold font-mono tabular-nums text-amber-300 mt-0.5">
+                {prestigeMultiplier.toFixed(2)}x
+              </div>
+              <div className="text-[10px] font-mono text-[var(--text-muted)] tabular-nums">
+                Ascension {PRESTIGE_ROMAN[prestigeLevel]}
+              </div>
+            </div>
+          )}
           <div>
             <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--text-muted)]">
               Streak Multiplier
@@ -156,7 +216,7 @@ export const VaultXpHubSection: React.FC<{
               {streakMultiplier.toFixed(2)}x
             </div>
             <div className="text-[10px] font-mono text-[var(--text-muted)] tabular-nums">
-              +5% / day · max 1.50x
+              {currentStreak}d active · max 1.50x
             </div>
           </div>
         </div>
@@ -171,7 +231,7 @@ export const VaultXpHubSection: React.FC<{
               <span>XP Source Breakdown</span>
             </h3>
             <span className="text-[10.5px] font-mono text-[var(--text-muted)] tabular-nums">
-              6 active channels
+              {sources.length} active channels
             </span>
           </div>
           <div className="space-y-2.5 pt-1">
@@ -196,7 +256,11 @@ export const VaultXpHubSection: React.FC<{
                           ? '#34d399'
                           : src.id === 'trophies'
                             ? '#f5b942'
-                            : 'var(--accent)',
+                            : src.id === 'prestige-bonus'
+                              ? '#f43f5e'
+                              : src.id === 'arena'
+                                ? '#38bdf8'
+                                : 'var(--accent)',
                     }}
                   />
                 </div>

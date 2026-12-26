@@ -888,6 +888,7 @@ export type ActiveView =
   | 'snippets'
   | 'radio'
   | 'games'
+  | 'grail-arena'
   | 'vault-map'
   | 'stems-vault'
   | 'mashup'
@@ -1181,8 +1182,27 @@ export interface AutoMixTransitionInfo {
   triggeredAt: number;
 }
 
-export type AchievementCategory = 'listening' | 'streak' | 'collection' | 'eras' | 'studio' | 'vaultle' | 'secret';
+export type AchievementCategory =
+  | 'listening'
+  | 'streak'
+  | 'collection'
+  | 'eras'
+  | 'studio'
+  | 'vaultle'
+  | 'arena'
+  | 'mastery'
+  | 'social'
+  | 'secret';
+
 export type AchievementTier = 'bronze' | 'silver' | 'gold' | 'diamond' | 'legendary';
+
+export type AchievementRarity =
+  | 'common'
+  | 'uncommon'
+  | 'rare'
+  | 'epic'
+  | 'legendary'
+  | 'mythic';
 
 export interface VaultAchievement {
   id: string;
@@ -1194,19 +1214,32 @@ export interface VaultAchievement {
   target: number;
   progressLabel: string;
   tier: AchievementTier;
+  rarity: AchievementRarity;
   points: number;
   secret?: boolean;
   secretHint?: string;
+  /** Optional multi-tier chain metadata (Tier I -> V) */
+  chainId?: string;
+  chainLabel?: string;
+  chainStep?: number;
+  chainTotal?: number;
 }
 
 export type XpEventSource =
   | 'listening'
   | 'verified-play'
   | 'vaultle'
+  | 'arena'
+  | 'tournament'
+  | 'tier-list'
   | 'quest'
   | 'daily-goal'
   | 'quote-card'
-  | 'curation';
+  | 'curation'
+  | 'booster'
+  | 'prestige'
+  | 'era-mastery'
+  | 'trophy';
 
 export interface XpLedgerEntry {
   id: string;
@@ -1246,6 +1279,89 @@ export interface VaultQuest {
   claimed: boolean;
 }
 
+export type VaultArenaModeId = 'lyric-fill' | 'era-clash' | 'speed-blitz';
+
+export interface ArenaModeStats {
+  gamesPlayed: number;
+  gamesWon: number;
+  highScore: number;
+  bestCombo: number;
+  totalCorrect: number;
+  totalXpEarned: number;
+  lastPlayedAt: number | null;
+}
+
+export interface SavedTournamentRecord {
+  id: string;
+  completedAt: number;
+  bracketSize: 8 | 16 | 32;
+  poolLabel: string;
+  championTrackId: string;
+  championTitle: string;
+  championArtist: string;
+  championEraCode: string | null;
+  runnerUpTitle: string;
+}
+
+export type TierRankId = 'S+' | 'S' | 'A' | 'B' | 'C' | 'D';
+
+export interface SavedTierList {
+  id: string;
+  name: string;
+  updatedAt: number;
+  tierLabels: Record<TierRankId, string>;
+  tiers: Record<TierRankId, string[]>;
+}
+
+export type UnlockableKind = 'title' | 'frame' | 'aura';
+
+export interface UnlockableItem {
+  id: string;
+  kind: UnlockableKind;
+  name: string;
+  description: string;
+  unlockLevel: number;
+  minPrestige?: number;
+  previewColor: string;
+  secondaryColor?: string;
+  frameClass?: string;
+}
+
+export interface PrestigeHistoryEntry {
+  ascension: number;
+  ascendedAt: number;
+  levelAtAscension: number;
+  totalXpAtAscension: number;
+}
+
+export interface LiveXpToast {
+  id: string;
+  xp: number;
+  label: string;
+  detail?: string;
+  source: XpEventSource;
+  multiplierText?: string;
+}
+
+export interface TrophyUnlockToast {
+  id: string;
+  achievementId: string;
+  title: string;
+  rarity: AchievementRarity;
+  points: number;
+  secret?: boolean;
+}
+
+export interface LevelUpCelebration {
+  id: string;
+  fromLevel: number;
+  toLevel: number;
+  rankTitle: string;
+  rankAccent: string;
+  newlyUnlockedNames: string[];
+  prestigeLevel: number;
+}
+
 export interface XpProfileData {
   version: number;
   claimedQuestIds: Record<string, { xp: number; claimedAt: number; title?: string }>;
@@ -1253,4 +1369,24 @@ export interface XpProfileData {
   topGrailIds: string[];
   savedQuotes: SavedLyricQuote[];
   dailyGoalRewardedDates: string[];
+  // v2 major progression fields
+  collectorHandle: string;
+  prestigeLevel: number;
+  prestigeHistory: PrestigeHistoryEntry[];
+  equippedTitleId: string;
+  equippedFrameId: string;
+  equippedAuraId: string;
+  dailyBoosterLastDateKey: string | null;
+  dailyBoosterExpiresAt: number | null;
+  bonusBoosterXp: number;
+  streakShieldDates: string[];
+  streakShieldAutoProtect: boolean;
+  pinnedAchievementIds: string[];
+  seenUnlockedAchievementIds: string[];
+  lastCelebratedLevel: number | null;
+  arenaStats: Record<VaultArenaModeId, ArenaModeStats>;
+  savedTournaments: SavedTournamentRecord[];
+  savedTierLists: SavedTierList[];
+  passportExportCount: number;
+  dataExportCount: number;
 }

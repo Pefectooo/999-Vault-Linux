@@ -8,9 +8,24 @@ export function getLocalDateKey(ts: number | Date = Date.now()): string {
   return `${y}-${m}-${day}`;
 }
 
+function getIsoWeekKeyForDate(d: Date): string {
+  const utc = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  const dayNum = utc.getUTCDay() || 7;
+  utc.setUTCDate(utc.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((utc.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  return `${utc.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+function parseDateKeyLocal(dateKey: string): Date {
+  const [y, m, d] = dateKey.split('-').map((n) => parseInt(n, 10));
+  return new Date(y ?? 1970, (m ?? 1) - 1, d ?? 1);
+}
+
 export function computeListeningStreaks(
   dailyActivity: Record<string, { seconds: number; plays: number }>,
-  now = new Date()
+  now = new Date(),
+  shieldedDates: string[] = []
 ): { currentStreak: number; longestStreak: number } {
   const activeKeys = new Set<string>();
   for (const [key, val] of Object.entries(dailyActivity)) {
@@ -18,40 +33,113 @@ export function computeListeningStreaks(
       activeKeys.add(key);
     }
   }
+  const shieldSet = new Set(shieldedDates.filter((k) => typeof k === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(k)));
   if (activeKeys.size === 0) return { currentStreak: 0, longestStreak: 0 };
 
-  // Compute current streak ending today or yesterday
+  // Merge active listening days + shielded bridge days for continuity
+  const bridgedKeys = new Set<string>(activeKeys);
+  for (const sk of shieldSet) {
+    bridgedKeys.add(sk);
+  }
+
+  // Compute current streak ending today or yesterday (counted in genuine active days + shielded days)
   let currentStreak = 0;
   const cursor = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  if (!activeKeys.has(getLocalDateKey(cursor))) {
+  if (!bridgedKeys.has(getLocalDateKey(cursor))) {
     cursor.setDate(cursor.getDate() - 1);
   }
-  while (activeKeys.has(getLocalDateKey(cursor))) {
+  // Ensure the streak actually connects to at least one real listening day
+  let hasRealDayInCurrent = false;
+  while (bridgedKeys.has(getLocalDateKey(cursor))) {
+    const k = getLocalDateKey(cursor);
+    if (activeKeys.has(k)) hasRealDayInCurrent = true;
     currentStreak++;
     cursor.setDate(cursor.getDate() - 1);
   }
+  if (!hasRealDayInCurrent) currentStreak = 0;
 
-  // Compute all-time longest consecutive day run
-  const sortedDates = Array.from(activeKeys)
-    .map((k) => {
-      const [y, m, d] = k.split('-').map((n) => parseInt(n, 10));
-      return new Date(y ?? 1970, (m ?? 1) - 1, d ?? 1).getTime();
-    })
-    .sort((a, b) => a - b);
+  // Compute all-time longest consecutive day run across bridged days
+  const sortedDates = Array.from(bridgedKeys)
+    .map((k) => ({ key: k, ts: parseDateKeyLocal(k).getTime(), isReal: activeKeys.has(k) }))
+    .sort((a, b) => a.ts - b.ts);
 
-  let longestStreak = 1;
-  let run = 1;
-  for (let i = 1; i < sortedDates.length; i++) {
-    const diffDays = Math.round((sortedDates[i]! - sortedDates[i - 1]!) / (24 * 60 * 60 * 1000));
-    if (diffDays === 1) {
-      run++;
-      if (run > longestStreak) longestStreak = run;
-    } else if (diffDays > 1) {
+  let longestStreak = 0;
+  let run = 0;
+  let runHasReal = false;
+  for (let i = 0; i < sortedDates.length; i++) {
+    const curr = sortedDates[i]!;
+    if (i === 0) {
       run = 1;
+      runHasReal = curr.isReal;
+    } else {
+      const prev = sortedDates[i - 1]!;
+      const diffDays = Math.round((curr.ts - prev.ts) / (24 * 60 * 60 * 1000));
+      if (diffDays === 1) {
+        run++;
+        if (curr.isReal) runHasReal = true;
+      } else if (diffDays > 1) {
+        run = 1;
+        runHasReal = curr.isReal;
+      }
+    }
+    if (runHasReal && run > longestStreak) {
+      longestStreak = run;
     }
   }
 
   return { currentStreak, longestStreak: Math.max(longestStreak, currentStreak) };
+}
+
+export interface StreakShieldStatus {
+  weekKey: string;
+  availableThisWeek: boolean;
+  usedDateThisWeek: string | null;
+  yesterdayKey: string;
+  yesterdayNeedsShield: boolean;
+  yesterdayAlreadyShielded: boolean;
+  protectedCount: number;
+}
+
+/**
+ * Evaluates whether the user's 1x-per-ISO-week Streak Shield is available,
+ * and whether yesterday is a single missed gap protecting an active prior streak.
+ */
+export function getStreakShieldStatus(
+  dailyActivity: Record<string, { seconds: number; plays: number }>,
+  shieldedDates: string[] = [],
+  now = new Date()
+): StreakShieldStatus {
+  const weekKey = getIsoWeekKeyForDate(now);
+  const validShields = shieldedDates.filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k));
+  const usedDateThisWeek =
+    validShields.find((k) => getIsoWeekKeyForDate(parseDateKeyLocal(k)) === weekKey) ?? null;
+  const availableThisWeek = usedDateThisWeek === null;
+
+  const isDayActive = (dateKey: string): boolean => {
+    const rec = dailyActivity[dateKey];
+    return Boolean(rec && ((rec.seconds ?? 0) >= 30 || (rec.plays ?? 0) >= 1));
+  };
+
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const twoDaysAgo = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 2);
+  const yesterdayKey = getLocalDateKey(yesterday);
+  const twoDaysAgoKey = getLocalDateKey(twoDaysAgo);
+
+  const yesterdayAlreadyShielded = validShields.includes(yesterdayKey);
+  const yesterdayNeedsShield =
+    !isDayActive(yesterdayKey) &&
+    !yesterdayAlreadyShielded &&
+    (isDayActive(twoDaysAgoKey) || validShields.includes(twoDaysAgoKey));
+
+  return {
+    weekKey,
+    availableThisWeek,
+    usedDateThisWeek,
+    yesterdayKey,
+    yesterdayNeedsShield,
+    yesterdayAlreadyShielded,
+    protectedCount: validShields.length,
+  };
 }
 
 export interface PeakListeningDay {

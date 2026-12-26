@@ -64,6 +64,7 @@ import { AudioClipDeck } from './games/AudioClipDeck';
 import { SongAutocomplete } from './games/SongAutocomplete';
 import { GameRevealCard, type RevealSongSummary } from './games/GameRevealCard';
 import { GameStatsModal } from './games/GameStatsPanel';
+import { VaultArenaPanel } from './games/VaultArenaPanel';
 import type {
   AudioPoolFilter,
   AudioTrack,
@@ -121,6 +122,7 @@ export const GamesView: React.FC = () => {
 
   const dateKey = useMemo(() => getTodayDateKey(), []);
 
+  const [gameHubTab, setGameHubTab] = useState<'vaultle' | 'arena'>('vaultle');
   const [mode, setMode] = useState<GameModeId>('audio');
   const [playStyle, setPlayStyle] = useState<GamePlayStyle>('daily');
   const [audioPoolFilter, setAudioPoolFilter] = useState<AudioPoolFilter>('all');
@@ -819,57 +821,101 @@ export const GamesView: React.FC = () => {
             <div className="flex items-center gap-2.5">
               <Gamepad2 size={24} style={{ color: 'var(--accent)' }} />
               <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-white">
-                999 Vaultle
+                {gameHubTab === 'vaultle' ? '999 Vaultle' : '999 Vault Arena'}
               </h1>
             </div>
             <p className="text-xs md:text-sm text-[var(--text-secondary)] mt-1">
-              Daily guessing challenges &amp; endless practice powered by juicewrld.io and your local vault.
+              {gameHubTab === 'vaultle'
+                ? 'Daily guessing challenges & endless practice powered by juicewrld.io and your local vault.'
+                : 'Fast-paced XP mini-games: Lyric Fill, Era Clash & 60s Speed Blitz.'}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            {/* Daily vs Endless Toggle */}
+            {/* Hub Switcher: 999 Vaultle | Vault Arena */}
             <div className="inline-flex items-center p-1 rounded-xl bg-white/[0.05] border border-white/[0.09]">
               <button
                 type="button"
-                onClick={() => setPlayStyle('daily')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition ${
-                  playStyle === 'daily'
+                onClick={() => setGameHubTab('vaultle')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition ${
+                  gameHubTab === 'vaultle'
                     ? 'bg-white/[0.14] text-white shadow-sm'
                     : 'text-[var(--text-secondary)] hover:text-white'
                 }`}
               >
-                <Calendar size={13} />
-                <span>Daily ({dateKey})</span>
+                999 Vaultle
               </button>
               <button
                 type="button"
-                onClick={() => setPlayStyle('endless')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition ${
-                  playStyle === 'endless'
+                onClick={() => {
+                  gameAudioController.stopPlaybackOnly();
+                  setGameHubTab('arena');
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition ${
+                  gameHubTab === 'arena'
                     ? 'bg-white/[0.14] text-white shadow-sm'
                     : 'text-[var(--text-secondary)] hover:text-white'
                 }`}
               >
-                <InfinityIcon size={13} />
-                <span>Endless</span>
+                Vault Arena (3 Modes)
               </button>
             </div>
 
-            {/* Compact Mode Stats Button */}
-            <button
-              type="button"
-              onClick={() => setStatsOpen(true)}
-              className="px-3.5 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.11] border border-white/[0.09] text-xs font-semibold text-white flex items-center gap-2 whitespace-nowrap shrink-0 transition"
-            >
-              <Flame size={14} className="text-amber-400" />
-              <span className="font-mono tabular-nums">{activeStats.currentStreak}</span>
-              <span aria-hidden="true" className="text-white/25">·</span>
-              <span className="font-mono tabular-nums text-[var(--text-secondary)]">{winRate}%</span>
-              <BarChart3 size={14} style={{ color: 'var(--accent)' }} />
-            </button>
+            {gameHubTab === 'vaultle' && (
+              <>
+                {/* Daily vs Endless Toggle */}
+                <div className="inline-flex items-center p-1 rounded-xl bg-white/[0.05] border border-white/[0.09]">
+                  <button
+                    type="button"
+                    onClick={() => setPlayStyle('daily')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition ${
+                      playStyle === 'daily'
+                        ? 'bg-white/[0.14] text-white shadow-sm'
+                        : 'text-[var(--text-secondary)] hover:text-white'
+                    }`}
+                  >
+                    <Calendar size={13} />
+                    <span>Daily ({dateKey})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPlayStyle('endless')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition ${
+                      playStyle === 'endless'
+                        ? 'bg-white/[0.14] text-white shadow-sm'
+                        : 'text-[var(--text-secondary)] hover:text-white'
+                    }`}
+                  >
+                    <InfinityIcon size={13} />
+                    <span>Endless</span>
+                  </button>
+                </div>
+
+                {/* Compact Mode Stats Button */}
+                <button
+                  type="button"
+                  onClick={() => setStatsOpen(true)}
+                  className="px-3.5 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.11] border border-white/[0.09] text-xs font-semibold text-white flex items-center gap-2 whitespace-nowrap shrink-0 transition"
+                >
+                  <Flame size={14} className="text-amber-400" />
+                  <span className="font-mono tabular-nums">{activeStats.currentStreak}</span>
+                  <span aria-hidden="true" className="text-white/25">·</span>
+                  <span className="font-mono tabular-nums text-[var(--text-secondary)]">{winRate}%</span>
+                  <BarChart3 size={14} style={{ color: 'var(--accent)' }} />
+                </button>
+              </>
+            )}
           </div>
         </div>
+
+        {gameHubTab === 'arena' ? (
+          <VaultArenaPanel
+            unifiedPool={unifiedPool}
+            localTracks={localTracks}
+            catalogLoading={catalogLoading}
+          />
+        ) : (
+        <>
 
         {/* 4-Tab Segmented Mode Switcher */}
         <div
@@ -1357,6 +1403,8 @@ export const GamesView: React.FC = () => {
               />
             )}
           </div>
+        )}
+        </>
         )}
       </div>
 

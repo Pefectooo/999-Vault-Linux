@@ -13,7 +13,7 @@ import {
   isCorruptedJuiceWrldCachedLrc,
 } from '../utils/lrcParser';
 import { PlaySessionTracker } from '../utils/playTracker';
-import { computeListeningStreaks } from '../utils/statsHelpers';
+import { computeListeningStreaks, getStreakShieldStatus } from '../utils/statsHelpers';
 import { getTrackCoverCandidates, classifyTrackQuality } from '../utils/format';
 import { getNormalizedBaseTitle, getVersionDisplayLabel, findTrackVersions } from '../utils/versionGrouping';
 import { KARAOKE_PRESETS } from '../constants/karaokePresets';
@@ -102,13 +102,36 @@ import {
 } from '../utils/queueHelpers';
 import {
   computeActiveQuests,
+  computeEraMasteryList,
   computeLevelFromXp,
   computePeriodComparisons,
   computePersonalRecords,
+  computePrestigeMultiplier,
+  computeSeasonalRankInfo,
+  computeSessionComboMultiplier,
   computeStreakMultiplier,
   computeUnifiedXpSummary,
+  getNewlyUnlockedItemsBetweenLevels,
+  xpRequiredForEraMasteryLevel,
   xpRequiredForLevel,
 } from '../utils/xpEngine';
+import {
+  buildEraClashQuestions,
+  buildLyricFillQuestion,
+  buildSpeedBlitzDeck,
+  computeArenaXpReward,
+} from '../utils/vaultArenaEngine';
+import {
+  createTournamentBracket,
+  pickBracketWinner,
+  undoLastBracketPick,
+} from '../utils/grailBracketEngine';
+import {
+  buildAchievementsCsv,
+  buildTracksStatsCsv,
+  buildVaultStatsJsonExport,
+  escapeCsvCell,
+} from '../utils/statsExport';
 import { useXpStore } from '../stores/useXpStore';
 import { sortPlaylistTracks } from '../utils/playlistSort';
 import {
@@ -3340,9 +3363,9 @@ describe('Daily listening goals & 999 Vault achievements', () => {
         },
       }
     );
-    expect(achievements.length).toBe(84);
-    expect(new Set(achievements.map((a) => a.id)).size).toBe(84);
-    expect(achievements.filter((a) => a.secret).length).toBe(12);
+    expect(achievements.length).toBe(136);
+    expect(new Set(achievements.map((a) => a.id)).size).toBe(136);
+    expect(achievements.filter((a) => a.secret).length).toBe(25);
     expect(achievements.find((a) => a.id === 'first-verified-play')?.unlocked).toBe(true);
     expect(achievements.find((a) => a.id === 'century-club')?.unlocked).toBe(true);
     expect(achievements.find((a) => a.id === 'ten-hours')?.unlocked).toBe(true);
@@ -3355,8 +3378,10 @@ describe('Daily listening goals & 999 Vault achievements', () => {
     expect(achievements.find((a) => a.id === 'club-999')?.unlocked).toBe(false);
 
     const summary = summarizeVaultAchievements(achievements);
-    expect(summary.total).toBe(84);
-    expect(summary.byCategory.secret.total).toBe(12);
+    expect(summary.total).toBe(136);
+    expect(summary.byCategory.secret.total).toBe(25);
+    expect(Object.keys(summary.byCategory)).toHaveLength(10);
+    expect(Object.keys(summary.byRarity)).toHaveLength(6);
     expect(summary.unlocked).toBeGreaterThanOrEqual(10);
     expect(summary.earnedPoints).toBeGreaterThan(0);
     expect(summary.maxPoints).toBeGreaterThan(summary.earnedPoints);
@@ -3582,3 +3607,277 @@ describe('Unified XP Engine, Quests, Period Comparisons, Personal Records & useX
     expect(useXpStore.getState().xpLedger[0]?.source).toBe('quote-card');
   });
 });
+
+describe('Major Update v2: Streak Shield, Prestige, Era Mastery, Vault Arena, Grail Brackets & Exports', () => {
+  it('bridges single missed day with Weekly Streak Shield and tracks weekly shield availability', () => {
+    const now = new Date(2026, 4, 15, 14, 0, 0); // 2026-05-15 (Friday)
+    const dailyActivity = {
+      '2026-05-15': { seconds: 600, plays: 3 },
+      // 2026-05-14 missed
+      '2026-05-13': { seconds: 900, plays: 4 },
+      '2026-05-12': { seconds: 800, plays: 3 },
+    };
+
+    const unshielded = computeListeningStreaks(dailyActivity, now, []);
+    expect(unshielded.currentStreak).toBe(1);
+
+    const statusBefore = getStreakShieldStatus(dailyActivity, [], now);
+    expect(statusBefore.availableThisWeek).toBe(true);
+    expect(statusBefore.yesterdayKey).toBe('2026-05-14');
+    expect(statusBefore.yesterdayNeedsShield).toBe(true);
+
+    const shielded = computeListeningStreaks(dailyActivity, now, ['2026-05-14']);
+    expect(shielded.currentStreak).toBe(4);
+    expect(shielded.longestStreak).toBe(4);
+
+    const statusAfter = getStreakShieldStatus(dailyActivity, ['2026-05-14'], now);
+    expect(statusAfter.availableThisWeek).toBe(false);
+    expect(statusAfter.usedDateThisWeek).toBe('2026-05-14');
+  });
+
+  it('computes Prestige multiplier, Session Combo, Seasonal Rank, 12-Era Mastery & Unlockables', () => {
+    expect(computePrestigeMultiplier(0)).toBe(1);
+    expect(computePrestigeMultiplier(3)).toBe(1.3);
+    expect(computePrestigeMultiplier(10)).toBe(2);
+
+    expect(computeSessionComboMultiplier(1)).toBe(1);
+    expect(computeSessionComboMultiplier(3)).toBe(1.1);
+    expect(computeSessionComboMultiplier(6)).toBe(1.2);
+    expect(computeSessionComboMultiplier(12)).toBe(1.35);
+
+    expect(xpRequiredForEraMasteryLevel(1)).toBe(0);
+    expect(xpRequiredForEraMasteryLevel(10)).toBeGreaterThan(xpRequiredForEraMasteryLevel(5));
+
+    const eraMastery = computeEraMasteryList({
+      tracks: [
+        makeTrack({ id: 'e1', eraCode: 'DRFL', isFavorite: true, rating: 5, hasSyncedLyrics: true }),
+        makeTrack({ id: 'e2', eraCode: 'DRFL' }),
+      ],
+      eraSeconds: { DRFL: 18_000 },
+      trackPlays: { e1: 25 },
+      topGrailIds: ['e1'],
+    });
+    expect(eraMastery.length).toBeGreaterThanOrEqual(11);
+    const drfl = eraMastery.find((e) => e.eraCode === 'DRFL');
+    expect(drfl).toBeDefined();
+    expect(drfl!.level).toBeGreaterThan(5);
+    expect(drfl!.coveragePct).toBe(50);
+
+    const seasonal = computeSeasonalRankInfo(
+      { '2026-05-10': { seconds: 7200, plays: 20 } },
+      new Date(2026, 4, 15)
+    );
+    expect(seasonal.seasonId).toBe('2026-Q2');
+    expect(seasonal.seasonXp).toBeGreaterThan(500);
+    expect(seasonal.daysRemaining).toBeGreaterThan(0);
+
+    const newUnlocks = getNewlyUnlockedItemsBetweenLevels(4, 12, 0);
+    expect(newUnlocks.some((u) => u.id === 'title-crate-digger')).toBe(true);
+    expect(newUnlocks.some((u) => u.id === 'frame-cobalt')).toBe(true);
+  });
+
+  it('generates valid Vault Arena questions (Lyric Fill, Era Clash, Speed Blitz) and XP rewards', () => {
+    const mkSong = (
+      id: string,
+      title: string,
+      eraCode: string,
+      eraName: string,
+      status: 'released' | 'leaked',
+      producer: string,
+      recordedYear: number
+    ) => ({
+      id,
+      catalogId: id,
+      localTrackId: null,
+      localFilePath: null,
+      title,
+      altTitles: [] as string[],
+      status,
+      eraCode,
+      eraName,
+      recordedYear,
+      recordedDateText: String(recordedYear),
+      previewedDateText: null,
+      releasedDateText: null,
+      producers: [producer],
+      coverUrl: null,
+      durationSec: 210,
+      hasAudio: false,
+      hasLyrics: true,
+      notes: [] as string[],
+      snippetCount: 0,
+      url: null,
+    });
+    const sampleSongs = [
+      mkSong('s1', 'Lucid Dreams', 'GBGR', 'GB&GR', 'released', 'Nick Mira', 2017),
+      mkSong('s2', 'Rental', 'DRFL', 'DRFL', 'leaked', 'Seezyn', 2019),
+      mkSong('s3', 'Righteous', 'LND', 'LND', 'released', 'Charlton', 2019),
+      mkSong('s4', 'Autograph', '999', '999 EP', 'released', 'DT', 2017),
+      mkSong('s5', 'Fine China', 'WOD', 'WOD', 'released', 'Wheezy', 2018),
+      mkSong('s6', 'Way Too Many', 'OUT', 'Outsiders', 'leaked', 'Max Lord', 2019),
+    ];
+
+    const fill = buildLyricFillQuestion({
+      song: sampleSongs[0]!,
+      lyricLines: ['I still see your shadows inside my bedroom tonight'],
+      rng: () => 0.25,
+    });
+    expect(fill).not.toBeNull();
+    expect(fill!.options).toHaveLength(4);
+    expect(fill!.options).toContain(fill!.answer);
+    expect(fill!.maskedLine).toContain('______');
+
+    const clashes = buildEraClashQuestions(sampleSongs, 4, () => 0.4);
+    expect(clashes.length).toBeGreaterThanOrEqual(2);
+    expect(clashes[0]!.songA.eraCode).not.toBe(clashes[0]!.songB.eraCode);
+
+    const blitz = buildSpeedBlitzDeck(sampleSongs, 6, () => 0.3);
+    expect(blitz.length).toBeGreaterThanOrEqual(4);
+    expect(blitz[0]!.options).toHaveLength(4);
+    expect(blitz[0]!.options).toContain(blitz[0]!.correctAnswer);
+
+    expect(
+      computeArenaXpReward({
+        mode: 'speed-blitz',
+        correctCount: 12,
+        totalQuestions: 14,
+        bestCombo: 8,
+        score: 900,
+        won: true,
+      })
+    ).toBeGreaterThan(50);
+  });
+
+  it('runs a complete 8-track Grail Tournament bracket with Undo and crowns a champion', () => {
+    const pool = Array.from({ length: 8 }, (_, i) =>
+      makeTrack({ id: `g${i + 1}`, title: `Grail ${i + 1}`, eraCode: 'DRFL' })
+    );
+    let bracket = createTournamentBracket(pool, 8, 'All Tracks', () => 0.1)!;
+    expect(bracket).not.toBeNull();
+    expect(bracket.rounds[0]?.matchups).toHaveLength(4);
+
+    // Pick 1 winner then Undo
+    const afterFirst = pickBracketWinner(bracket, 'A');
+    expect(afterFirst.currentMatchupIndex).toBe(1);
+    const undone = undoLastBracketPick(afterFirst);
+    expect(undone.currentMatchupIndex).toBe(0);
+    expect(undone.rounds[0]?.matchups[0]?.winnerId).toBeNull();
+
+    // Play all 7 matches of an 8-track bracket
+    bracket = undone;
+    for (let step = 0; step < 7; step++) {
+      bracket = pickBracketWinner(bracket, 'A');
+    }
+    expect(bracket.champion).not.toBeNull();
+    expect(bracket.runnerUp).not.toBeNull();
+    expect(bracket.champion!.id).not.toBe(bracket.runnerUp!.id);
+  });
+
+  it('builds RFC-4180 CSV and JSON stat exports cleanly', () => {
+    expect(escapeCsvCell('Hello, "999"')).toBe('"Hello, ""999"""');
+    const tracks = [makeTrack({ id: 'ex1', title: 'Lucid, "Dreams"', eraCode: 'GBGR', isFavorite: true })];
+    const tracksCsv = buildTracksStatsCsv({
+      tracks,
+      trackPlays: { ex1: 7 },
+      trackSeconds: { ex1: 1400 },
+      topGrailIds: ['ex1'],
+    });
+    expect(tracksCsv.startsWith('\uFEFF')).toBe(true);
+    expect(tracksCsv).toContain('"Lucid, ""Dreams"""');
+
+    const achs = computeVaultAchievements(
+      { totalSeconds: 1000, totalPlays: 5, trackPlays: { ex1: 5 }, eraSeconds: {}, producerPlays: {}, statusPlays: {}, dailyActivity: {}, verifiedPlayLog: [] },
+      tracks
+    );
+    const achCsv = buildAchievementsCsv(achs);
+    expect(achCsv.split('\r\n').length).toBe(137); // header + 136 achievements
+
+    const summary = summarizeVaultAchievements(achs);
+    const xpSummary = computeUnifiedXpSummary({
+      stats: { totalSeconds: 1000, totalPlays: 5, dailyActivity: {} },
+      tracks,
+      playlists: [],
+      achievementsEarnedPoints: summary.earnedPoints,
+      dailyGoalMinutes: 30,
+    });
+    const json = buildVaultStatsJsonExport({
+      collectorHandle: 'Test999',
+      stats: { totalSeconds: 1000, totalPlays: 5, eraSeconds: {}, producerPlays: {}, statusPlays: {}, dailyActivity: {} },
+      xpSummary,
+      seasonalRank: computeSeasonalRankInfo({}),
+      eraMastery: computeEraMasteryList({ tracks, eraSeconds: {}, trackPlays: {} }),
+      achievementSummary: summary,
+      achievements: achs,
+      topGrailTitles: ['Lucid, "Dreams"'],
+      savedTournaments: [],
+      savedTierLists: [],
+    });
+    const parsed = JSON.parse(json) as { collectorHandle: string; trophies: { total: number } };
+    expect(parsed.collectorHandle).toBe('Test999');
+    expect(parsed.trophies.total).toBe(136);
+  });
+
+  it('handles useXpStore v2 booster, shield, Arena/Bracket/TierList rewards, 6-pin cap, and silent-baseline notifications', () => {
+    useXpStore.setState({
+      hydrated: true,
+      baselineInitialized: false,
+      dailyBoosterLastDateKey: null,
+      dailyBoosterExpiresAt: null,
+      bonusBoosterXp: 0,
+      streakShieldDates: [],
+      pinnedAchievementIds: [],
+      seenUnlockedAchievementIds: [],
+      lastCelebratedLevel: null,
+      liveXpToasts: [],
+      trophyUnlockToasts: [],
+      levelUpBanner: null,
+      savedTournaments: [],
+      savedTierLists: [],
+      prestigeLevel: 0,
+      prestigeHistory: [],
+      xpLedger: [],
+    });
+
+    const today = new Date(2026, 4, 15, 10, 0, 0);
+    expect(useXpStore.getState().activateDailyBooster(today)).toBe(true);
+    expect(useXpStore.getState().activateDailyBooster(today)).toBe(false);
+
+    const run = useXpStore.getState().recordArenaRun({
+      mode: 'speed-blitz',
+      won: true,
+      score: 650,
+      combo: 7,
+      correctCount: 9,
+      baseXp: 80,
+    });
+    expect(run.isNewHighScore).toBe(true);
+    expect(run.earnedXp).toBeGreaterThanOrEqual(80);
+
+    // 6-slot pinned achievement cap
+    for (let i = 1; i <= 6; i++) {
+      expect(useXpStore.getState().togglePinnedAchievement(`ach-${i}`)).toBe('pinned');
+    }
+    expect(useXpStore.getState().togglePinnedAchievement('ach-7')).toBe('full');
+    expect(useXpStore.getState().togglePinnedAchievement('ach-1')).toBe('unpinned');
+
+    // Silent baseline on first sync -> live trophy toast & level-up banner on second sync
+    const baseAch = computeVaultAchievements(
+      { totalSeconds: 1000, totalPlays: 1, trackPlays: {}, eraSeconds: {}, producerPlays: {}, statusPlays: {}, dailyActivity: {}, verifiedPlayLog: [] },
+      []
+    );
+    useXpStore.getState().syncProgressionAndNotify(baseAch, computeLevelFromXp(0));
+    expect(useXpStore.getState().baselineInitialized).toBe(true);
+    expect(useXpStore.getState().trophyUnlockToasts).toHaveLength(0);
+    expect(useXpStore.getState().levelUpBanner).toBeNull();
+
+    const upgradedAch = computeVaultAchievements(
+      { totalSeconds: 4000, totalPlays: 12, trackPlays: {}, eraSeconds: {}, producerPlays: {}, statusPlays: {}, dailyActivity: {}, verifiedPlayLog: [] },
+      []
+    );
+    useXpStore.getState().syncProgressionAndNotify(upgradedAch, computeLevelFromXp(1500));
+    expect(useXpStore.getState().trophyUnlockToasts.length).toBeGreaterThan(0);
+    expect(useXpStore.getState().levelUpBanner).not.toBeNull();
+    expect(useXpStore.getState().levelUpBanner?.toLevel).toBeGreaterThan(1);
+  });
+});
+

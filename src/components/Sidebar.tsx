@@ -30,6 +30,7 @@ import {
   History,
   Pin,
   Tag,
+  Swords,
   X,
 } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
@@ -103,7 +104,8 @@ export const Sidebar: React.FC = () => {
   const uniqueCollectionItems: Array<{ id: ActiveView; label: string; icon: React.ReactNode; badge?: number }> = [
     { id: 'favorites', label: 'Favorites', icon: <Heart size={16} />, badge: favCount || undefined },
     { id: 'snippets', label: 'Snippets Vault', icon: <Film size={16} /> },
-    { id: 'games', label: '999 Vaultle', icon: <Gamepad2 size={16} /> },
+    { id: 'games', label: '999 Vaultle & Arena', icon: <Gamepad2 size={16} /> },
+    { id: 'grail-arena', label: 'Grail Brackets & Tiers', icon: <Swords size={16} /> },
     { id: 'vault-map', label: 'Vault Map', icon: <MapIcon size={16} /> },
     { id: 'history', label: 'Listening History', icon: <History size={16} /> },
   ];
@@ -120,7 +122,8 @@ export const Sidebar: React.FC = () => {
           { id: 'tracker', label: 'Tracker & Timeline', icon: <CalendarClock size={16} /> },
           { id: 'snippets', label: 'Snippets Vault', icon: <Film size={16} /> },
           { id: 'radio', label: 'Smart Radio', icon: <Radio size={16} /> },
-          { id: 'games', label: '999 Vaultle', icon: <Gamepad2 size={16} /> },
+          { id: 'games', label: '999 Vaultle & Arena', icon: <Gamepad2 size={16} /> },
+          { id: 'grail-arena', label: 'Grail Brackets & Tiers', icon: <Swords size={16} /> },
           { id: 'vault-map', label: 'Vault Map', icon: <MapIcon size={16} /> },
           { id: 'stats', label: 'Listening Stats', icon: <BarChart3 size={16} /> },
           { id: 'history', label: 'Listening History', icon: <History size={16} /> },
