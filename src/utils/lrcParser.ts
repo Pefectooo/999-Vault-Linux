@@ -141,238 +141,99 @@ function parseWordSyncedBody(body: string, lineStartMs: number): {
   };
 }
 
+const INLINE_WORD_TAG_TEST_REGEX = /<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>/;
+
 function normalizeWordToken(token: string): string {
   return token.replace(/[^\p{L}\p{N}]+/gu, '').toLowerCase();
 }
 
 /**
- * Reconciles word-level arrays against original line text when upstream payloads
- * shift the opening word(s) of line N+1 onto the end of line N's words[].
- * Preserves the original rich line text while moving the stolen LyricWord token(s)
- * back to the start of line N+1 with accurate timestamps.
+ * Strictly intra-line timing clamp: ensures word timestamps never exceed their own
+ * line boundary while NEVER moving, splitting, duplicating, or removing words across lines.
  */
-function reconcileWordsWithLineText(lines: LyricLine[]): LyricLine[] {
-  for (let i = 0; i < lines.length - 1; i++) {
-    const cur = lines[i]!;
-    const nxt = lines[i + 1]!;
-    if (!cur.words || cur.words.length === 0 || !nxt.words || nxt.words.length === 0) continue;
-
-    // Direction 1: Opening word(s) of line N+1 leaked onto the end of line N's words[]
-    const nextTextTokens = stripParentheticalAdlibs(nxt.text).split(/\s+/).filter(Boolean);
-    const nextTextFirstNorm = normalizeWordToken(nextTextTokens[0] ?? '');
-    if (nextTextFirstNorm) {
-      while (cur.words.length > 1) {
-        const last = cur.words[cur.words.length - 1]!;
-        const lastNorm = normalizeWordToken(last.text);
-        const nextWordFirstNorm = normalizeWordToken(nxt.words[0]?.text ?? '');
-        if (lastNorm && lastNorm === nextTextFirstNorm && lastNorm !== nextWordFirstNorm) {
-          const moved = cur.words.pop()!;
-          nxt.words.unshift(moved);
-          nxt.startMs = Math.min(nxt.startMs, moved.startMs);
-          cur.endMs = Math.min(cur.endMs, moved.startMs);
-        } else {
-          break;
-        }
-      }
-    }
-
-    // Direction 2: Trailing word(s) of line N leaked onto the start of line N+1's words[]
-    const curTextTokens = stripParentheticalAdlibs(cur.text).split(/\s+/).filter(Boolean);
-    const curTextLastNorm = normalizeWordToken(curTextTokens[curTextTokens.length - 1] ?? '');
-    if (curTextLastNorm && nextTextFirstNorm) {
-      while (nxt.words.length > 1) {
-        const curWordLastNorm = normalizeWordToken(cur.words[cur.words.length - 1]?.text ?? '');
-        const nextWordFirst = nxt.words[0]!;
-        const nextWordFirstNorm = normalizeWordToken(nextWordFirst.text);
-        const nextWordSecondNorm = normalizeWordToken(nxt.words[1]?.text ?? '');
-        if (
-          nextWordFirstNorm === curTextLastNorm &&
-          curWordLastNorm !== curTextLastNorm &&
-          nextWordSecondNorm === nextTextFirstNorm
-        ) {
-          const moved = nxt.words.shift()!;
-          cur.words.push(moved);
-          nxt.startMs = nxt.words[0]!.startMs;
-          cur.endMs = Math.min(nxt.startMs, Math.max(cur.endMs, moved.endMs));
-        } else {
-          break;
-        }
-      }
-    }
+function clampIntraLineWords(lines: LyricLine[]): LyricLine[] {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (!line.words || line.words.length === 0) continue;
+    line.words = line.words.map((w) => {
+      const clampedStart = Math.max(line.startMs, Math.min(w.startMs, line.endMs));
+      const clampedEnd = Math.max(clampedStart, Math.min(w.endMs, line.endMs));
+      return {
+        ...w,
+        startMs: clampedStart,
+        endMs: clampedEnd,
+      };
+    });
   }
   return lines;
 }
 
-const DANGLING_TRAILER_REGEX =
-  /^(?:it|me|him|her|them|us|you|up|out|off|on|in|down|back|away|over|now|too|though|again|here|there|yeah|aye|uh|oh|woah|ya|yuh)[.,!?…]*$/i;
-
 /**
- * Guard against upstream cross-line word leakage in BOTH directions:
- * 1) Drops duplicate trailing/leading words at line boundaries.
- * 2) Repairs shifted opening words (line N+1 opener stuck on end of line N).
- * 3) Repairs shifted trailing words (line N final word leaked onto start of line N+1,
- *    e.g. "Least somebody gon' take it, hate to waste" / "it Wasted, GTA love...").
+ * Detects legacy cached .lrc files produced by the old broken Juice WRLD JSON word-sync
+ * serializer (where upstream forced-alignment words[] spilled across verse boundaries or
+ * duplicated words). Clean line-synced .lrc files without inline <mm:ss.xx> tags always return false.
  */
-function guardCrossLineBleed(lines: LyricLine[]): LyricLine[] {
-  // Determine whether this lyric sheet consistently capitalizes line openers
-  let nonEmptyCount = 0;
-  let capitalizedStartCount = 0;
-  for (const line of lines) {
-    const trimmed = line.text.trim();
-    if (!trimmed) continue;
-    nonEmptyCount++;
-    if (/^["'(“‘[]*[A-Z]/.test(trimmed)) capitalizedStartCount++;
+export function isCorruptedJuiceWrldCachedLrc(
+  rawLrc: string,
+  parsed?: ParsedLyrics | null,
+  source?: 'sidecar' | 'vault' | 'juicewrld' | 'imported'
+): boolean {
+  if (!rawLrc || !INLINE_WORD_TAG_TEST_REGEX.test(rawLrc)) {
+    return false;
   }
-  const songCapitalizesLines = nonEmptyCount >= 2 && capitalizedStartCount / nonEmptyCount >= 0.6;
+
+  // Raw .lrc from juicewrld.io never contains inline <mm:ss.xx> tags; any vault-cached .lrc
+  // with inline tags came from our legacy JSON word-sync export and should refresh cleanly.
+  if (source === 'vault') {
+    return true;
+  }
+
+  // For sidecar files (e.g. written earlier with writeSidecarLrc enabled), only flag if we
+  // see concrete cross-line boundary corruption so clean hand-made enhanced sidecars stay untouched.
+  const lines = parsed?.lines ?? parseLrc(rawLrc, source ?? 'sidecar').lines;
+  if (lines.length < 2) return false;
+
+  const isUpperStarter = (tok: string) =>
+    /^["'(“‘[]*[A-Z][a-z]/.test(tok) || /^["'(“‘[]*I(?:'[a-z]+)?$/.test(tok);
 
   for (let i = 0; i < lines.length - 1; i++) {
-    const cur = lines[i]!;
-    const nxt = lines[i + 1]!;
+    const curTokens = lines[i]!.text.trim().split(/\s+/).filter(Boolean);
+    const nxtTokens = lines[i + 1]!.text.trim().split(/\s+/).filter(Boolean);
+    if (curTokens.length < 2 || nxtTokens.length < 2) continue;
 
-    // Handle line-synced (no word array) spillover when the song capitalizes line starts
-    if ((!cur.words || cur.words.length === 0) && (!nxt.words || nxt.words.length === 0)) {
-      const curTokens = cur.text.trim().split(/\s+/).filter(Boolean);
-      const nxtTokens = nxt.text.trim().split(/\s+/).filter(Boolean);
-      if (curTokens.length >= 2 && nxtTokens.length >= 2) {
-        const prevLast = curTokens[curTokens.length - 1]!;
-        const first = nxtTokens[0]!;
-        const second = nxtTokens[1]!;
-        const curStartedUpper = /^["'(“‘[]*[A-Z]/.test(curTokens[0]!);
-        const secondIsTitleCase = /^["'(“‘[]*[A-Z][a-z]/.test(second);
-        if (
-          (songCapitalizesLines || DANGLING_TRAILER_REGEX.test(first)) &&
-          curStartedUpper &&
-          !/[.!?,;:—–]$/.test(prevLast) &&
-          /^[a-z][a-z''-]*[.,!?…]*$/.test(first) &&
-          secondIsTitleCase
-        ) {
-          curTokens.push(nxtTokens.shift()!);
-          cur.text = curTokens.join(' ');
-          nxt.text = nxtTokens.join(' ');
-        }
-      }
-      continue;
+    const prevLast = curTokens[curTokens.length - 1]!;
+    const nextFirst = nxtTokens[0]!;
+    const prevLastNorm = normalizeWordToken(prevLast);
+    const nextFirstNorm = normalizeWordToken(nextFirst);
+
+    // 1) Boundary word duplication (e.g. `... faggots"` followed by `faggots" Started...`)
+    if (prevLastNorm && prevLastNorm.length >= 2 && prevLastNorm === nextFirstNorm) {
+      return true;
     }
 
-    if (!cur.words || cur.words.length < 1) continue;
+    // 2) 1-2 lowercase spilled tail words before a capitalized verse start
+    // (e.g. `the bity My slatt...`, `with it I done seen...`, `wisdom I did dirty...`, `it Wasted...`)
+    const curStartedUpper = /^["'(“‘[]*[A-Z]/.test(curTokens[0]!);
+    if (curStartedUpper && !/[.!?,;:—–]$/.test(prevLast)) {
+      const firstLower = /^[a-z][a-z''-]*[.,!?…]*$/.test(nextFirst);
+      const second = nxtTokens[1]!;
+      const third = nxtTokens[2];
 
-    const nextFirstWord = normalizeWordToken(
-      nxt.words?.[0]?.text ?? nxt.text.trim().split(/\s+/)[0] ?? ''
-    );
-
-    if (nextFirstWord) {
-      while (cur.words.length > 1) {
-        const last = cur.words[cur.words.length - 1]!;
-        const lastClean = normalizeWordToken(last.text);
-        if (last.startMs >= nxt.startMs - 60 && lastClean === nextFirstWord) {
-          cur.words.pop();
-          cur.text = cur.words.map((w) => w.text).join(' ');
-        } else {
-          break;
-        }
+      if (firstLower && isUpperStarter(second)) {
+        return true;
       }
-    }
-
-    // Drop duplicate leading word on line N+1 if it echoes line N's last word immediately
-    if (nxt.words && nxt.words.length >= 2 && cur.words.length >= 1) {
-      const prevLast = cur.words[cur.words.length - 1]!;
-      const nextFirst = nxt.words[0]!;
       if (
-        normalizeWordToken(prevLast.text) &&
-        normalizeWordToken(prevLast.text) === normalizeWordToken(nextFirst.text) &&
-        nextFirst.startMs <= prevLast.endMs + 80
+        firstLower &&
+        /^[a-z][a-z''-]*[.,!?…]*$/.test(second) &&
+        third &&
+        isUpperStarter(third)
       ) {
-        nxt.words.shift();
-        nxt.text = nxt.words.map((w) => w.text).join(' ');
-        nxt.startMs = nxt.words[0]!.startMs;
+        return true;
       }
     }
-
-    // Direction 1: Detect shifted opening word moved onto end of previous line in cached .LRC
-    if (cur.words.length >= 2 && nxt.words && nxt.words.length >= 1) {
-      const nextFirst = nxt.words[0]!;
-      const prev = cur.words[cur.words.length - 2]!;
-      const last = cur.words[cur.words.length - 1]!;
-      const looksLikeShiftedOpener =
-        /^[a-z]/.test(nextFirst.text) &&
-        /^[A-Z0-9."'(]/.test(last.text) &&
-        !/[.!?,;:]$/.test(last.text) &&
-        ((last.endMs >= nxt.startMs - 40 && Math.abs(nextFirst.startMs - last.endMs) <= 180) ||
-          (last.startMs - prev.endMs >= 350 && nextFirst.startMs - last.endMs <= 120));
-
-      if (looksLikeShiftedOpener) {
-        cur.words.pop();
-        nxt.words.unshift(last);
-        cur.text = cur.words.map((w) => w.text).join(' ');
-        nxt.text = nxt.words.map((w) => w.text).join(' ');
-        nxt.startMs = Math.min(nxt.startMs, last.startMs);
-        cur.endMs = Math.min(cur.endMs, last.startMs);
-      }
-    }
-
-    // Direction 2: Detect trailing word of line N leaked onto the start of line N+1
-    // e.g. Line N: "Least somebody gon' take it, hate to waste"
-    //      Line N+1: "it Wasted, GTA love, bitches wasted"
-    if (cur.words.length >= 2 && nxt.words && nxt.words.length >= 2) {
-      const curFirst = cur.words[0]!;
-      const prevLast = cur.words[cur.words.length - 1]!;
-      const nextFirst = nxt.words[0]!;
-      const nextSecond = nxt.words[1]!;
-
-      const curStartedUpper = /^["'(“‘[]*[A-Z]/.test(curFirst.text);
-      const nextFirstLower = /^[a-z][a-z''-]*[.,!?…]*$/.test(nextFirst.text);
-      const nextSecondTitleCase = /^["'(“‘[]*[A-Z][a-z]/.test(nextSecond.text);
-      const nextSecondUpperAny = /^["'(“‘[]*[A-Z]/.test(nextSecond.text);
-      const gapPrevToFirst = nextFirst.startMs - prevLast.endMs;
-      const gapFirstToSecond = nextSecond.startMs - nextFirst.endMs;
-
-      const strongCaseSignal =
-        (songCapitalizesLines || curStartedUpper) &&
-        nextFirstLower &&
-        nextSecondTitleCase &&
-        !/[.!?—–]$/.test(prevLast.text);
-
-      const timingOrPunctSignal =
-        /[.!?…]$/.test(nextFirst.text) ||
-        (gapPrevToFirst <= 450 && (gapFirstToSecond >= 120 || nextSecond.startMs - nextFirst.startMs >= 280)) ||
-        (DANGLING_TRAILER_REGEX.test(nextFirst.text) && gapPrevToFirst <= 800);
-
-      const looksLikeShiftedTrailer =
-        (strongCaseSignal && (timingOrPunctSignal || gapPrevToFirst <= 650)) ||
-        (nextFirstLower &&
-          nextSecondUpperAny &&
-          !/[.!?,;:—–]$/.test(prevLast.text) &&
-          gapPrevToFirst <= 180 &&
-          gapFirstToSecond >= 240);
-
-      if (looksLikeShiftedTrailer) {
-        const moved = nxt.words.shift()!;
-        cur.words.push(moved);
-        cur.text = cur.words.map((w) => w.text).join(' ');
-        nxt.text = nxt.words.map((w) => w.text).join(' ');
-        nxt.startMs = nxt.words[0]!.startMs;
-        cur.endMs = Math.min(nxt.startMs, Math.max(cur.endMs, moved.endMs));
-      }
-    }
-
-    // Clamp every word's endMs strictly to its own line boundary
-    cur.words = cur.words.map((w) => ({
-      ...w,
-      startMs: Math.min(w.startMs, cur.endMs),
-      endMs: Math.max(Math.min(w.startMs, cur.endMs), Math.min(w.endMs, cur.endMs)),
-    }));
   }
 
-  // Clamp last line words cleanly
-  const lastLine = lines[lines.length - 1];
-  if (lastLine?.words) {
-    lastLine.words = lastLine.words.map((w) => ({
-      ...w,
-      endMs: Math.max(w.startMs, Math.min(w.endMs, lastLine.endMs)),
-    }));
-  }
-
-  return lines;
+  return false;
 }
 
 export function parseLrc(raw: string, source: ParsedLyrics['source'] = 'sidecar'): ParsedLyrics {
@@ -523,15 +384,15 @@ export function parseLrc(raw: string, source: ParsedLyrics['source'] = 'sidecar'
     };
   });
 
-  const guarded = guardCrossLineBleed(lines);
+  const clamped = clampIntraLineWords(lines);
 
   return {
     synced: true,
     wordSynced: anyWordSynced,
     offsetMs,
-    lines: guarded,
+    lines: clamped,
     sections: [],
-    plain: guarded.map((l) => l.text).join('\n'),
+    plain: clamped.map((l) => l.text).join('\n'),
     rawLrc: raw,
     source,
   };
@@ -556,15 +417,14 @@ export interface JuiceWrldLyricsPayload {
 export function parseJuiceWrldLyrics(payload: JuiceWrldLyricsPayload): ParsedLyrics {
   const rawInput = payload.lines ?? [];
   const hasTiming = Boolean(payload.synced) && rawInput.some((l) => typeof l.startMs === 'number');
-  let wordSynced = Boolean(payload.wordSynced);
 
-  // Split any multi-line payloads strictly on /\r?\n/ so words never bleed across lines
+  // Treat line.text as immutable ground truth: never import upstream forced-alignment words[]
+  // which frequently spill or duplicate words across verse boundaries.
   const expanded: Array<{
     text: string;
     startMs: number;
     endMs: number;
     section: string | null;
-    words: LyricWord[] | null;
   }> = [];
 
   for (let idx = 0; idx < rawInput.length; idx++) {
@@ -580,29 +440,11 @@ export function parseJuiceWrldLyrics(payload: JuiceWrldLyricsPayload): ParsedLyr
 
     const textParts = (l.text ?? '').split(/\r?\n/).map((p) => p.trim()).filter(Boolean);
     if (textParts.length <= 1) {
-      let words: LyricWord[] | null = null;
-      if (Array.isArray(l.words) && l.words.length > 0) {
-        wordSynced = true;
-        const cleaned = l.words
-          .map((w, wi) => {
-            const rawText = cleanSingleLineText(w.text ?? w.word ?? '');
-            const wStart = w.startMs;
-            const wEnd =
-              typeof w.endMs === 'number' && w.endMs > wStart
-                ? w.endMs
-                : l.words![wi + 1]?.startMs ?? Math.max(wStart + 220, endMs);
-            return { text: rawText, startMs: wStart, endMs: wEnd };
-          })
-          .filter((w) => w.text.length > 0);
-        if (cleaned.length > 0) words = cleaned;
-      }
-
       expanded.push({
         text: cleanSingleLineText(textParts[0] ?? l.text ?? ''),
         startMs,
         endMs,
         section: l.section ?? null,
-        words,
       });
     } else {
       const partDur = Math.max(250, (endMs - startMs) / textParts.length);
@@ -614,7 +456,6 @@ export function parseJuiceWrldLyrics(payload: JuiceWrldLyricsPayload): ParsedLyr
           startMs: pStart,
           endMs: pEnd,
           section: pi === 0 ? (l.section ?? null) : null,
-          words: null,
         });
       }
     }
@@ -626,17 +467,15 @@ export function parseJuiceWrldLyrics(payload: JuiceWrldLyricsPayload): ParsedLyr
     startMs: item.startMs,
     endMs: item.endMs,
     section: item.section,
-    words: item.words,
+    words: null,
   }));
 
-  const reconciled = reconcileWordsWithLineText(lines);
-  const guarded = guardCrossLineBleed(reconciled);
-  const plain = payload.plain ?? guarded.map((l) => l.text).join('\n');
+  const plain = payload.plain ?? lines.map((l) => l.text).join('\n');
   const parsed: ParsedLyrics = {
     synced: hasTiming,
-    wordSynced,
+    wordSynced: false,
     offsetMs: 0,
-    lines: guarded,
+    lines,
     sections: payload.sections ?? [],
     plain,
     source: 'juicewrld',

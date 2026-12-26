@@ -357,20 +357,28 @@ export async function matchLocalTrackToJuiceWrld(
 
 export async function fetchJuiceWrldLyrics(songId: string): Promise<ParsedLyrics | null> {
   if (!songId) return null;
+
+  // Prefer the pure raw .lrc endpoint directly so verse boundaries and timestamps stay 100% verbatim
+  const lrcRes = await vaultApi.api.proxy({
+    url: `${BASE_URL}/songs/${encodeURIComponent(songId)}/lyrics?format=lrc`,
+    ttlMs: 30 * 60 * 1000,
+    provider: 'juicewrld',
+  });
+  const trimmedLrc = lrcRes.ok ? lrcRes.body.trim() : '';
+  if (trimmedLrc.length > 0 && !trimmedLrc.startsWith('{') && !trimmedLrc.startsWith('<')) {
+    const parsedLrc = parseLrc(lrcRes.body, 'juicewrld');
+    if (parsedLrc.lines.length > 0) {
+      return parsedLrc;
+    }
+  }
+
+  // Fallback to JSON endpoint using immutable line.text only
   const jsonRes = await fetchJson<{ data?: JuiceWrldLyricsPayload }>(
     `/songs/${encodeURIComponent(songId)}/lyrics`,
     30 * 60 * 1000
   );
   if (jsonRes?.data && (jsonRes.data.lines?.length || jsonRes.data.plain)) {
     return parseJuiceWrldLyrics(jsonRes.data);
-  }
-  const lrcRes = await vaultApi.api.proxy({
-    url: `${BASE_URL}/songs/${encodeURIComponent(songId)}/lyrics?format=lrc`,
-    ttlMs: 30 * 60 * 1000,
-    provider: 'juicewrld',
-  });
-  if (lrcRes.ok && lrcRes.body.trim().length > 0) {
-    return parseLrc(lrcRes.body, 'juicewrld');
   }
   return null;
 }

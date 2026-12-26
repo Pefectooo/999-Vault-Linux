@@ -4,7 +4,14 @@ vi.mock('electron', () => ({
 }));
 import { LRUCache } from '../utils/lruCache';
 import { cleanTrackTitle, extractAlternateTitles, extractVersionHint, scoreTitleMatch } from '../utils/fuzzyMatch';
-import { parseLrc, parseJuiceWrldLyrics, serializeLrc, findActiveLyricState, synthesizeWordTimings } from '../utils/lrcParser';
+import {
+  parseLrc,
+  parseJuiceWrldLyrics,
+  serializeLrc,
+  findActiveLyricState,
+  synthesizeWordTimings,
+  isCorruptedJuiceWrldCachedLrc,
+} from '../utils/lrcParser';
 import { PlaySessionTracker } from '../utils/playTracker';
 import { computeListeningStreaks } from '../utils/statsHelpers';
 import { getTrackCoverCandidates, classifyTrackQuality } from '../utils/format';
@@ -696,18 +703,40 @@ describe('getTrackCoverCandidates', () => {
   });
 });
 
-describe('Strict LRC & JuiceWRLD lyrics boundary / casing guards', () => {
-  it('drops cross-line leaked trailing word when its timestamp >= next line startMs and matches opening word', () => {
+describe('Strict verbatim LRC & JuiceWRLD lyrics line preservation', () => {
+  it('preserves exact juicewrld.io raw .lrc verse lines and timestamps 100% verbatim without moving or splitting words', () => {
     const raw = [
-      '[00:10.00]<00:10.00>I <00:10.50>still <00:11.00>see <00:12.00>One',
-      '[00:12.00]<00:12.00>One <00:12.50>chance <00:13.00>left',
+      "[02:30.16]I had designer from robbin' card crackers",
+      "[02:32.50]Used to lie to them hoes and say I was card crackin'",
+      "[02:35.48]'Cause the hoes at my school only fucked on card crackers",
+      '[02:38.36]Loso on the block, telling me, "Them niggas faggots"',
+      '[02:41.18]Started skipping school daily to go to the bity',
+      "[02:43.84]My slatt told me these 'burb niggas envy the city",
+      '[02:46.92]They obsessed with the violence, the killings, the villains',
+      "[02:50.02]They don't know you could die from the shit that come with it",
+      '[02:52.76]I done seen both worlds, so I know I got wisdom',
+      '[02:55.60]I did dirty, my brother influenced decisions',
     ].join('\n');
+
     const parsed = parseLrc(raw, 'juicewrld');
-    expect(parsed.lines).toHaveLength(2);
-    expect(parsed.lines[0]?.text).toBe('I still see');
-    expect(parsed.lines[0]?.words?.map((w) => w.text)).toEqual(['I', 'still', 'see']);
-    expect(parsed.lines[1]?.text).toBe('One chance left');
-    expect(parsed.lines[0]!.endMs).toBeLessThanOrEqual(parsed.lines[1]!.startMs);
+    expect(parsed.synced).toBe(true);
+    expect(parsed.wordSynced).toBe(false);
+    expect(parsed.lines).toHaveLength(10);
+    expect(parsed.lines.map((l) => l.text)).toEqual([
+      "I had designer from robbin' card crackers",
+      "Used to lie to them hoes and say I was card crackin'",
+      "'Cause the hoes at my school only fucked on card crackers",
+      'Loso on the block, telling me, "Them niggas faggots"',
+      'Started skipping school daily to go to the bity',
+      "My slatt told me these 'burb niggas envy the city",
+      'They obsessed with the violence, the killings, the villains',
+      "They don't know you could die from the shit that come with it",
+      'I done seen both worlds, so I know I got wisdom',
+      'I did dirty, my brother influenced decisions',
+    ]);
+    expect(parsed.lines.map((l) => l.startMs)).toEqual([
+      150160, 152500, 155480, 158360, 161180, 163840, 166920, 170020, 172760, 175600,
+    ]);
   });
 
   it('splits mid-line embedded timestamps cleanly and preserves exact original casing', () => {
@@ -719,99 +748,58 @@ describe('Strict LRC & JuiceWRLD lyrics boundary / casing guards', () => {
     expect(parsed.lines[1]?.startMs).toBe(8500);
   });
 
-  it('repairs shifted opening words in JuiceWRLD JSON payloads (Whistles case)', () => {
+  it('treats line.text as immutable in parseJuiceWrldLyrics and ignores corrupted upstream words[]', () => {
     const payload = {
       synced: true,
       wordSynced: true,
       lines: [
         {
-          index: 14,
-          text: 'Really, really wanna get behind (Smash, smash, smash)',
-          startMs: 44380,
-          endMs: 47260,
+          index: 0,
+          text: 'Loso on the block, telling me, "Them niggas faggots"',
+          startMs: 158360,
+          endMs: 161180,
           words: [
-            { text: 'Really,', startMs: 44200, endMs: 44580 },
-            { text: 'really', startMs: 44580, endMs: 44760 },
-            { text: 'wanna', startMs: 44760, endMs: 45100 },
-            { text: 'get', startMs: 45100, endMs: 45420 },
-            { text: 'behind', startMs: 45420, endMs: 45820 },
-            { text: 'Took', startMs: 47080, endMs: 47260 },
+            { text: 'Loso', startMs: 158560, endMs: 159000 },
+            { text: 'faggots"', startMs: 160900, endMs: 161180 },
           ],
         },
         {
-          index: 15,
-          text: 'Took her to my lair, in the Himalayas (Uh, uh, yeah)',
-          startMs: 47280,
-          endMs: 50300,
+          index: 1,
+          text: 'Started skipping school daily to go to the bity',
+          startMs: 161180,
+          endMs: 163840,
           words: [
-            { text: 'her', startMs: 47260, endMs: 47440 },
-            { text: 'to', startMs: 47440, endMs: 47640 },
-            { text: 'my', startMs: 47640, endMs: 47840 },
-            { text: 'lair,', startMs: 47840, endMs: 48780 },
-            { text: 'in', startMs: 48780, endMs: 48860 },
-            { text: 'the', startMs: 48860, endMs: 49020 },
-            { text: 'Himalayas', startMs: 49020, endMs: 49980 },
-            { text: '.40', startMs: 50040, endMs: 50300 },
+            { text: 'faggots"', startMs: 161180, endMs: 161300 },
+            { text: 'Started', startMs: 161300, endMs: 161700 },
+            { text: 'to', startMs: 163500, endMs: 163840 },
           ],
         },
         {
-          index: 16,
-          text: ".40 like it's Halo, bitch I'm a slayer (Uh, uh, bitch)",
-          startMs: 50260,
-          endMs: 53180,
+          index: 2,
+          text: "My slatt told me these 'burb niggas envy the city",
+          startMs: 163840,
+          endMs: 166920,
           words: [
-            { text: 'like', startMs: 50300, endMs: 50600 },
-            { text: "it's", startMs: 50600, endMs: 50900 },
-            { text: 'Halo,', startMs: 50900, endMs: 51740 },
-            { text: 'bitch', startMs: 51740, endMs: 51920 },
-            { text: "I'm", startMs: 51920, endMs: 52160 },
-            { text: 'a', startMs: 52160, endMs: 52260 },
-            { text: 'slayer', startMs: 52260, endMs: 52620 },
-            { text: 'This', startMs: 52620, endMs: 53180 },
-          ],
-        },
-        {
-          index: 17,
-          text: "This is not an Xbox, but I'm still a player (Uh, uh, yeah)",
-          startMs: 53040,
-          endMs: 55520,
-          words: [
-            { text: 'is', startMs: 53180, endMs: 53340 },
-            { text: 'not', startMs: 53340, endMs: 53580 },
-            { text: 'player', startMs: 55260, endMs: 55520 },
+            { text: 'the', startMs: 163840, endMs: 163960 },
+            { text: 'bity', startMs: 163960, endMs: 164200 },
+            { text: 'My', startMs: 164200, endMs: 164500 },
           ],
         },
       ],
     };
+
     const parsed = parseJuiceWrldLyrics(payload);
-    expect(parsed.lines[0]?.words?.at(-1)?.text).toBe('behind');
-    expect(parsed.lines[1]?.words?.[0]?.text).toBe('Took');
-    expect(parsed.lines[1]?.words?.[0]?.startMs).toBe(47080);
-    expect(parsed.lines[1]?.words?.at(-1)?.text).toBe('Himalayas');
-    expect(parsed.lines[2]?.words?.[0]?.text).toBe('.40');
-    expect(parsed.lines[2]?.words?.[0]?.startMs).toBe(50040);
-    expect(parsed.lines[2]?.words?.at(-1)?.text).toBe('slayer');
-    expect(parsed.lines[3]?.words?.[0]?.text).toBe('This');
-    expect(parsed.lines[3]?.words?.[0]?.startMs).toBe(52620);
+    expect(parsed.wordSynced).toBe(false);
+    expect(parsed.lines.map((l) => l.text)).toEqual([
+      'Loso on the block, telling me, "Them niggas faggots"',
+      'Started skipping school daily to go to the bity',
+      "My slatt told me these 'burb niggas envy the city",
+    ]);
+    expect(parsed.lines.every((l) => l.words === null)).toBe(true);
+    expect(parsed.rawLrc).not.toMatch(/<\d{1,3}:\d{2}/);
   });
 
-  it('repairs shifted opening words in already-cached serialized word-synced LRC', () => {
-    const raw = [
-      '[00:44.38]<00:44.20>Really, <00:44.58>really <00:44.76>wanna <00:45.10>get <00:45.42>behind <00:47.08>Took',
-      '[00:47.28]<00:47.26>her <00:47.44>to <00:47.64>my <00:47.84>lair, <00:48.78>in <00:48.86>the <00:49.02>Himalayas <00:50.04>.40',
-      "[00:50.26]<00:50.30>like <00:50.60>it's <00:50.90>Halo, <00:51.74>bitch <00:51.92>I'm <00:52.16>a <00:52.26>slayer <00:52.62>This",
-      '[00:53.04]<00:53.18>is <00:53.34>not <00:53.58>an <00:53.80>Xbox',
-    ].join('\n');
-    const parsed = parseLrc(raw, 'vault');
-    expect(parsed.lines[0]?.text).toBe('Really, really wanna get behind');
-    expect(parsed.lines[1]?.words?.[0]?.text).toBe('Took');
-    expect(parsed.lines[1]?.words?.at(-1)?.text).toBe('Himalayas');
-    expect(parsed.lines[2]?.words?.[0]?.text).toBe('.40');
-    expect(parsed.lines[2]?.words?.at(-1)?.text).toBe('slayer');
-    expect(parsed.lines[3]?.words?.[0]?.text).toBe('This');
-  });
-
-  it('splits embedded newlines inside parseJuiceWrldLyrics and guards cross-line bleed', () => {
+  it('splits embedded newlines inside parseJuiceWrldLyrics without altering adjacent lines', () => {
     const parsed = parseJuiceWrldLyrics({
       synced: true,
       wordSynced: true,
@@ -822,12 +810,11 @@ describe('Strict LRC & JuiceWRLD lyrics boundary / casing guards', () => {
           endMs: 5000,
         },
         {
-          text: 'Third line One',
+          text: 'Third line exact',
           startMs: 5000,
           endMs: 8000,
           words: [
             { text: 'Third', startMs: 5000, endMs: 5500 },
-            { text: 'line', startMs: 5500, endMs: 6000 },
             { text: 'One', startMs: 8000, endMs: 8400 },
           ],
         },
@@ -838,7 +825,6 @@ describe('Strict LRC & JuiceWRLD lyrics boundary / casing guards', () => {
           words: [
             { text: 'One', startMs: 8000, endMs: 8400 },
             { text: 'more', startMs: 8400, endMs: 9000 },
-            { text: 'verse', startMs: 9000, endMs: 11000 },
           ],
         },
       ],
@@ -846,7 +832,7 @@ describe('Strict LRC & JuiceWRLD lyrics boundary / casing guards', () => {
     expect(parsed.lines.map((l) => l.text)).toEqual([
       'First line text',
       'Second line text',
-      'Third line',
+      'Third line exact',
       'One more verse',
     ]);
   });
@@ -3203,25 +3189,54 @@ describe('Expanded Per-Song Lyrics Sync Offset (±60s) & Deep Vault Analytics', 
   });
 });
 
-describe('karaoke trailing-word spillover repair', () => {
-  it('pulls spilled lowercase trailing pronoun back onto previous line in both line-synced and word-synced LRC', () => {
-    const lineSynced = [
-      "[00:12.00]Least somebody gon' take it, hate to waste",
-      '[00:14.20]it Wasted, GTA love, bitches wasted',
+describe('isCorruptedJuiceWrldCachedLrc auto-refresh detector', () => {
+  it('never flags clean line-synced .lrc files without inline word tags', () => {
+    const cleanRaw = [
+      '[02:38.36]Loso on the block, telling me, "Them niggas faggots"',
+      '[02:41.18]Started skipping school daily to go to the bity',
+      "[02:43.84]My slatt told me these 'burb niggas envy the city",
+      "[02:50.02]They don't know you could die from the shit that come with it",
+      '[02:52.76]I done seen both worlds, so I know I got wisdom',
+      '[02:55.60]I did dirty, my brother influenced decisions',
     ].join('\n');
-    const parsedLine = parseLrc(lineSynced, 'sidecar');
-    expect(parsedLine.lines[0]?.text).toBe("Least somebody gon' take it, hate to waste it");
-    expect(parsedLine.lines[1]?.text).toBe('Wasted, GTA love, bitches wasted');
+    expect(isCorruptedJuiceWrldCachedLrc(cleanRaw, null, 'vault')).toBe(false);
+    expect(isCorruptedJuiceWrldCachedLrc(cleanRaw, null, 'sidecar')).toBe(false);
+  });
 
-    const wordSynced = [
+  it('flags legacy vault-cached .lrc containing inline <mm:ss.xx> tags for auto-refresh', () => {
+    const legacyVault = [
+      '[02:38.56]<02:38.56>Loso <02:39.00>on <02:39.20>the <02:39.50>block',
+      '[02:41.18]<02:41.18>Started <02:41.60>skipping <02:42.00>school',
+    ].join('\n');
+    expect(isCorruptedJuiceWrldCachedLrc(legacyVault, null, 'vault')).toBe(true);
+    // Clean hand-made enhanced sidecar with no cross-line bleed stays untouched
+    expect(isCorruptedJuiceWrldCachedLrc(legacyVault, null, 'sidecar')).toBe(false);
+  });
+
+  it('flags sidecar enhanced .lrc exhibiting cross-line duplication or lowercase tail spill', () => {
+    const dupBoundary = [
+      '[02:38.56]<02:38.56>Loso <02:39.00>on <02:39.50>the <02:40.00>block, <02:40.50>telling <02:40.70>me, <02:40.90>"Them <02:41.00>niggas <02:41.10>faggots"',
+      '[02:41.18]<02:41.18>faggots" <02:41.40>Started <02:41.80>skipping <02:42.20>school',
+    ].join('\n');
+    expect(isCorruptedJuiceWrldCachedLrc(dupBoundary, null, 'sidecar')).toBe(true);
+
+    const twoWordSpill = [
+      '[02:41.18]<02:41.18>Started <02:41.60>skipping <02:42.00>school <02:42.40>daily <02:42.80>to <02:43.00>go <02:43.20>to',
+      "[02:43.84]<02:43.84>the <02:44.00>bity <02:44.30>My <02:44.60>slatt <02:45.00>told <02:45.40>me <02:45.80>these",
+    ].join('\n');
+    expect(isCorruptedJuiceWrldCachedLrc(twoWordSpill, null, 'sidecar')).toBe(true);
+
+    const oneWordISpill = [
+      '[02:52.76]<02:52.76>I <02:53.00>done <02:53.40>seen <02:53.80>both <02:54.20>worlds, <02:54.60>so <02:54.90>I <02:55.10>know <02:55.30>I <02:55.40>got',
+      '[02:55.60]<02:55.60>wisdom <02:55.90>I <02:56.20>did <02:56.50>dirty, <02:57.00>my <02:57.30>brother',
+    ].join('\n');
+    expect(isCorruptedJuiceWrldCachedLrc(oneWordISpill, null, 'sidecar')).toBe(true);
+
+    const singlePronounSpill = [
       "[00:12.00]<00:12.00>Least <00:12.30>somebody <00:12.70>gon' <00:13.00>take <00:13.20>it, <00:13.50>hate <00:13.80>to <00:14.00>waste",
       '[00:14.15]<00:14.15>it <00:14.40>Wasted, <00:15.00>GTA <00:15.50>love, <00:16.00>bitches <00:16.50>wasted',
     ].join('\n');
-    const parsedWord = parseLrc(wordSynced, 'sidecar');
-    expect(parsedWord.lines[0]?.text).toBe("Least somebody gon' take it, hate to waste it");
-    expect(parsedWord.lines[0]?.words?.at(-1)?.text).toBe('it');
-    expect(parsedWord.lines[1]?.text).toBe('Wasted, GTA love, bitches wasted');
-    expect(parsedWord.lines[1]?.words?.[0]?.text).toBe('Wasted,');
+    expect(isCorruptedJuiceWrldCachedLrc(singlePronounSpill, null, 'sidecar')).toBe(true);
   });
 });
 

@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { audioEngine, EQ_PRESETS } from '../audio/AudioEngine';
 import { karaokeClock } from '../audio/KaraokeClock';
 import { vaultApi } from '../utils/vaultBridge';
-import { parseLrc } from '../utils/lrcParser';
+import { isCorruptedJuiceWrldCachedLrc, parseLrc } from '../utils/lrcParser';
 import { shouldShowKaraokeLyrics } from '../utils/sessionEdits';
 import { LRUCache } from '../utils/lruCache';
 import { registerCache, scheduleIdleGc } from '../utils/memoryManager';
@@ -1323,30 +1323,50 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     set({ lyricsLoading: true, currentLyrics: null });
     try {
       const local = await vaultApi.lyrics.read(track.id, track.lrcPath);
-      if (local?.content) {
+      const parsedLocal = local?.content ? parseLrc(local.content, local.source) : null;
+      const needsAutoHeal =
+        Boolean(local?.content && parsedLocal) &&
+        isCorruptedJuiceWrldCachedLrc(local!.content, parsedLocal, local!.source);
+
+      if (parsedLocal && !needsAutoHeal) {
         if (get().currentTrackId === track.id) {
-          set({ currentLyrics: parseLrc(local.content, local.source), lyricsLoading: false });
+          set({ currentLyrics: parsedLocal, lyricsLoading: false });
         }
         return;
       }
 
-      if (fetchRemoteIfMissing || track.juicewrldId) {
+      if (needsAutoHeal || fetchRemoteIfMissing || track.juicewrldId) {
         let songId = track.juicewrldId;
-        if (!songId && fetchRemoteIfMissing) {
-          const match = await matchLocalTrackToJuiceWrld(track);
+        if (!songId && (fetchRemoteIfMissing || needsAutoHeal)) {
+          const match = await matchLocalTrackToJuiceWrld(track).catch(() => null);
           songId = match?.detail.id ?? null;
         }
         if (songId) {
-          const remote = await fetchJuiceWrldLyrics(songId);
-          if (remote && get().currentTrackId === track.id) {
+          const remote = await fetchJuiceWrldLyrics(songId).catch(() => null);
+          if (remote && remote.lines.length > 0) {
             if (remote.rawLrc) {
-              await vaultApi.lyrics.write(track.id, remote.rawLrc, null);
-              useLibraryStore.getState().updateTrack(track.id, { hasSyncedLyrics: remote.synced });
+              const sidecarTarget =
+                needsAutoHeal && local?.source === 'sidecar' && track.lrcPath
+                  ? track.lrcPath
+                  : null;
+              await vaultApi.lyrics.write(track.id, remote.rawLrc, sidecarTarget);
+              useLibraryStore.getState().updateTrack(track.id, {
+                hasSyncedLyrics: remote.synced,
+                ...(track.juicewrldId ? {} : { juicewrldId: songId }),
+              });
             }
-            set({ currentLyrics: remote, lyricsLoading: false });
+            if (get().currentTrackId === track.id) {
+              set({ currentLyrics: remote, lyricsLoading: false });
+            }
             return;
           }
         }
+      }
+
+      // Offline or unmatched fallback: keep existing local lyrics safely
+      if (parsedLocal && get().currentTrackId === track.id) {
+        set({ currentLyrics: parsedLocal, lyricsLoading: false });
+        return;
       }
     } catch {
       // swallow gracefully
