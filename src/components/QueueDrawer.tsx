@@ -17,6 +17,7 @@ import {
   ListMusic,
   Plus,
   Square,
+  Infinity as InfinityIcon,
 } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
@@ -26,6 +27,7 @@ import { useUndoStore } from '../stores/useUndoStore';
 import { getEraAccent } from '../constants/eras';
 import { formatDuration } from '../utils/format';
 import { parseMusicalKeyToCamelot, sortTracksHarmonically } from '../utils/harmonicMix';
+import { buildAuthoritativeUpNext } from '../utils/queueHelpers';
 import { TrackCover } from './TrackCover';
 import { VaultTooltip } from './VaultTooltip';
 import type { AudioTrack } from '../types';
@@ -44,9 +46,13 @@ export const QueueDrawer: React.FC = () => {
   const togglePlayPause = usePlayerStore((s) => s.togglePlayPause);
   const queueIds = usePlayerStore((s) => s.queueIds);
   const queueIndex = usePlayerStore((s) => s.queueIndex);
+  const forwardIds = usePlayerStore((s) => s.forwardIds);
+  const repeat = usePlayerStore((s) => s.repeat);
   const historyIds = usePlayerStore((s) => s.historyIds);
   const playTrack = usePlayerStore((s) => s.playTrack);
   const playQueueAtIndex = usePlayerStore((s) => s.playQueueAtIndex);
+  const playForwardAtIndex = usePlayerStore((s) => s.playForwardAtIndex);
+  const removeFromForwardStack = usePlayerStore((s) => s.removeFromForwardStack);
   const playNextInQueue = usePlayerStore((s) => s.playNextInQueue);
   const removeFromQueue = usePlayerStore((s) => s.removeFromQueue);
   const moveQueueItem = usePlayerStore((s) => s.moveQueueItem);
@@ -61,6 +67,8 @@ export const QueueDrawer: React.FC = () => {
   const autoMixLastTransition = usePlayerStore((s) => s.autoMixLastTransition);
   const toggleAutoMix = usePlayerStore((s) => s.toggleAutoMix);
   const setAutoMixCrossfadeSec = usePlayerStore((s) => s.setAutoMixCrossfadeSec);
+  const autoQueueRefill = usePlayerStore((s) => s.autoQueueRefill);
+  const toggleAutoQueueRefill = usePlayerStore((s) => s.toggleAutoQueueRefill);
   const tracks = useLibraryStore((s) => s.tracks);
   const createPlaylist = usePlaylistStore((s) => s.createPlaylist);
 
@@ -73,10 +81,14 @@ export const QueueDrawer: React.FC = () => {
   const nowPlayingTrack = currentTrackId ? byId.get(currentTrackId) : undefined;
 
   const allNextUp = useMemo(() => {
-    return queueIds
-      .map((id, idx) => ({ track: byId.get(id), idx }))
-      .filter((x): x is { track: AudioTrack; idx: number } => Boolean(x.track) && x.idx !== queueIndex);
-  }, [queueIds, queueIndex, byId]);
+    return buildAuthoritativeUpNext({
+      queueIds,
+      queueIndex,
+      forwardIds,
+      repeat,
+      tracksById: byId,
+    });
+  }, [queueIds, queueIndex, forwardIds, repeat, byId]);
 
   const filteredNextUp = useMemo(() => {
     const q = filterQuery.trim().toLowerCase();
@@ -111,11 +123,8 @@ export const QueueDrawer: React.FC = () => {
   }, [historyIds, byId, filterQuery]);
 
   const remainingDurationSec = useMemo(
-    () =>
-      allNextUp
-        .filter((item) => item.idx > queueIndex)
-        .reduce((acc, item) => acc + (item.track.duration || 0), 0),
-    [allNextUp, queueIndex]
+    () => allNextUp.reduce((acc, item) => acc + (item.track.duration || 0), 0),
+    [allNextUp]
   );
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -269,6 +278,33 @@ export const QueueDrawer: React.FC = () => {
             >
               <Disc3 size={12.5} style={{ color: autoMixEnabled ? '#34d399' : 'var(--accent)' }} />
               <span>DJ</span>
+            </button>
+          </VaultTooltip>
+          <VaultTooltip
+            label={
+              autoQueueRefill
+                ? 'Smart Queue Auto-Refill: ON (auto-queues era & vibe matched tracks near end)'
+                : 'Enable Smart Queue Auto-Refill'
+            }
+          >
+            <button
+              type="button"
+              onClick={() => {
+                const on = toggleAutoQueueRefill();
+                pushToast(
+                  on ? 'Smart Queue Auto-Refill Enabled' : 'Smart Queue Auto-Refill Disabled',
+                  on ? 'Fresh matching tracks will auto-append when your queue runs low.' : undefined,
+                  'info'
+                );
+              }}
+              className={`p-1.5 rounded-lg transition ${
+                autoQueueRefill
+                  ? 'bg-[var(--accent)]/20 border border-[var(--accent)]/40 text-white'
+                  : 'bg-white/[0.07] hover:bg-white/[0.14] text-[var(--text-secondary)] hover:text-white'
+              }`}
+              aria-label="Toggle Smart Queue Auto-Refill"
+            >
+              <InfinityIcon size={13} style={{ color: autoQueueRefill ? 'var(--accent)' : undefined }} />
             </button>
           </VaultTooltip>
           <VaultTooltip label="Harmonic Sort Queue Now (Camelot Key & BPM)">
@@ -484,13 +520,34 @@ export const QueueDrawer: React.FC = () => {
               {virtualizer.getVirtualItems().map((row) => {
                 const entry = filteredNextUp[row.index];
                 if (!entry) return null;
-                const { track, idx } = entry;
-                const isBefore = dropTarget?.idx === idx && dropTarget.pos === 'before' && dragIdx !== idx;
-                const isAfter = dropTarget?.idx === idx && dropTarget.pos === 'after' && dragIdx !== idx;
-                const isFirstNext = idx === queueIndex + 1;
+                const { track, origin, queueIdx, forwardIdx, position } = entry;
+                const isQueued = origin === 'queued' && queueIdx >= 0;
+                const canDrag = !isFiltered && isQueued;
+                const isBefore = isQueued && dropTarget?.idx === queueIdx && dropTarget.pos === 'before' && dragIdx !== queueIdx;
+                const isAfter = isQueued && dropTarget?.idx === queueIdx && dropTarget.pos === 'after' && dragIdx !== queueIdx;
+                const isFirstNext = position === 1;
+                const handleActivate = () => {
+                  if (origin === 'resume' && forwardIdx !== undefined) {
+                    void playForwardAtIndex(forwardIdx);
+                  } else if (queueIdx >= 0) {
+                    void playQueueAtIndex(queueIdx);
+                  }
+                };
+                const originTag =
+                  isFirstNext && origin === 'resume'
+                    ? 'Next · Resume'
+                    : isFirstNext && origin === 'repeat'
+                      ? 'Next · Repeat Loop'
+                      : isFirstNext
+                        ? 'Playing Next'
+                        : origin === 'resume'
+                          ? 'Resume'
+                          : origin === 'repeat'
+                            ? 'Repeat Loop'
+                            : null;
                 return (
                   <div
-                    key={`${track.id}-${idx}`}
+                    key={`${origin}-${track.id}-${queueIdx}-${forwardIdx ?? position}`}
                     style={{
                       position: 'absolute',
                       top: 0,
@@ -501,27 +558,28 @@ export const QueueDrawer: React.FC = () => {
                     }}
                   >
                     <div
-                      draggable={!isFiltered}
+                      draggable={canDrag}
                       onDragStart={(e) => {
-                        setDragIdx(idx);
+                        if (!canDrag) return;
+                        setDragIdx(queueIdx);
                         e.dataTransfer.effectAllowed = 'move';
                       }}
                       onDragOver={(e) => {
-                        if (isFiltered || dragIdx === null || dragIdx === idx) return;
+                        if (!canDrag || dragIdx === null || dragIdx === queueIdx) return;
                         e.preventDefault();
                         const rect = e.currentTarget.getBoundingClientRect();
                         const pos: 'before' | 'after' =
                           e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
-                        if (dropTarget?.idx !== idx || dropTarget.pos !== pos) {
-                          setDropTarget({ idx, pos });
+                        if (dropTarget?.idx !== queueIdx || dropTarget.pos !== pos) {
+                          setDropTarget({ idx: queueIdx, pos });
                         }
                       }}
                       onDragLeave={() => {
-                        if (dropTarget?.idx === idx) setDropTarget(null);
+                        if (dropTarget?.idx === queueIdx) setDropTarget(null);
                       }}
                       onDrop={(e) => {
                         e.preventDefault();
-                        handleDropOnRow(idx);
+                        if (canDrag) handleDropOnRow(queueIdx);
                       }}
                       onDragEnd={() => {
                         setDragIdx(null);
@@ -532,7 +590,11 @@ export const QueueDrawer: React.FC = () => {
                         openContextMenu({ track, x: e.clientX, y: e.clientY });
                       }}
                       className={`group relative flex items-center gap-2 h-[52px] px-2 rounded-xl transition ${
-                        dragIdx === idx ? 'opacity-40 bg-white/[0.06]' : 'hover:bg-white/[0.05]'
+                        isQueued && dragIdx === queueIdx
+                          ? 'opacity-40 bg-white/[0.06]'
+                          : isFirstNext
+                            ? 'bg-white/[0.05] hover:bg-white/[0.08]'
+                            : 'hover:bg-white/[0.05]'
                       }`}
                     >
                       {isBefore && (
@@ -550,18 +612,24 @@ export const QueueDrawer: React.FC = () => {
 
                       <span
                         className={`shrink-0 ${
-                          isFiltered
+                          !canDrag
                             ? 'text-white/15 cursor-not-allowed'
                             : 'cursor-grab active:cursor-grabbing text-white/25 group-hover:text-white/60'
                         }`}
-                        title={isFiltered ? 'Clear filter to drag reorder' : 'Drag to reorder'}
+                        title={
+                          !isQueued
+                            ? 'Fixed queue slot'
+                            : isFiltered
+                              ? 'Clear filter to drag reorder'
+                              : 'Drag to reorder'
+                        }
                       >
                         <GripVertical size={13} />
                       </span>
 
                       <button
                         type="button"
-                        onClick={() => void playQueueAtIndex(idx)}
+                        onClick={handleActivate}
                         className="relative w-9 h-9 rounded-lg overflow-hidden bg-white/[0.07] shrink-0 flex items-center justify-center"
                         aria-label={`Play ${track.title}`}
                       >
@@ -571,9 +639,22 @@ export const QueueDrawer: React.FC = () => {
                         </span>
                       </button>
 
-                      <div className="min-w-0 flex-1 cursor-pointer" onClick={() => void playQueueAtIndex(idx)}>
-                        <div className="text-xs font-medium truncate text-white">{track.title}</div>
+                      <div className="min-w-0 flex-1 cursor-pointer" onClick={handleActivate}>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-[10px] font-mono tabular-nums text-white/35 shrink-0">
+                            {position}
+                          </span>
+                          <span className="text-xs font-medium truncate text-white">{track.title}</span>
+                        </div>
                         <div className="text-[10.5px] text-[var(--text-muted)] truncate tabular-nums">
+                          {originTag && (
+                            <span
+                              className="font-semibold mr-1.5"
+                              style={{ color: isFirstNext ? 'var(--accent)' : 'rgba(255,255,255,0.62)' }}
+                            >
+                              {originTag} ·
+                            </span>
+                          )}
                           {[
                             track.artist,
                             parseMusicalKeyToCamelot(track.musicalKey)?.code ?? null,
@@ -586,10 +667,10 @@ export const QueueDrawer: React.FC = () => {
                       </div>
 
                       <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition shrink-0">
-                        {!isFirstNext && (
+                        {isQueued && !isFirstNext && (
                           <button
                             type="button"
-                            onClick={() => moveToPlayNext(idx)}
+                            onClick={() => moveToPlayNext(queueIdx)}
                             className="p-1 rounded hover:bg-white/10 text-[var(--text-muted)] hover:text-white"
                             title="Move to Play Next"
                             aria-label="Move to Play Next"
@@ -597,10 +678,24 @@ export const QueueDrawer: React.FC = () => {
                             <ListStart size={12.5} />
                           </button>
                         )}
-                        {idx > 0 && (
+                        {origin === 'repeat' && (
                           <button
                             type="button"
-                            onClick={() => moveQueueItem(idx, idx - 1)}
+                            onClick={() => {
+                              playNextInQueue(track.id);
+                              pushToast('Queued Next', track.title, 'success');
+                            }}
+                            className="p-1 rounded hover:bg-white/10 text-[var(--text-muted)] hover:text-white"
+                            title="Move to Play Next"
+                            aria-label="Move to Play Next"
+                          >
+                            <ListStart size={12.5} />
+                          </button>
+                        )}
+                        {isQueued && queueIdx > queueIndex + 1 && (
+                          <button
+                            type="button"
+                            onClick={() => moveQueueItem(queueIdx, queueIdx - 1)}
                             className="p-1 rounded hover:bg-white/10 text-[var(--text-muted)] hover:text-white"
                             title="Move up"
                             aria-label="Move up"
@@ -608,10 +703,10 @@ export const QueueDrawer: React.FC = () => {
                             <ArrowUp size={12} />
                           </button>
                         )}
-                        {idx < queueIds.length - 1 && (
+                        {isQueued && queueIdx < queueIds.length - 1 && (
                           <button
                             type="button"
-                            onClick={() => moveQueueItem(idx, idx + 1)}
+                            onClick={() => moveQueueItem(queueIdx, queueIdx + 1)}
                             className="p-1 rounded hover:bg-white/10 text-[var(--text-muted)] hover:text-white"
                             title="Move down"
                             aria-label="Move down"
@@ -619,15 +714,28 @@ export const QueueDrawer: React.FC = () => {
                             <ArrowDown size={12} />
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveQueueItem(idx, track.title)}
-                          className="p-1 rounded hover:bg-rose-500/20 text-[var(--text-muted)] hover:text-rose-400"
-                          title="Remove from queue"
-                          aria-label="Remove from queue"
-                        >
-                          <Trash2 size={12} />
-                        </button>
+                        {isQueued && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveQueueItem(queueIdx, track.title)}
+                            className="p-1 rounded hover:bg-rose-500/20 text-[var(--text-muted)] hover:text-rose-400"
+                            title="Remove from queue"
+                            aria-label="Remove from queue"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        )}
+                        {origin === 'resume' && forwardIdx !== undefined && (
+                          <button
+                            type="button"
+                            onClick={() => removeFromForwardStack(forwardIdx)}
+                            className="p-1 rounded hover:bg-rose-500/20 text-[var(--text-muted)] hover:text-rose-400"
+                            title="Remove from resume queue"
+                            aria-label="Remove from resume queue"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>

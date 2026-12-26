@@ -29,12 +29,16 @@ import {
   Activity,
   Target,
   Lock,
+  Search,
+  EyeOff,
 } from 'lucide-react';
 import { useStatsStore } from '../stores/useStatsStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useUIStore } from '../stores/useUIStore';
 import { useGamesStore } from '../stores/useGamesStore';
+import { usePlaylistStore } from '../stores/usePlaylistStore';
+import { useXpStore } from '../stores/useXpStore';
 import { ERA_STATIONS, getEraAccent } from '../constants/eras';
 import { formatBytes, formatMinutes } from '../utils/format';
 import {
@@ -51,10 +55,27 @@ import {
   computeVaultDeepStats,
   type StatsTimeRange,
 } from '../utils/historyAnalytics';
-import { computeDailyGoalProgress, computeVaultAchievements } from '../utils/achievements';
+import {
+  computeDailyGoalProgress,
+  computeVaultAchievements,
+  summarizeVaultAchievements,
+} from '../utils/achievements';
+import {
+  computeActiveQuests,
+  computePeriodComparisons,
+  computePersonalRecords,
+  computeUnifiedXpSummary,
+} from '../utils/xpEngine';
 import { TrackCover } from './TrackCover';
 import { WrappedCardModal } from './WrappedCardModal';
-import type { GameModeId, VaultAchievement } from '../types';
+import {
+  PeriodComparisonsAndRecordsSection,
+  QuestsChallengesSection,
+  SavedLyricQuotesSection,
+  TopGrailsShowcaseSection,
+  VaultXpHubSection,
+} from './StatsXpHubSections';
+import type { AchievementTier, GameModeId, VaultAchievement } from '../types';
 
 const ERA_BY_CODE = new Map(
   ERA_STATIONS.flatMap((e) => (e.eraCode ? [[e.eraCode, e] as const] : []))
@@ -86,6 +107,12 @@ export const StatsView: React.FC = () => {
   const openTrackerWithFilter = useUIStore((s) => s.openTrackerWithFilter);
   const setActiveView = useUIStore((s) => s.setActiveView);
   const gameStats = useGamesStore((s) => s.stats);
+  const dailyRecords = useGamesStore((s) => s.dailyRecords);
+  const playlists = usePlaylistStore((s) => s.playlists);
+  const claimedQuestIds = useXpStore((s) => s.claimedQuestIds);
+  const xpLedger = useXpStore((s) => s.xpLedger);
+  const topGrailIds = useXpStore((s) => s.topGrailIds);
+  const savedQuotes = useXpStore((s) => s.savedQuotes);
 
   const [confirmReset, setConfirmReset] = useState(false);
   const [wrappedOpen, setWrappedOpen] = useState(false);
@@ -93,6 +120,10 @@ export const StatsView: React.FC = () => {
   const [topTrackSort, setTopTrackSort] = useState<'plays' | 'time'>('plays');
   const [timeRange, setTimeRange] = useState<StatsTimeRange>('all');
   const [achievementFilter, setAchievementFilter] = useState<'all' | VaultAchievement['category']>('all');
+  const [achievementStatusFilter, setAchievementStatusFilter] = useState<'all' | 'unlocked' | 'locked'>('all');
+  const [achievementTierFilter, setAchievementTierFilter] = useState<'all' | AchievementTier>('all');
+  const [achievementSearch, setAchievementSearch] = useState('');
+  const [achievementSort, setAchievementSort] = useState<'default' | 'closest' | 'xp-desc' | 'unlocked-first'>('default');
 
   const trackById = useMemo(() => new Map(tracks.map((t) => [t.id, t])), [tracks]);
 
@@ -259,26 +290,150 @@ export const StatsView: React.FC = () => {
           totalPlays,
           trackPlays,
           eraSeconds,
+          producerPlays,
+          statusPlays,
           dailyActivity,
           verifiedPlayLog,
         },
-        tracks
+        tracks,
+        {
+          playlists,
+          gameStats,
+          dailyRecords,
+          dailyGoalMinutes,
+          producerPlays,
+          statusPlays,
+          savedQuotesCount: savedQuotes.length,
+          claimedQuestsCount: Object.keys(claimedQuestIds).length,
+          topGrailIds,
+        }
       ),
-    [totalSeconds, totalPlays, trackPlays, eraSeconds, dailyActivity, verifiedPlayLog, tracks]
+    [
+      totalSeconds,
+      totalPlays,
+      trackPlays,
+      eraSeconds,
+      producerPlays,
+      statusPlays,
+      dailyActivity,
+      verifiedPlayLog,
+      tracks,
+      playlists,
+      gameStats,
+      dailyRecords,
+      dailyGoalMinutes,
+      savedQuotes.length,
+      claimedQuestIds,
+      topGrailIds,
+    ]
   );
 
-  const unlockedAchievementCount = useMemo(
-    () => achievements.filter((a) => a.unlocked).length,
+  const achievementSummary = useMemo(
+    () => summarizeVaultAchievements(achievements),
     [achievements]
   );
 
-  const visibleAchievements = useMemo(
+  const xpSummary = useMemo(
     () =>
-      achievementFilter === 'all'
-        ? achievements
-        : achievements.filter((a) => a.category === achievementFilter),
-    [achievements, achievementFilter]
+      computeUnifiedXpSummary({
+        stats: { totalSeconds, totalPlays, dailyActivity },
+        tracks,
+        playlists,
+        gameStats,
+        dailyRecords,
+        achievementsEarnedPoints: achievementSummary.earnedPoints,
+        dailyGoalMinutes,
+        claimedQuestIds,
+        savedQuotesCount: savedQuotes.length,
+      }),
+    [
+      totalSeconds,
+      totalPlays,
+      dailyActivity,
+      tracks,
+      playlists,
+      gameStats,
+      dailyRecords,
+      achievementSummary.earnedPoints,
+      dailyGoalMinutes,
+      claimedQuestIds,
+      savedQuotes.length,
+    ]
   );
+
+  const activeQuests = useMemo(
+    () =>
+      computeActiveQuests({
+        verifiedPlayLog,
+        dailyActivity,
+        dailyGoalMinutes,
+        dailyRecords,
+        savedQuotes,
+        claimedQuestIds,
+      }),
+    [verifiedPlayLog, dailyActivity, dailyGoalMinutes, dailyRecords, savedQuotes, claimedQuestIds]
+  );
+
+  const periodComparisons = useMemo(
+    () => computePeriodComparisons(verifiedPlayLog, dailyActivity),
+    [verifiedPlayLog, dailyActivity]
+  );
+
+  const personalRecords = useMemo(
+    () =>
+      computePersonalRecords({
+        verifiedPlayLog,
+        dailyActivity,
+        eraSeconds,
+        producerPlays,
+        totalSeconds,
+      }),
+    [verifiedPlayLog, dailyActivity, eraSeconds, producerPlays, totalSeconds]
+  );
+
+  const visibleAchievements = useMemo(() => {
+    const q = achievementSearch.trim().toLowerCase();
+    const filtered = achievements.filter((a) => {
+      if (achievementFilter !== 'all' && a.category !== achievementFilter) return false;
+      if (achievementStatusFilter === 'unlocked' && !a.unlocked) return false;
+      if (achievementStatusFilter === 'locked' && a.unlocked) return false;
+      if (achievementTierFilter !== 'all' && a.tier !== achievementTierFilter) return false;
+      if (q) {
+        const isHiddenSecret = Boolean(a.secret && !a.unlocked);
+        const hay = isHiddenSecret
+          ? `secret vault trophy ${a.secretHint ?? ''}`.toLowerCase()
+          : `${a.title} ${a.description} ${a.tier} ${a.category}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (achievementSort === 'default') return filtered;
+    const copy = [...filtered];
+    if (achievementSort === 'closest') {
+      copy.sort((a, b) => {
+        if (a.unlocked !== b.unlocked) return a.unlocked ? 1 : -1;
+        const pctA = a.secret && !a.unlocked ? -1 : a.target > 0 ? a.progress / a.target : 0;
+        const pctB = b.secret && !b.unlocked ? -1 : b.target > 0 ? b.progress / b.target : 0;
+        return pctB - pctA;
+      });
+    } else if (achievementSort === 'xp-desc') {
+      copy.sort((a, b) => b.points - a.points);
+    } else if (achievementSort === 'unlocked-first') {
+      copy.sort((a, b) => {
+        if (a.unlocked !== b.unlocked) return a.unlocked ? -1 : 1;
+        return b.points - a.points;
+      });
+    }
+    return copy;
+  }, [
+    achievements,
+    achievementFilter,
+    achievementStatusFilter,
+    achievementTierFilter,
+    achievementSearch,
+    achievementSort,
+  ]);
 
   const handleReplayLongestSession = () => {
     const sess = deepStats.sessions.longestSession;
@@ -538,6 +693,16 @@ export const StatsView: React.FC = () => {
           ))}
         </div>
       </section>
+
+      {/* Unified Vault Collector XP Hub, Quests, Top 5 Grails & Period/Records Analytics */}
+      <VaultXpHubSection xpSummary={xpSummary} xpLedger={xpLedger} />
+      <QuestsChallengesSection quests={activeQuests} />
+      <TopGrailsShowcaseSection tracks={tracks} trackPlays={trackPlays} topEras={topEras} />
+      <PeriodComparisonsAndRecordsSection
+        comparisons={periodComparisons}
+        records={personalRecords}
+        tracks={tracks}
+      />
 
       {/* Compact Secondary Highlights Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -1698,105 +1863,334 @@ export const StatsView: React.FC = () => {
         </div>
       </section>
 
-      {/* 999 Vault Achievements */}
-      <section className="vault-glass rounded-2xl border p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
+      {/* Saved Lyric Quote Cards Gallery */}
+      <SavedLyricQuotesSection quotes={savedQuotes} tracks={tracks} />
+
+      {/* 999 Vault Trophy Room (84 Achievements incl. 12 Secret Trophies) */}
+      <section className="vault-glass rounded-2xl border p-5 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1">
             <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white flex items-center gap-2">
               <Trophy size={14} className="text-amber-400" />
-              <span>999 Vault Achievements</span>
+              <span>999 Vault Trophy Room</span>
             </h2>
-            <p className="text-[11px] text-[var(--text-muted)] mt-0.5 tabular-nums">
-              {unlockedAchievementCount} of {achievements.length} badges unlocked from verified playback and library curation.
+            <p className="text-[11px] text-[var(--text-muted)] tabular-nums">
+              {achievementSummary.unlocked} of {achievementSummary.total} achievements unlocked ({achievementSummary.completionPct}%) ·{' '}
+              <span className="text-white font-semibold">{achievementSummary.rankTitle}</span> ·{' '}
+              <span className="font-mono">{achievementSummary.earnedPoints.toLocaleString()} / {achievementSummary.maxPoints.toLocaleString()} Trophy XP</span>
             </p>
           </div>
-          <div className="flex items-center gap-1 p-0.5 rounded-lg bg-white/[0.05] border border-[var(--border-subtle)]">
-            {(
-              [
-                ['all', 'All'],
-                ['listening', 'Listening'],
-                ['streak', 'Streaks'],
-                ['collection', 'Collection'],
-                ['studio', 'Studio'],
-              ] as const
-            ).map(([cat, label]) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setAchievementFilter(cat)}
-                className={`px-2.5 py-1 rounded-md text-[10.5px] font-semibold transition whitespace-nowrap ${
-                  achievementFilter === cat ? 'bg-white text-black' : 'text-[var(--text-secondary)] hover:text-white'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+
+          {/* Search, Sort & Status Controls */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search size={12} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+              <input
+                type="text"
+                value={achievementSearch}
+                onChange={(e) => setAchievementSearch(e.target.value)}
+                placeholder="Search trophies..."
+                className="vault-input pl-7 pr-2.5 py-1 text-[11px] text-white placeholder:text-[var(--text-muted)] w-40"
+              />
+            </div>
+
+            <select
+              value={achievementSort}
+              onChange={(e) => setAchievementSort(e.target.value as typeof achievementSort)}
+              className="vault-input px-2.5 py-1 text-[11px] text-white"
+              aria-label="Sort achievements"
+            >
+              <option value="default">Sort: Default</option>
+              <option value="closest">Sort: Closest</option>
+              <option value="xp-desc">Sort: Highest XP</option>
+              <option value="unlocked-first">Sort: Unlocked First</option>
+            </select>
+
+            <div className="flex items-center gap-1 p-0.5 rounded-lg bg-white/[0.05] border border-[var(--border-subtle)]">
+              {(
+                [
+                  ['all', `All (${achievementSummary.total})`],
+                  ['unlocked', `Unlocked (${achievementSummary.unlocked})`],
+                  ['locked', `Locked (${achievementSummary.total - achievementSummary.unlocked})`],
+                ] as const
+              ).map(([st, label]) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setAchievementStatusFilter(st)}
+                  className={`px-2.5 py-1 rounded-md text-[10.5px] font-semibold transition whitespace-nowrap ${
+                    achievementStatusFilter === st
+                      ? 'bg-white text-black'
+                      : 'text-[var(--text-secondary)] hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {visibleAchievements.map((ach) => {
-            const pct = ach.target > 0 ? Math.min(100, Math.round((ach.progress / ach.target) * 100)) : 0;
-            const tierColor =
-              ach.tier === 'diamond'
-                ? '#38bdf8'
-                : ach.tier === 'gold'
-                  ? '#f5b942'
-                  : ach.tier === 'silver'
-                    ? '#cbd5e1'
-                    : '#d97706';
-            return (
+        {/* Vault Rank & Tier Breakdown Banner */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 rounded-xl bg-white/[0.03] border border-white/[0.07] p-4">
+          <div className="lg:col-span-5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--text-muted)]">
+                Trophy Mastery Rank
+              </span>
+              <span className="text-[11px] font-mono font-bold text-amber-400 tabular-nums">
+                {achievementSummary.earnedPoints.toLocaleString()} XP
+              </span>
+            </div>
+            <div className="text-lg font-extrabold text-white tracking-tight">
+              {achievementSummary.rankTitle}
+            </div>
+            <div className="h-2 rounded-full bg-white/[0.07] overflow-hidden">
               <div
-                key={ach.id}
-                className={`rounded-xl border p-3.5 space-y-2.5 transition ${
-                  ach.unlocked
-                    ? 'bg-white/[0.05] border-white/[0.14]'
-                    : 'bg-white/[0.02] border-white/[0.06] opacity-75'
-                }`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <div
-                      className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-                      style={{
-                        background: ach.unlocked ? `${tierColor}22` : 'rgba(255,255,255,0.05)',
-                        color: ach.unlocked ? tierColor : 'rgba(255,255,255,0.35)',
-                      }}
-                    >
-                      {ach.unlocked ? <Trophy size={14} /> : <Lock size={13} />}
+                className="h-full rounded-full transition-all"
+                style={{
+                  width: `${
+                    achievementSummary.nextRankPoints
+                      ? Math.min(100, Math.round((achievementSummary.earnedPoints / achievementSummary.nextRankPoints) * 100))
+                      : 100
+                  }%`,
+                  background: 'linear-gradient(90deg, var(--accent), #f5b942)',
+                }}
+              />
+            </div>
+            <div className="text-[10.5px] font-mono text-[var(--text-muted)] tabular-nums">
+              {achievementSummary.nextRankTitle && achievementSummary.nextRankPoints
+                ? `${Math.max(0, achievementSummary.nextRankPoints - achievementSummary.earnedPoints).toLocaleString()} Trophy XP to ${achievementSummary.nextRankTitle}`
+                : 'Maximum Trophy Rank Reached'}
+            </div>
+          </div>
+
+          {/* Tier Filter Buttons */}
+          <div className="lg:col-span-7 flex flex-col justify-between gap-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--text-muted)]">
+                Trophies by Tier (Click to Filter)
+              </span>
+              {achievementTierFilter !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setAchievementTierFilter('all')}
+                  className="text-[10px] font-semibold hover:underline"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  Clear Tier
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              {(
+                [
+                  ['bronze', 'Bronze', '#d97706'],
+                  ['silver', 'Silver', '#cbd5e1'],
+                  ['gold', 'Gold', '#f5b942'],
+                  ['diamond', 'Diamond', '#38bdf8'],
+                  ['legendary', 'Legendary', '#c084fc'],
+                ] as const
+              ).map(([tier, label, color]) => {
+                const counts = achievementSummary.byTier[tier];
+                const active = achievementTierFilter === tier;
+                return (
+                  <button
+                    key={tier}
+                    type="button"
+                    onClick={() => setAchievementTierFilter(active ? 'all' : tier)}
+                    className={`rounded-lg border px-2.5 py-2 text-left transition cursor-pointer ${
+                      active
+                        ? 'bg-white/[0.12] border-white/30'
+                        : 'bg-white/[0.03] border-white/[0.07] hover:bg-white/[0.07]'
+                    }`}
+                  >
+                    <div className="text-[10px] font-mono uppercase font-bold" style={{ color }}>
+                      {label}
                     </div>
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-white truncate">{ach.title}</div>
-                      <div className="text-[10px] font-mono uppercase tracking-wider" style={{ color: tierColor }}>
-                        {ach.tier} · {ach.unlocked ? 'Unlocked' : 'In Progress'}
+                    <div className="text-xs font-bold font-mono text-white tabular-nums mt-0.5">
+                      {counts.unlocked}
+                      <span className="text-[var(--text-muted)] font-normal">/{counts.total}</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Closest Next Unlocks */}
+        {achievementSummary.closestLocked.length > 0 && (
+          <div className="space-y-2">
+            <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--text-muted)]">
+              Closest Next Unlocks
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+              {achievementSummary.closestLocked.map((ach) => {
+                const pct = ach.target > 0 ? Math.min(100, Math.round((ach.progress / ach.target) * 100)) : 0;
+                return (
+                  <div
+                    key={ach.id}
+                    className="rounded-xl bg-white/[0.03] border border-white/[0.08] px-3 py-2.5 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-white truncate">{ach.title}</span>
+                      <span className="text-[10px] font-mono font-semibold text-amber-300 shrink-0 tabular-nums">
+                        +{ach.points} XP · {pct}%
+                      </span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-white/[0.07] overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-all"
+                        style={{ width: `${pct}%`, background: 'var(--accent)' }}
+                      />
+                    </div>
+                    <div className="text-[10px] font-mono text-[var(--text-muted)] truncate tabular-nums">
+                      {ach.progressLabel}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Category Filter Tabs (All 7 Categories including Secret Trophies) */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              ['all', 'All Categories', achievementSummary.unlocked, achievementSummary.total],
+              ['listening', 'Listening', achievementSummary.byCategory.listening.unlocked, achievementSummary.byCategory.listening.total],
+              ['streak', 'Streaks & Habits', achievementSummary.byCategory.streak.unlocked, achievementSummary.byCategory.streak.total],
+              ['collection', 'Collection', achievementSummary.byCategory.collection.unlocked, achievementSummary.byCategory.collection.total],
+              ['eras', 'Eras & Producers', achievementSummary.byCategory.eras.unlocked, achievementSummary.byCategory.eras.total],
+              ['studio', 'Studio & Audio', achievementSummary.byCategory.studio.unlocked, achievementSummary.byCategory.studio.total],
+              ['vaultle', '999 Vaultle', achievementSummary.byCategory.vaultle.unlocked, achievementSummary.byCategory.vaultle.total],
+              ['secret', 'Secret Trophies', achievementSummary.byCategory.secret.unlocked, achievementSummary.byCategory.secret.total],
+            ] as const
+          ).map(([cat, label, uCount, tCount]) => (
+            <button
+              key={cat}
+              type="button"
+              onClick={() => setAchievementFilter(cat)}
+              className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold transition whitespace-nowrap tabular-nums border ${
+                achievementFilter === cat
+                  ? 'bg-white text-black border-white'
+                  : 'bg-white/[0.04] border-white/[0.08] text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.08]'
+              }`}
+            >
+              {label}{' '}
+              <span className={achievementFilter === cat ? 'opacity-70' : 'text-[var(--text-muted)]'}>
+                {uCount}/{tCount}
+              </span>
+            </button>
+          ))}
+        </div>
+
+        {/* Achievements Grid */}
+        {visibleAchievements.length === 0 ? (
+          <div className="py-8 text-center text-xs text-[var(--text-muted)]">
+            No achievements match the selected filters.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {visibleAchievements.map((ach) => {
+              const isHiddenSecret = Boolean(ach.secret && !ach.unlocked);
+              const pct = ach.target > 0 ? Math.min(100, Math.round((ach.progress / ach.target) * 100)) : 0;
+              const tierColor =
+                ach.tier === 'legendary'
+                  ? '#c084fc'
+                  : ach.tier === 'diamond'
+                    ? '#38bdf8'
+                    : ach.tier === 'gold'
+                      ? '#f5b942'
+                      : ach.tier === 'silver'
+                        ? '#cbd5e1'
+                        : '#d97706';
+              return (
+                <div
+                  key={ach.id}
+                  className={`rounded-xl border p-3.5 space-y-2.5 transition ${
+                    ach.unlocked
+                      ? 'bg-white/[0.05] border-white/[0.15]'
+                      : isHiddenSecret
+                        ? 'bg-purple-500/[0.04] border-purple-400/20'
+                        : 'bg-white/[0.02] border-white/[0.06] opacity-85'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div
+                        className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+                        style={{
+                          background: ach.unlocked
+                            ? `${tierColor}22`
+                            : isHiddenSecret
+                              ? 'rgba(192,132,252,0.14)'
+                              : 'rgba(255,255,255,0.05)',
+                          color: ach.unlocked
+                            ? tierColor
+                            : isHiddenSecret
+                              ? '#c084fc'
+                              : 'rgba(255,255,255,0.35)',
+                        }}
+                      >
+                        {ach.unlocked ? (
+                          <Trophy size={14} />
+                        ) : isHiddenSecret ? (
+                          <EyeOff size={13} />
+                        ) : (
+                          <Lock size={13} />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-white truncate">
+                          {isHiddenSecret ? 'Secret Vault Trophy' : ach.title}
+                        </div>
+                        <div
+                          className="text-[10px] font-mono uppercase tracking-wider"
+                          style={{ color: isHiddenSecret ? '#c084fc' : tierColor }}
+                        >
+                          {ach.secret ? 'Secret · ' : ''}
+                          {ach.tier} · {ach.unlocked ? 'Unlocked' : 'Locked'}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <div className="text-[10px] font-mono font-bold text-amber-300 tabular-nums">
+                        +{ach.points} XP
+                      </div>
+                      <div className="text-[10px] font-mono text-[var(--text-secondary)] tabular-nums">
+                        {isHiddenSecret ? '???' : `${pct}%`}
                       </div>
                     </div>
                   </div>
-                  <span className="text-[10.5px] font-mono text-[var(--text-secondary)] tabular-nums shrink-0">
-                    {pct}%
-                  </span>
-                </div>
 
-                <p className="text-[11px] text-[var(--text-muted)] leading-snug">{ach.description}</p>
+                  <p className={`text-[11px] text-[var(--text-muted)] leading-snug ${isHiddenSecret ? 'italic' : ''}`}>
+                    {isHiddenSecret
+                      ? ach.secretHint ?? 'Hidden Vault milestone — keep exploring to uncover.'
+                      : ach.description}
+                  </p>
 
-                <div className="space-y-1">
-                  <div className="h-1.5 rounded-full bg-white/[0.07] overflow-hidden">
-                    <div
-                      className="h-full rounded-full transition-all"
-                      style={{
-                        width: `${pct}%`,
-                        background: ach.unlocked ? tierColor : 'var(--accent)',
-                      }}
-                    />
-                  </div>
-                  <div className="text-[10px] font-mono text-[var(--text-muted)] tabular-nums">
-                    {ach.progressLabel}
+                  <div className="space-y-1">
+                    <div className="h-1.5 rounded-full bg-white/[0.07] overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-all"
+                        style={{
+                          width: `${isHiddenSecret ? 0 : pct}%`,
+                          background: ach.unlocked ? tierColor : 'var(--accent)',
+                        }}
+                      />
+                    </div>
+                    <div className="text-[10px] font-mono text-[var(--text-muted)] tabular-nums">
+                      {isHiddenSecret ? 'Hidden progress — unlock to reveal' : ach.progressLabel}
+                    </div>
                   </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {/* Recent Verified Plays Log */}

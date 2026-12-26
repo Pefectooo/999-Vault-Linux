@@ -11,11 +11,13 @@ import {
   Palette,
   Quote,
   Image as ImageIcon,
+  BookmarkPlus,
 } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { useThemeStore } from '../stores/useThemeStore';
+import { useXpStore } from '../stores/useXpStore';
 import { fetchJuiceWrldCovers, matchLocalTrackToJuiceWrld } from '../api/juicewrldApi';
 import { FONT_OPTIONS } from '../constants/themes';
 import { getEffectiveCoverUrl } from '../utils/format';
@@ -108,6 +110,7 @@ export const LyricCardModal: React.FC = () => {
   const [showTrackFooter, setShowTrackFooter] = useState(true);
   const [exportScale, setExportScale] = useState<2 | 3>(2);
   const [copied, setCopied] = useState(false);
+  const [savedQuoteFlash, setSavedQuoteFlash] = useState(false);
 
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -481,6 +484,38 @@ export const LyricCardModal: React.FC = () => {
     }
   };
 
+  const handleSaveToVaultQuotes = () => {
+    if (quoteLines.length === 0) {
+      pushToast('Select at least one line', 'Pick lyrics or enter a custom verse first.', 'warning');
+      return;
+    }
+    const sortedIndices = [...selectedIndices].sort((a, b) => a - b);
+    const firstLineIdx = sortedIndices[0];
+    const timestampMs =
+      !useCustomQuote &&
+      currentLyrics &&
+      typeof firstLineIdx === 'number' &&
+      currentLyrics.lines[firstLineIdx]
+        ? currentLyrics.lines[firstLineIdx]!.startMs
+        : null;
+    const savedAspect: 'square' | 'story' | 'wide' =
+      aspect === '16:9' ? 'wide' : aspect === '1:1' ? 'square' : 'story';
+
+    useXpStore.getState().saveLyricQuote({
+      trackId: track?.id ?? '',
+      title: track?.title ?? 'Untitled Vault Track',
+      artist: track?.artist ?? 'Juice WRLD',
+      eraCode: track?.eraCode ?? null,
+      lines: quoteLines.slice(0, 6),
+      timestampMs,
+      accentColor,
+      aspect: savedAspect,
+    });
+    setSavedQuoteFlash(true);
+    window.setTimeout(() => setSavedQuoteFlash(false), 1800);
+    pushToast('Saved to Vault Quotes (+10 XP)', quoteLines[0] ?? track?.title ?? 'Verse archived', 'success');
+  };
+
   const dims = ASPECT_DIMS[aspect];
 
   return (
@@ -533,6 +568,15 @@ export const LyricCardModal: React.FC = () => {
                   </button>
                 ))}
               </div>
+
+              <button
+                type="button"
+                onClick={handleSaveToVaultQuotes}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-full bg-white/[0.08] hover:bg-white/[0.15] border border-white/12 text-xs font-semibold text-white transition"
+              >
+                {savedQuoteFlash ? <Check size={14} className="text-emerald-400" /> : <BookmarkPlus size={14} style={{ color: 'var(--accent)' }} />}
+                <span>{savedQuoteFlash ? 'Saved (+10 XP)' : 'Save Quote (+10 XP)'}</span>
+              </button>
 
               <button
                 type="button"

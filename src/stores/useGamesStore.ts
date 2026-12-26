@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { vaultApi } from '../utils/vaultBridge';
 import { getPreviousDateKey } from '../utils/vaultleEngine';
+import { useXpStore } from './useXpStore';
 import type {
   DailyGameRecord,
   GameModeId,
@@ -199,6 +200,35 @@ export const useGamesStore = create<GamesState>((set, get) => ({
       },
       dailyRecords: nextDailyRecords,
     }));
+
+    const isFirstGuessPerfect =
+      (input.mode === 'era-year' && input.eraYearTier === 'perfect') ||
+      (input.mode !== 'era-year' && input.won && input.attemptsUsed === 1);
+    const roundXp =
+      10 +
+      (input.won ? 45 : 0) +
+      (input.playStyle === 'daily' && input.won ? 25 : 0) +
+      (isFirstGuessPerfect ? 20 : 0) +
+      Math.floor((input.points ?? 0) / 25);
+    const modeLabel =
+      input.mode === 'audio'
+        ? 'Audio'
+        : input.mode === 'lyrics'
+          ? 'Lyrics'
+          : input.mode === 'era-year'
+            ? 'Era & Year'
+            : 'Unsurfaced';
+    const styleLabel = input.playStyle === 'daily' ? 'Daily' : 'Endless';
+    useXpStore.getState().logXpEvent(
+      'vaultle',
+      roundXp,
+      `999 Vaultle · ${modeLabel} ${styleLabel} ${input.won ? 'Win' : 'Round'}`,
+      isFirstGuessPerfect
+        ? 'First-guess sniper bonus'
+        : input.points
+          ? `+${input.points} pts`
+          : undefined
+    );
 
     schedulePersist(get);
     return updatedModeStats;

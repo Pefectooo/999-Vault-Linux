@@ -1181,17 +1181,76 @@ export interface AutoMixTransitionInfo {
   triggeredAt: number;
 }
 
+export type AchievementCategory = 'listening' | 'streak' | 'collection' | 'eras' | 'studio' | 'vaultle' | 'secret';
+export type AchievementTier = 'bronze' | 'silver' | 'gold' | 'diamond' | 'legendary';
+
 export interface VaultAchievement {
   id: string;
   title: string;
   description: string;
-  category: 'listening' | 'streak' | 'collection' | 'studio';
+  category: AchievementCategory;
   unlocked: boolean;
   progress: number;
   target: number;
   progressLabel: string;
-  tier: 'bronze' | 'silver' | 'gold' | 'diamond';
+  tier: AchievementTier;
+  points: number;
+  secret?: boolean;
+  secretHint?: string;
 }
 
+export type XpEventSource =
+  | 'listening'
+  | 'verified-play'
+  | 'vaultle'
+  | 'quest'
+  | 'daily-goal'
+  | 'quote-card'
+  | 'curation';
 
+export interface XpLedgerEntry {
+  id: string;
+  source: XpEventSource;
+  xp: number;
+  label: string;
+  detail?: string;
+  timestamp: number;
+}
 
+export interface SavedLyricQuote {
+  id: string;
+  trackId: string;
+  title: string;
+  artist: string;
+  eraCode: string | null;
+  lines: string[];
+  timestampMs: number | null;
+  accentColor: string;
+  aspect: 'square' | 'story' | 'wide';
+  createdAt: number;
+}
+
+export type QuestCadence = 'daily' | 'weekly';
+
+export interface VaultQuest {
+  id: string;
+  cadence: QuestCadence;
+  periodKey: string;
+  title: string;
+  description: string;
+  progress: number;
+  target: number;
+  progressLabel: string;
+  xpReward: number;
+  completed: boolean;
+  claimed: boolean;
+}
+
+export interface XpProfileData {
+  version: number;
+  claimedQuestIds: Record<string, { xp: number; claimedAt: number; title?: string }>;
+  xpLedger: XpLedgerEntry[];
+  topGrailIds: string[];
+  savedQuotes: SavedLyricQuote[];
+  dailyGoalRewardedDates: string[];
+}

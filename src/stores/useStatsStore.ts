@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import { vaultApi } from '../utils/vaultBridge';
-import { getLocalDateKey } from '../utils/statsHelpers';
+import { computeListeningStreaks, getLocalDateKey } from '../utils/statsHelpers';
+import { computeStreakMultiplier } from '../utils/xpEngine';
+import { useXpStore } from './useXpStore';
 import type { AudioTrack, ListeningStats } from '../types';
 
 interface StatsState extends ListeningStats {
@@ -98,8 +100,15 @@ export const useStatsStore = create<StatsState>((set, get) => ({
     if (deltaSeconds <= 0) return;
     const eraKey = eraCode || 'UNTAGGED';
     const dayKey = getLocalDateKey();
+    let reachedGoalToday = false;
+    let goalMin = 30;
     set((s) => {
       const prevDay = s.dailyActivity[dayKey] ?? { seconds: 0, plays: 0 };
+      const nextSeconds = prevDay.seconds + deltaSeconds;
+      goalMin = s.dailyGoalMinutes || 30;
+      if (nextSeconds >= goalMin * 60) {
+        reachedGoalToday = true;
+      }
       return {
         totalSeconds: s.totalSeconds + deltaSeconds,
         eraSeconds: { ...s.eraSeconds, [eraKey]: (s.eraSeconds[eraKey] ?? 0) + deltaSeconds },
@@ -108,10 +117,13 @@ export const useStatsStore = create<StatsState>((set, get) => ({
           : s.trackSeconds,
         dailyActivity: {
           ...s.dailyActivity,
-          [dayKey]: { seconds: prevDay.seconds + deltaSeconds, plays: prevDay.plays },
+          [dayKey]: { seconds: nextSeconds, plays: prevDay.plays },
         },
       };
     });
+    if (reachedGoalToday) {
+      useXpStore.getState().recordDailyGoalReachedIfNew(dayKey, goalMin);
+    }
     scheduleStatsPersist(() => get().persist());
   },
 
@@ -151,6 +163,17 @@ export const useStatsStore = create<StatsState>((set, get) => ({
         recentTrackIds: [track.id, ...s.recentTrackIds.filter((id) => id !== track.id)].slice(0, 50),
       };
     });
+
+    const { currentStreak } = computeListeningStreaks(get().dailyActivity);
+    const mult = computeStreakMultiplier(currentStreak);
+    const playXp = Math.round(12 * mult);
+    useXpStore.getState().logXpEvent(
+      'verified-play',
+      playXp,
+      `Verified Play · ${track.title}`,
+      mult > 1 ? `${mult.toFixed(2)}x streak bonus (${currentStreak}d)` : track.artist
+    );
+
     scheduleStatsPersist(() => get().persist());
   },
 

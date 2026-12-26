@@ -88,7 +88,28 @@ import {
   matchesKeyEvent,
   findBindingConflict,
 } from '../stores/useShortcutsStore';
-import { computeDailyGoalProgress, computeVaultAchievements } from '../utils/achievements';
+import {
+  computeDailyGoalProgress,
+  computeVaultAchievements,
+  summarizeVaultAchievements,
+} from '../utils/achievements';
+import {
+  buildAuthoritativeUpNext,
+  buildSmartShuffledQueueIds,
+  pickAutoRefillTrackIds,
+  promoteAutoMixNextInQueue,
+  restoreUnshuffledQueueIds,
+} from '../utils/queueHelpers';
+import {
+  computeActiveQuests,
+  computeLevelFromXp,
+  computePeriodComparisons,
+  computePersonalRecords,
+  computeStreakMultiplier,
+  computeUnifiedXpSummary,
+  xpRequiredForLevel,
+} from '../utils/xpEngine';
+import { useXpStore } from '../stores/useXpStore';
 import { sortPlaylistTracks } from '../utils/playlistSort';
 import {
   DEFAULT_SMART_FILTER,
@@ -3297,18 +3318,50 @@ describe('Daily listening goals & 999 Vault achievements', () => {
         totalPlays: 120,
         trackPlays: { a1: 120 },
         eraSeconds: { GBGR: 2000, DRFL: 2000, OUT: 2000, WOD: 2000, LND: 2000 },
+        producerPlays: { 'Nick Mira': 40, 'DT': 20 },
+        statusPlays: { leaked: 110 },
         dailyActivity,
         verifiedPlayLog: [],
       },
-      tracks
+      tracks,
+      {
+        dailyGoalMinutes: 30,
+        gameStats: {
+          audio: {
+            gamesPlayed: 12,
+            gamesWon: 10,
+            currentStreak: 5,
+            bestStreak: 5,
+            totalPoints: 2500,
+            distribution: [4, 6, 0, 0, 0, 0],
+            lastDailyDate: null,
+            lastDailyWon: false,
+          },
+        },
+      }
     );
-    expect(achievements.length).toBe(12);
+    expect(achievements.length).toBe(84);
+    expect(new Set(achievements.map((a) => a.id)).size).toBe(84);
+    expect(achievements.filter((a) => a.secret).length).toBe(12);
     expect(achievements.find((a) => a.id === 'first-verified-play')?.unlocked).toBe(true);
     expect(achievements.find((a) => a.id === 'century-club')?.unlocked).toBe(true);
     expect(achievements.find((a) => a.id === 'ten-hours')?.unlocked).toBe(true);
     expect(achievements.find((a) => a.id === 'era-archivist')?.unlocked).toBe(true);
     expect(achievements.find((a) => a.id === 'vault-explorer')?.unlocked).toBe(true);
+    expect(achievements.find((a) => a.id === 'unreleased-hunter')?.unlocked).toBe(true);
+    expect(achievements.find((a) => a.id === 'vaultle-ten-wins')?.unlocked).toBe(true);
+    expect(achievements.find((a) => a.id === 'vaultle-streak-5')?.unlocked).toBe(true);
+    expect(achievements.find((a) => a.id === 'secret-vaultle-sniper')?.unlocked).toBe(true);
     expect(achievements.find((a) => a.id === 'club-999')?.unlocked).toBe(false);
+
+    const summary = summarizeVaultAchievements(achievements);
+    expect(summary.total).toBe(84);
+    expect(summary.byCategory.secret.total).toBe(12);
+    expect(summary.unlocked).toBeGreaterThanOrEqual(10);
+    expect(summary.earnedPoints).toBeGreaterThan(0);
+    expect(summary.maxPoints).toBeGreaterThan(summary.earnedPoints);
+    expect(summary.closestLocked.length).toBeLessThanOrEqual(3);
+    expect(summary.closestLocked.every((a) => !a.secret)).toBe(true);
   });
 });
 
@@ -3337,10 +3390,195 @@ describe('Per-playlist sort & Auto-Backup reminder helpers', () => {
   });
 });
 
+describe('Authoritative Up Next Queue, Materialized Shuffle, Auto-Mix Lookahead & Smart Auto-Refill', () => {
+  it('materializes shuffle with current track at index 0 and restores original order cleanly', () => {
+    const tracks = [
+      makeTrack({ id: 'q1', title: 'Track 1', eraCode: 'GBGR' }),
+      makeTrack({ id: 'q2', title: 'Track 2', eraCode: 'DRFL' }),
+      makeTrack({ id: 'q3', title: 'Track 3', eraCode: 'OUT' }),
+      makeTrack({ id: 'q4', title: 'Track 4', eraCode: 'GBGR' }),
+      makeTrack({ id: 'q5', title: 'Track 5', eraCode: 'LND' }),
+    ];
+    const byId = new Map(tracks.map((t) => [t.id, t]));
+    const original = ['q1', 'q2', 'q3', 'q4', 'q5'];
 
+    const shuffled = buildSmartShuffledQueueIds(original, 2, byId);
+    expect(shuffled.queueIds[0]).toBe('q3');
+    expect(shuffled.queueIndex).toBe(0);
+    expect(shuffled.queueIds.length).toBe(5);
+    expect(new Set(shuffled.queueIds).size).toBe(5);
 
+    const restored = restoreUnshuffledQueueIds(original, [...shuffled.queueIds, 'q6'], 0, 'q3');
+    expect(restored.queueIds.slice(0, 3)).toEqual(['q1', 'q2', 'q3']);
+    expect(restored.queueIds[3]).toBe('q6');
+    expect(restored.queueIndex).toBe(2);
+  });
 
+  it('orders buildAuthoritativeUpNext as forwardIds -> remaining queueIds -> repeat loop', () => {
+    const tracks = [
+      makeTrack({ id: 't0', title: 'Zero' }),
+      makeTrack({ id: 't1', title: 'One' }),
+      makeTrack({ id: 't2', title: 'Two' }),
+      makeTrack({ id: 't3', title: 'Three' }),
+      makeTrack({ id: 'tf', title: 'Forward Resume' }),
+    ];
+    const byId = new Map(tracks.map((t) => [t.id, t]));
 
+    const upNext = buildAuthoritativeUpNext({
+      queueIds: ['t0', 't1', 't2', 't3'],
+      queueIndex: 1,
+      forwardIds: ['tf'],
+      repeat: 'all',
+      tracksById: byId,
+    });
 
+    expect(upNext.map((i) => `${i.origin}:${i.track.id}`)).toEqual([
+      'resume:tf',
+      'queued:t2',
+      'queued:t3',
+      'repeat:t0',
+      'repeat:t1',
+    ]);
+    expect(upNext[0]?.position).toBe(1);
+    expect(upNext[0]?.forwardIdx).toBe(0);
+  });
 
+  it('promotes the best Auto-Mix harmonic candidate to queueIndex + 1 and smartly refills low queues', () => {
+    const cur = makeTrack({ id: 'cur', title: 'Current', bpm: 140, musicalKey: 'A minor', eraCode: 'GBGR' });
+    const clash = makeTrack({ id: 'clash', title: 'Clash', bpm: 88, musicalKey: 'F# major', eraCode: 'DRFL' });
+    const match = makeTrack({ id: 'match', title: 'Match', bpm: 142, musicalKey: 'E minor', eraCode: 'GBGR' });
+    const extra1 = makeTrack({ id: 'ex1', title: 'Extra GBGR', bpm: 138, musicalKey: 'A minor', eraCode: 'GBGR' });
+    const extra2 = makeTrack({ id: 'ex2', title: 'Extra Other', bpm: 95, musicalKey: 'C# major', eraCode: 'LND' });
+    const all = [cur, clash, match, extra1, extra2];
+    const byId = new Map(all.map((t) => [t.id, t]));
 
+    const promoted = promoteAutoMixNextInQueue(['cur', 'clash', 'match'], 0, cur, byId);
+    expect(promoted.promotedTrack?.id).toBe('match');
+    expect(promoted.queueIds[1]).toBe('match');
+
+    const refillIds = pickAutoRefillTrackIds(all, cur, ['cur', 'clash', 'match'], [], 2, () => 0.5);
+    expect(refillIds).toHaveLength(2);
+    expect(refillIds[0]).toBe('ex1');
+  });
+});
+
+describe('Unified XP Engine, Quests, Period Comparisons, Personal Records & useXpStore', () => {
+  it('computes monotonic levels 1..999, streak multiplier cap, and multi-source XP breakdown', () => {
+    expect(xpRequiredForLevel(1)).toBe(0);
+    expect(xpRequiredForLevel(2)).toBe(250);
+    expect(xpRequiredForLevel(10)).toBeGreaterThan(xpRequiredForLevel(5));
+
+    const lv1 = computeLevelFromXp(0);
+    expect(lv1.level).toBe(1);
+    expect(lv1.rankTitle).toBe('Vault Initiate');
+
+    const lvMid = computeLevelFromXp(15_000);
+    expect(lvMid.level).toBeGreaterThan(10);
+    expect(lvMid.levelProgressPct).toBeGreaterThanOrEqual(0);
+    expect(lvMid.levelProgressPct).toBeLessThanOrEqual(100);
+
+    expect(computeStreakMultiplier(0)).toBe(1);
+    expect(computeStreakMultiplier(4)).toBe(1.2);
+    expect(computeStreakMultiplier(20)).toBe(1.5);
+
+    const summary = computeUnifiedXpSummary({
+      stats: {
+        totalSeconds: 7200,
+        totalPlays: 40,
+        dailyActivity: {
+          '2026-05-15': { seconds: 2400, plays: 12 },
+          '2026-05-14': { seconds: 2400, plays: 12 },
+          '2026-05-13': { seconds: 2400, plays: 16 },
+        },
+      },
+      tracks: [makeTrack({ id: 'x1', hasSyncedLyrics: true, rating: 5, lossless: true })],
+      playlists: [],
+      achievementsEarnedPoints: 300,
+      dailyGoalMinutes: 30,
+      claimedQuestIds: { q1: { xp: 100, claimedAt: Date.now() } },
+      savedQuotesCount: 2,
+      now: new Date(2026, 4, 15, 12, 0, 0),
+    });
+
+    expect(summary.totalXp).toBeGreaterThan(1000);
+    expect(summary.currentStreak).toBe(3);
+    expect(summary.streakMultiplier).toBe(1.15);
+    expect(summary.sources).toHaveLength(6);
+  });
+
+  it('generates deterministic Daily & Weekly quests, Period Comparisons, and Personal Records', () => {
+    const now = new Date(2026, 4, 15, 16, 0, 0);
+    const ts1 = new Date(2026, 4, 15, 14, 0, 0).getTime();
+    const ts2 = new Date(2026, 4, 15, 14, 5, 0).getTime();
+    const ts3 = new Date(2026, 4, 15, 14, 10, 0).getTime();
+
+    const verifiedPlayLog = [
+      { id: 'v1', trackId: 'tr1', title: 'Rental', artist: 'Juice WRLD', eraCode: 'DRFL', playedAt: ts1, durationSec: 210 },
+      { id: 'v2', trackId: 'tr1', title: 'Rental', artist: 'Juice WRLD', eraCode: 'DRFL', playedAt: ts2, durationSec: 210 },
+      { id: 'v3', trackId: 'tr2', title: 'Lucid Dreams', artist: 'Juice WRLD', eraCode: 'GBGR', playedAt: ts3, durationSec: 240 },
+    ];
+    const dailyActivity = {
+      '2026-05-15': { seconds: 1800, plays: 3 },
+      '2026-05-06': { seconds: 600, plays: 1 },
+    };
+
+    const questsA = computeActiveQuests({ verifiedPlayLog, dailyActivity, dailyGoalMinutes: 30, now });
+    const questsB = computeActiveQuests({ verifiedPlayLog, dailyActivity, dailyGoalMinutes: 30, now });
+    expect(questsA).toHaveLength(6);
+    expect(questsA.map((q) => q.id)).toEqual(questsB.map((q) => q.id));
+    expect(questsA.filter((q) => q.cadence === 'daily')).toHaveLength(3);
+    expect(questsA.filter((q) => q.cadence === 'weekly')).toHaveLength(3);
+
+    const comps = computePeriodComparisons(verifiedPlayLog, dailyActivity, now);
+    expect(comps.week.seconds.current).toBe(1800);
+    expect(comps.week.seconds.previous).toBe(600);
+    expect(comps.week.seconds.deltaPct).toBe(200);
+    expect(comps.week.seconds.direction).toBe('up');
+
+    const records = computePersonalRecords({
+      verifiedPlayLog,
+      dailyActivity,
+      eraSeconds: { DRFL: 4200, GBGR: 1800 },
+      producerPlays: { 'Nick Mira': 14 },
+      totalSeconds: 6000,
+    });
+    expect(records.longestSession?.plays).toBe(3);
+    expect(records.topTrackInSingleDay?.title).toBe('Rental');
+    expect(records.topTrackInSingleDay?.plays).toBe(2);
+    expect(records.eraLoyalty?.eraCode).toBe('DRFL');
+    expect(records.eraLoyalty?.sharePct).toBe(70);
+    expect(records.topProducer?.name).toBe('Nick Mira');
+
+    // Verify useXpStore quest claiming, grails cap (5), and quote card saving
+    useXpStore.setState({
+      claimedQuestIds: {},
+      xpLedger: [],
+      topGrailIds: [],
+      savedQuotes: [],
+      dailyGoalRewardedDates: [],
+    });
+    const fakeCompletedQuest = {
+      ...questsA[0]!,
+      completed: true,
+      claimed: false,
+      xpReward: 90,
+    };
+    expect(useXpStore.getState().claimQuest(fakeCompletedQuest)).toBe(true);
+    expect(useXpStore.getState().claimQuest(fakeCompletedQuest)).toBe(false);
+    expect(useXpStore.getState().xpLedger[0]?.xp).toBe(90);
+
+    const saved = useXpStore.getState().saveLyricQuote({
+      trackId: 'tr1',
+      title: 'Rental',
+      artist: 'Juice WRLD',
+      eraCode: 'DRFL',
+      lines: ['Test iconic bar'],
+      timestampMs: 42000,
+      accentColor: '#f59e0b',
+      aspect: 'square',
+    });
+    expect(saved.lines).toEqual(['Test iconic bar']);
+    expect(useXpStore.getState().savedQuotes).toHaveLength(1);
+    expect(useXpStore.getState().xpLedger[0]?.source).toBe('quote-card');
+  });
+});

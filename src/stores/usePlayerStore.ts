@@ -6,10 +6,13 @@ import { isCorruptedJuiceWrldCachedLrc, parseLrc } from '../utils/lrcParser';
 import { shouldShowKaraokeLyrics } from '../utils/sessionEdits';
 import { LRUCache } from '../utils/lruCache';
 import { registerCache, scheduleIdleGc } from '../utils/memoryManager';
-import { pickSmartShuffleIndex } from '../utils/smartShuffle';
 import {
+  buildSmartShuffledQueueIds,
   moveQueueItemInArray,
   moveQueueItemToNext,
+  pickAutoRefillTrackIds,
+  promoteAutoMixNextInQueue,
+  restoreUnshuffledQueueIds,
   shuffleRemainingQueueIds,
 } from '../utils/queueHelpers';
 import { getNormalizedBaseTitle } from '../utils/versionGrouping';
@@ -18,7 +21,7 @@ import { useStatsStore } from './useStatsStore';
 import { useEqStore } from './useEqStore';
 import { useStemsStore } from './useStemsStore';
 import { useUIStore } from './useUIStore';
-import { pickBestAutoMixCandidate } from '../utils/harmonicMix';
+import { scoreAutoMixPair } from '../utils/harmonicMix';
 import { fetchJuiceWrldLyrics, matchLocalTrackToJuiceWrld } from '../api/juicewrldApi';
 import { PlaySessionTracker } from '../utils/playTracker';
 import { sanitizeSessionSnapshot } from '../utils/sessionResume';
@@ -51,6 +54,7 @@ registerCache({
 interface PlayerState {
   currentTrackId: string | null;
   queueIds: string[];
+  originalQueueIds: string[];
   queueIndex: number;
   historyIds: string[];
   forwardIds: string[];
@@ -62,6 +66,7 @@ interface PlayerState {
   muted: boolean;
   shuffle: boolean;
   smartShuffleRareGems: boolean;
+  autoQueueRefill: boolean;
   repeat: RepeatMode;
   loopA: number | null;
   loopB: number | null;
@@ -123,6 +128,10 @@ interface PlayerState {
   setRepeat: (mode: RepeatMode) => void;
   setShuffle: (shuffle: boolean) => void;
   setSmartShuffleRareGems: (enabled: boolean) => void;
+  setAutoQueueRefill: (enabled: boolean) => void;
+  toggleAutoQueueRefill: () => boolean;
+  playForwardAtIndex: (forwardIdx: number) => Promise<void>;
+  removeFromForwardStack: (forwardIdx: number) => void;
   setCrossfadeSeconds: (sec: number) => void;
   setGaplessEnabled: (enabled: boolean) => void;
   setAutoMixEnabled: (enabled: boolean) => void;
@@ -262,6 +271,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
   return {
   currentTrackId: null,
   queueIds: [],
+  originalQueueIds: [],
   queueIndex: -1,
   historyIds: [],
   forwardIds: [],
@@ -273,6 +283,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
   muted: false,
   shuffle: false,
   smartShuffleRareGems: false,
+  autoQueueRefill: true,
   repeat: 'off',
   loopA: null,
   loopB: null,
@@ -369,8 +380,13 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       },
       onTransitionStart: () => {
         if (get().sleepTimerMode === 'end-of-track' || get().stopAfterCurrentTrack) return;
-        const { queueIds, queueIndex, repeat } = get();
-        if (queueIds.length > 1 && (queueIndex + 1 < queueIds.length || repeat === 'all')) {
+        const { queueIds, queueIndex, forwardIds, repeat, autoQueueRefill } = get();
+        if (
+          forwardIds.length > 0 ||
+          queueIndex + 1 < queueIds.length ||
+          repeat === 'all' ||
+          autoQueueRefill
+        ) {
           void get().next(true);
         }
       },
@@ -408,6 +424,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         autoMixCrossfadeSec?: number;
         autoMixTempoSync?: boolean;
         smartShuffleRareGems?: boolean;
+        autoQueueRefill?: boolean;
         sleepTimerFadeSec?: 5 | 10 | 20 | 30;
         slowedReverb?: SlowedReverbConfig;
         studioFx?: Partial<StudioFxConfig>;
@@ -425,6 +442,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         : 7;
     const autoMixTempoSync = Boolean(a.autoMixTempoSync);
     const smartShuffleRareGems = Boolean(a.smartShuffleRareGems);
+    const autoQueueRefill = typeof a.autoQueueRefill === 'boolean' ? a.autoQueueRefill : true;
     const sleepTimerFadeSec: 5 | 10 | 20 | 30 =
       a.sleepTimerFadeSec === 5 ||
       a.sleepTimerFadeSec === 10 ||
@@ -450,6 +468,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       autoMixCrossfadeSec,
       autoMixTempoSync,
       smartShuffleRareGems,
+      autoQueueRefill,
       sleepTimerFadeSec,
       slowedReverb,
       studioFx,
@@ -466,6 +485,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       autoMixCrossfadeSec,
       autoMixTempoSync,
       smartShuffleRareGems,
+      autoQueueRefill,
       sleepTimerFadeSec,
       slowedReverb,
       studioFx,
@@ -480,6 +500,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         autoMixCrossfadeSec,
         autoMixTempoSync,
         smartShuffleRareGems,
+        autoQueueRefill,
         sleepTimerFadeSec,
         slowedReverb,
         studioFx,
@@ -554,19 +575,68 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
   playTrack: async (track, queue, stationId = null, useCrossfade = false) => {
     const state = get();
+    const allTracks = useLibraryStore.getState().tracks;
+    const tracksById = new Map(allTracks.map((t) => [t.id, t]));
     let nextQueueIds = state.queueIds;
+    let nextOriginalQueueIds = state.originalQueueIds;
     let nextIndex = state.queueIndex;
 
     if (queue && queue.length > 0) {
-      nextQueueIds = queue.map((t) => t.id);
-      nextIndex = Math.max(0, nextQueueIds.indexOf(track.id));
-    } else {
-      const existingIdx = state.queueIds.indexOf(track.id);
-      if (existingIdx >= 0) {
-        nextIndex = existingIdx;
+      const rawIds = queue.map((t) => t.id);
+      const rawIdx = Math.max(0, rawIds.indexOf(track.id));
+      nextOriginalQueueIds = rawIds;
+      if (state.shuffle && rawIds.length > 1) {
+        const shuffled = buildSmartShuffledQueueIds(rawIds, rawIdx, tracksById, {
+          favorRareGems: state.smartShuffleRareGems,
+        });
+        nextQueueIds = shuffled.queueIds;
+        nextIndex = shuffled.queueIndex;
       } else {
-        nextQueueIds = [track.id, ...state.queueIds];
-        nextIndex = 0;
+        nextQueueIds = rawIds;
+        nextIndex = rawIdx;
+      }
+    } else {
+      const anchoredHere = state.queueIds[state.queueIndex] === track.id;
+      if (anchoredHere) {
+        nextIndex = state.queueIndex;
+      } else {
+        const existingIdx = state.queueIds.indexOf(track.id);
+        if (existingIdx >= 0) {
+          nextIndex = existingIdx;
+        } else {
+          nextQueueIds = [track.id, ...state.queueIds];
+          nextOriginalQueueIds =
+            state.originalQueueIds.length > 0 ? [track.id, ...state.originalQueueIds] : nextQueueIds;
+          nextIndex = 0;
+        }
+      }
+    }
+
+    // Proactively align slot #1 if Auto-Mix DJ is enabled so Up Next always shows the real next track
+    if (state.autoMixEnabled && nextQueueIds.length > 1) {
+      const promoted = promoteAutoMixNextInQueue(nextQueueIds, nextIndex, track, tracksById);
+      nextQueueIds = promoted.queueIds;
+    }
+
+    // Proactively backfill upcoming queue if Auto-Refill is enabled and queue is near its end
+    if (
+      state.autoQueueRefill &&
+      state.repeat === 'off' &&
+      nextQueueIds.length - (nextIndex + 1) < 2 &&
+      allTracks.length > nextQueueIds.length
+    ) {
+      const extraIds = pickAutoRefillTrackIds(
+        allTracks,
+        track,
+        nextQueueIds,
+        state.historyIds,
+        10
+      );
+      if (extraIds.length > 0) {
+        nextQueueIds = [...nextQueueIds, ...extraIds];
+        if (!state.shuffle && nextOriginalQueueIds.length > 0) {
+          nextOriginalQueueIds = [...nextOriginalQueueIds, ...extraIds];
+        }
       }
     }
 
@@ -587,6 +657,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     set({
       currentTrackId: track.id,
       queueIds: nextQueueIds,
+      originalQueueIds: nextOriginalQueueIds,
       queueIndex: nextIndex,
       historyIds,
       forwardIds: [],
@@ -703,10 +774,14 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
   next: async (fromAutoEnd = false) => {
     const {
       queueIds,
+      originalQueueIds,
       queueIndex,
       repeat,
       shuffle,
       smartShuffleRareGems,
+      autoQueueRefill,
+      autoMixEnabled,
+      autoMixCrossfadeSec,
       currentTrackId,
       historyIds,
       forwardIds,
@@ -723,11 +798,14 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
     const allTracks = useLibraryStore.getState().tracks;
     const tracksById = new Map(allTracks.map((t) => [t.id, t]));
+    const currentTrackObj = currentTrackId ? tracksById.get(currentTrackId) : undefined;
 
-    // Spotify-style forward stack: if the user pressed Previous earlier, Next steps forward cleanly first
+    // 1. Spotify-style forward stack: if the user pressed Previous earlier, Next steps forward cleanly first
     let nextForwardIds = forwardIds;
     let track: AudioTrack | undefined;
     let targetIndex = queueIndex;
+    let updatedQueueIds = queueIds;
+    let updatedOriginalQueueIds = originalQueueIds;
 
     if (forwardIds.length > 0) {
       for (let i = 0; i < forwardIds.length; i++) {
@@ -744,86 +822,108 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       if (!track) nextForwardIds = [];
     }
 
-    let updatedQueueIds = queueIds;
-    let transitionInfo: AutoMixTransitionInfo | null = null;
-    const { autoMixEnabled, autoMixCrossfadeSec } = get();
-
+    // 2. Otherwise advance strictly along the authoritative materialized queue order (queueIndex + 1)
     if (!track) {
-      if (queueIds.length === 0) return;
-      targetIndex = queueIndex + 1;
-
-      // Auto-Mix DJ harmonic lookahead: pick the best Camelot Key + BPM match from upcoming queue
-      const currentTrackObj = currentTrackId ? tracksById.get(currentTrackId) : undefined;
-      if (autoMixEnabled && !shuffle && currentTrackObj && queueIds.length > 1) {
-        const upcomingCandidates: Array<{ track: AudioTrack; queueIdx: number }> = [];
-        for (let i = queueIndex + 1; i < queueIds.length; i++) {
-          const cand = tracksById.get(queueIds[i] ?? '');
-          if (cand && cand.id !== currentTrackObj.id) {
-            upcomingCandidates.push({ track: cand, queueIdx: i });
-          }
+      if (updatedQueueIds.length === 0) {
+        if (autoQueueRefill && allTracks.length > 0) {
+          const refilled = pickAutoRefillTrackIds(allTracks, currentTrackObj, [], historyIds, 10);
+          if (refilled.length === 0) return;
+          updatedQueueIds = refilled;
+          targetIndex = 0;
+        } else {
+          return;
         }
-        if (upcomingCandidates.length === 0 && (repeat === 'all' || !fromAutoEnd)) {
-          for (let i = 0; i < queueIds.length; i++) {
-            const cand = tracksById.get(queueIds[i] ?? '');
-            if (cand && cand.id !== currentTrackObj.id) {
-              upcomingCandidates.push({ track: cand, queueIdx: i });
+      } else {
+        targetIndex = queueIndex + 1;
+        if (targetIndex >= updatedQueueIds.length) {
+          if (repeat === 'all') {
+            if (shuffle && updatedQueueIds.length > 1) {
+              const reshuffled = buildSmartShuffledQueueIds(updatedQueueIds, queueIndex, tracksById, {
+                favorRareGems: smartShuffleRareGems,
+              });
+              // Move anchor to tail so slot 0 is a fresh track rather than repeating the exact track that just finished
+              const freshOrder =
+                reshuffled.queueIds.length > 1
+                  ? [...reshuffled.queueIds.slice(1), reshuffled.queueIds[0]!]
+                  : reshuffled.queueIds;
+              updatedQueueIds = freshOrder;
             }
-          }
-        }
-        const bestChoice = pickBestAutoMixCandidate(currentTrackObj, upcomingCandidates);
-        if (bestChoice) {
-          track = bestChoice.track;
-          if (bestChoice.queueIdx > queueIndex + 1) {
-            const reordered = [...queueIds];
-            const [pickedId] = reordered.splice(bestChoice.queueIdx, 1);
-            const insertPos = Math.min(reordered.length, queueIndex + 1);
-            reordered.splice(insertPos, 0, pickedId!);
-            updatedQueueIds = reordered;
-            targetIndex = insertPos;
-          } else {
-            targetIndex = bestChoice.queueIdx;
-          }
-          transitionInfo = {
-            fromTrackId: currentTrackObj.id,
-            toTrackId: bestChoice.track.id,
-            toTitle: bestChoice.track.title,
-            fromKey: currentTrackObj.musicalKey ?? null,
-            toKey: bestChoice.track.musicalKey ?? null,
-            fromCamelot: bestChoice.pair.fromCamelot,
-            toCamelot: bestChoice.pair.toCamelot,
-            fromBpm: currentTrackObj.bpm ?? null,
-            toBpm: bestChoice.track.bpm ?? null,
-            compatibilityScore: bestChoice.pair.score,
-            compatibilityLabel: bestChoice.pair.label,
-            tempoRatio: bestChoice.pair.tempoRatio,
-            triggeredAt: Date.now(),
-          };
-        }
-      }
-
-      if (!track) {
-        if (shuffle && queueIds.length > 1) {
-          targetIndex = pickSmartShuffleIndex({
-            queueIds,
-            currentIndex: queueIndex,
-            recentTrackIds: currentTrackId ? [currentTrackId, ...historyIds.slice(0, 50)] : historyIds.slice(0, 50),
-            recentBaseTitles,
-            tracksById,
-            favorRareGems: smartShuffleRareGems,
-            windowSize: 50,
-          });
-        } else if (targetIndex >= queueIds.length) {
-          if (repeat === 'all' || !fromAutoEnd) {
+            targetIndex = 0;
+          } else if (autoQueueRefill && allTracks.length > 0) {
+            const extraIds = pickAutoRefillTrackIds(
+              allTracks,
+              currentTrackObj,
+              updatedQueueIds,
+              historyIds,
+              10
+            );
+            if (extraIds.length > 0) {
+              updatedQueueIds = [...updatedQueueIds, ...extraIds];
+              if (!shuffle && updatedOriginalQueueIds.length > 0) {
+                updatedOriginalQueueIds = [...updatedOriginalQueueIds, ...extraIds];
+              }
+              targetIndex = queueIndex + 1;
+            } else if (!fromAutoEnd) {
+              targetIndex = 0;
+            } else {
+              set({ isPlaying: false });
+              return;
+            }
+          } else if (!fromAutoEnd) {
             targetIndex = 0;
           } else {
             set({ isPlaying: false });
             return;
           }
         }
-        const nextId = queueIds[targetIndex];
-        track = tracksById.get(nextId ?? '');
-        if (!track) return;
       }
+
+      const nextId = updatedQueueIds[targetIndex];
+      track = tracksById.get(nextId ?? '');
+      if (!track) return;
+    }
+
+    // 3. Build transition metadata if Auto-Mix DJ is enabled
+    let transitionInfo: AutoMixTransitionInfo | null = null;
+    if (autoMixEnabled && currentTrackObj && currentTrackObj.id !== track.id) {
+      const pair = scoreAutoMixPair(currentTrackObj, track);
+      transitionInfo = {
+        fromTrackId: currentTrackObj.id,
+        toTrackId: track.id,
+        toTitle: track.title,
+        fromKey: currentTrackObj.musicalKey ?? null,
+        toKey: track.musicalKey ?? null,
+        fromCamelot: pair.fromCamelot,
+        toCamelot: pair.toCamelot,
+        fromBpm: currentTrackObj.bpm ?? null,
+        toBpm: track.bpm ?? null,
+        compatibilityScore: pair.score,
+        compatibilityLabel: pair.label,
+        tempoRatio: pair.tempoRatio,
+        triggeredAt: Date.now(),
+      };
+    }
+
+    // 4. Proactively prepare the NEXT track after `track` so Up Next #1 is ALWAYS accurate
+    if (autoQueueRefill && repeat === 'off' && updatedQueueIds.length - (targetIndex + 1) < 2 && allTracks.length > 1) {
+      const extraIds = pickAutoRefillTrackIds(
+        allTracks,
+        track,
+        updatedQueueIds,
+        currentTrackId ? [currentTrackId, ...historyIds] : historyIds,
+        10
+      );
+      if (extraIds.length > 0) {
+        updatedQueueIds = [...updatedQueueIds, ...extraIds];
+        if (!shuffle && updatedOriginalQueueIds.length > 0) {
+          updatedOriginalQueueIds = [...updatedOriginalQueueIds, ...extraIds];
+        }
+      }
+    }
+
+    if (autoMixEnabled && nextForwardIds.length === 0 && updatedQueueIds.length > targetIndex + 2) {
+      const promoted = promoteAutoMixNextInQueue(updatedQueueIds, targetIndex, track, tracksById);
+      updatedQueueIds = promoted.queueIds;
     }
 
     const prevId = get().currentTrackId;
@@ -835,6 +935,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
 
     set({
       queueIds: updatedQueueIds,
+      originalQueueIds: updatedOriginalQueueIds,
       queueIndex: targetIndex,
       historyIds: prevId && prevId !== track.id ? [prevId, ...historyIds].slice(0, 500) : historyIds,
       forwardIds: nextForwardIds,
@@ -1128,7 +1229,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       const next = [...state.queueIds];
       const insertAt = Math.max(0, state.queueIndex + 1);
       next.splice(insertAt, 0, trackId);
-      return { queueIds: next };
+      return { queueIds: next, forwardIds: [] };
     });
   },
 
@@ -1152,12 +1253,16 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
   },
 
   moveToPlayNext: (from) => {
-    set((state) => moveQueueItemToNext(state.queueIds, state.queueIndex, from));
+    set((state) => ({
+      ...moveQueueItemToNext(state.queueIds, state.queueIndex, from),
+      forwardIds: [],
+    }));
   },
 
   shuffleRemainingQueue: () => {
     set((state) => ({
       queueIds: shuffleRemainingQueueIds(state.queueIds, state.queueIndex),
+      forwardIds: [],
     }));
   },
 
@@ -1165,14 +1270,35 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     const current = get().currentTrackId;
     set({
       queueIds: current ? [current] : [],
+      originalQueueIds: current ? [current] : [],
       queueIndex: current ? 0 : -1,
+      forwardIds: [],
     });
   },
 
   setQueueOrder: (nextQueueIds) => {
     const current = get().currentTrackId;
     const nextIdx = current ? Math.max(0, nextQueueIds.indexOf(current)) : 0;
-    set({ queueIds: nextQueueIds, queueIndex: nextQueueIds.length > 0 ? nextIdx : -1 });
+    set({ queueIds: nextQueueIds, queueIndex: nextQueueIds.length > 0 ? nextIdx : -1, forwardIds: [] });
+  },
+
+  playForwardAtIndex: async (forwardIdx) => {
+    const { forwardIds } = get();
+    const id = forwardIds[forwardIdx];
+    if (!id) return;
+    const track = useLibraryStore.getState().getTrackById(id);
+    if (!track) return;
+    const remainingForward = forwardIds.slice(forwardIdx + 1);
+    await get().playTrack(track);
+    if (remainingForward.length > 0) {
+      set({ forwardIds: remainingForward });
+    }
+  },
+
+  removeFromForwardStack: (forwardIdx) => {
+    set((state) => ({
+      forwardIds: state.forwardIds.filter((_, idx) => idx !== forwardIdx),
+    }));
   },
 
   setVolume: (vol) => {
@@ -1189,12 +1315,80 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     set({ muted: nextMuted });
   },
 
-  toggleShuffle: () => set((s) => ({ shuffle: !s.shuffle })),
-  setShuffle: (shuffle) => set({ shuffle }),
+  toggleShuffle: () => {
+    get().setShuffle(!get().shuffle);
+  },
+
+  setShuffle: (shuffle) => {
+    const state = get();
+    if (state.shuffle === shuffle) return;
+    const tracksById = new Map(useLibraryStore.getState().tracks.map((t) => [t.id, t]));
+    const currentTrack = state.currentTrackId ? tracksById.get(state.currentTrackId) : undefined;
+
+    if (shuffle) {
+      const savedOriginal = state.originalQueueIds.length > 0 ? state.originalQueueIds : [...state.queueIds];
+      const shuffled = buildSmartShuffledQueueIds(state.queueIds, state.queueIndex, tracksById, {
+        favorRareGems: state.smartShuffleRareGems,
+      });
+      let finalQueue = shuffled.queueIds;
+      if (state.autoMixEnabled && currentTrack && finalQueue.length > 2) {
+        finalQueue = promoteAutoMixNextInQueue(finalQueue, shuffled.queueIndex, currentTrack, tracksById).queueIds;
+      }
+      set({
+        shuffle: true,
+        originalQueueIds: savedOriginal,
+        queueIds: finalQueue,
+        queueIndex: shuffled.queueIndex,
+        forwardIds: [],
+      });
+    } else {
+      const restored = restoreUnshuffledQueueIds(
+        state.originalQueueIds,
+        state.queueIds,
+        state.queueIndex,
+        state.currentTrackId
+      );
+      let finalQueue = restored.queueIds;
+      if (state.autoMixEnabled && currentTrack && finalQueue.length > restored.queueIndex + 2) {
+        finalQueue = promoteAutoMixNextInQueue(finalQueue, restored.queueIndex, currentTrack, tracksById).queueIds;
+      }
+      set({
+        shuffle: false,
+        originalQueueIds: [],
+        queueIds: finalQueue,
+        queueIndex: restored.queueIndex,
+      });
+    }
+  },
+
   setSmartShuffleRareGems: (smartShuffleRareGems) => {
     set({ smartShuffleRareGems });
     void get().persistAudioPrefs();
   },
+
+  setAutoQueueRefill: (enabled) => {
+    const state = get();
+    let nextQueueIds = state.queueIds;
+    if (enabled && state.repeat === 'off' && state.currentTrackId) {
+      const allTracks = useLibraryStore.getState().tracks;
+      const currentTrack = allTracks.find((t) => t.id === state.currentTrackId);
+      if (nextQueueIds.length - (state.queueIndex + 1) < 2 && allTracks.length > nextQueueIds.length) {
+        const extra = pickAutoRefillTrackIds(allTracks, currentTrack, nextQueueIds, state.historyIds, 10);
+        if (extra.length > 0) {
+          nextQueueIds = [...nextQueueIds, ...extra];
+        }
+      }
+    }
+    set({ autoQueueRefill: enabled, queueIds: nextQueueIds });
+    void get().persistAudioPrefs();
+  },
+
+  toggleAutoQueueRefill: () => {
+    const next = !get().autoQueueRefill;
+    get().setAutoQueueRefill(next);
+    return next;
+  },
+
   setRepeat: (repeat) => set({ repeat }),
   cycleRepeat: () => {
     const order: RepeatMode[] = ['off', 'all', 'one'];
@@ -1215,9 +1409,15 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
   },
 
   setAutoMixEnabled: (enabled) => {
-    const { autoMixCrossfadeSec, crossfadeSeconds } = get();
-    audioEngine.setCrossfadeSeconds(enabled ? autoMixCrossfadeSec : crossfadeSeconds);
-    set({ autoMixEnabled: enabled });
+    const state = get();
+    audioEngine.setCrossfadeSeconds(enabled ? state.autoMixCrossfadeSec : state.crossfadeSeconds);
+    let nextQueueIds = state.queueIds;
+    if (enabled && state.currentTrackId && state.queueIds.length > state.queueIndex + 2) {
+      const tracksById = new Map(useLibraryStore.getState().tracks.map((t) => [t.id, t]));
+      const cur = tracksById.get(state.currentTrackId);
+      nextQueueIds = promoteAutoMixNextInQueue(state.queueIds, state.queueIndex, cur, tracksById).queueIds;
+    }
+    set({ autoMixEnabled: enabled, queueIds: nextQueueIds });
     void get().persistAudioPrefs();
   },
 

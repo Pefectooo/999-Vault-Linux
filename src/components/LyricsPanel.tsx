@@ -39,6 +39,7 @@ import {
 import { formatDuration } from '../utils/format';
 import { vaultApi } from '../utils/vaultBridge';
 import { parseLrc } from '../utils/lrcParser';
+import { buildAuthoritativeUpNext } from '../utils/queueHelpers';
 import { isSessionEditTrack, shouldShowKaraokeLyrics } from '../utils/sessionEdits';
 import { TrackCover } from './TrackCover';
 import { SnippetPlayer } from './SnippetPlayer';
@@ -79,9 +80,12 @@ export const LyricsPanel: React.FC = () => {
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const queueIds = usePlayerStore((s) => s.queueIds);
   const queueIndex = usePlayerStore((s) => s.queueIndex);
+  const forwardIds = usePlayerStore((s) => s.forwardIds);
+  const repeat = usePlayerStore((s) => s.repeat);
   const currentLyrics = usePlayerStore((s) => s.currentLyrics);
   const lyricsLoading = usePlayerStore((s) => s.lyricsLoading);
   const playQueueAtIndex = usePlayerStore((s) => s.playQueueAtIndex);
+  const playForwardAtIndex = usePlayerStore((s) => s.playForwardAtIndex);
   const setCurrentLyrics = usePlayerStore((s) => s.setCurrentLyrics);
   const seek = usePlayerStore((s) => s.seek);
 
@@ -282,11 +286,15 @@ export const LyricsPanel: React.FC = () => {
 
   const upNextEntries = useMemo(() => {
     const byId = new Map(tracks.map((t) => [t.id, t]));
-    return queueIds
-      .map((id, idx) => ({ track: byId.get(id), idx }))
-      .filter((x): x is { track: NonNullable<typeof x.track>; idx: number } => Boolean(x.track) && x.idx > queueIndex)
-      .slice(0, 30);
-  }, [tracks, queueIds, queueIndex]);
+    return buildAuthoritativeUpNext({
+      queueIds,
+      queueIndex,
+      forwardIds,
+      repeat,
+      tracksById: byId,
+      maxItems: 30,
+    });
+  }, [tracks, queueIds, queueIndex, forwardIds, repeat]);
 
   const sidebarFontScale = karaoke.sidebarFontScale ?? 1.0;
   const sidebarFontSize = Math.max(14, Math.min(24, Math.round(karaoke.fontSizePx * 0.54 * sidebarFontScale)));
@@ -1072,42 +1080,84 @@ export const LyricsPanel: React.FC = () => {
 
       {/* TAB 3: UP NEXT QUEUE PREVIEW */}
       {rightSidebarTab === 'up-next' && (
-        <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-2">
+        <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-1.5">
           <div className="px-1 flex items-center justify-between text-[10.5px] font-bold uppercase tracking-[0.14em] text-white/45">
             <span>Up Next ({upNextEntries.length})</span>
-            {track && <span className="font-mono font-normal">{formatDuration(track.duration)}</span>}
+            {upNextEntries.length > 0 && (
+              <span className="font-mono font-normal tabular-nums">
+                {formatDuration(upNextEntries.reduce((acc, e) => acc + (e.track.duration || 0), 0))}
+              </span>
+            )}
           </div>
           {upNextEntries.length === 0 ? (
             <div className="py-16 px-4 text-center text-xs text-white/45">
               Queue ends after the current track. Right-click any song to add it.
             </div>
           ) : (
-            upNextEntries.map(({ track: nextT, idx }) => (
-              <button
-                key={`${nextT.id}-${idx}`}
-                type="button"
-                onClick={() => void playQueueAtIndex(idx)}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  openContextMenu({ track: nextT, x: e.clientX, y: e.clientY });
-                }}
-                className="group w-full flex items-center gap-2.5 p-2 rounded-xl hover:bg-white/[0.06] text-left transition"
-              >
-                <div className="relative w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-white/[0.06]">
-                  <TrackCover track={nextT} iconSize={16} />
-                  <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 flex items-center justify-center transition">
-                    <Play size={13} fill="white" className="text-white ml-0.5" />
+            upNextEntries.map(({ track: nextT, origin, queueIdx, forwardIdx, position }) => {
+              const isFirst = position === 1;
+              const tag =
+                isFirst && origin === 'resume'
+                  ? 'Next · Resume'
+                  : isFirst && origin === 'repeat'
+                    ? 'Next · Repeat'
+                    : isFirst
+                      ? 'Playing Next'
+                      : origin === 'resume'
+                        ? 'Resume'
+                        : origin === 'repeat'
+                          ? 'Repeat'
+                          : null;
+              return (
+                <button
+                  key={`${origin}-${nextT.id}-${queueIdx}-${forwardIdx ?? position}`}
+                  type="button"
+                  onClick={() => {
+                    if (origin === 'resume' && forwardIdx !== undefined) {
+                      void playForwardAtIndex(forwardIdx);
+                    } else if (queueIdx >= 0) {
+                      void playQueueAtIndex(queueIdx);
+                    }
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    openContextMenu({ track: nextT, x: e.clientX, y: e.clientY });
+                  }}
+                  className={`group w-full flex items-center gap-2.5 p-2 rounded-xl text-left transition ${
+                    isFirst ? 'bg-white/[0.06] hover:bg-white/[0.09]' : 'hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <div className="relative w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-white/[0.06]">
+                    <TrackCover track={nextT} iconSize={16} />
+                    <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 flex items-center justify-center transition">
+                      <Play size={13} fill="white" className="text-white ml-0.5" />
+                    </div>
                   </div>
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-semibold text-white truncate">{nextT.title}</div>
-                  <div className="text-[10.5px] text-white/50 truncate">{nextT.artist}</div>
-                </div>
-                <span className="text-[10px] font-mono text-white/45 shrink-0">
-                  {formatDuration(nextT.duration)}
-                </span>
-              </button>
-            ))
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-[10px] font-mono tabular-nums text-white/35 shrink-0">
+                        {position}
+                      </span>
+                      <span className="text-xs font-semibold text-white truncate">{nextT.title}</span>
+                    </div>
+                    <div className="text-[10.5px] text-white/50 truncate">
+                      {tag && (
+                        <span
+                          className="font-semibold mr-1"
+                          style={{ color: isFirst ? 'var(--accent)' : 'rgba(255,255,255,0.65)' }}
+                        >
+                          {tag} ·
+                        </span>
+                      )}
+                      {nextT.artist}
+                    </div>
+                  </div>
+                  <span className="text-[10px] font-mono tabular-nums text-white/45 shrink-0">
+                    {formatDuration(nextT.duration)}
+                  </span>
+                </button>
+              );
+            })
           )}
         </div>
       )}

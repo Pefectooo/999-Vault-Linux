@@ -18,6 +18,9 @@ import { useThemeStore } from '../stores/useThemeStore';
 import { useUIStore } from '../stores/useUIStore';
 import { useStatsStore } from '../stores/useStatsStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
+import { usePlaylistStore } from '../stores/usePlaylistStore';
+import { useGamesStore } from '../stores/useGamesStore';
+import { useXpStore } from '../stores/useXpStore';
 import { ERA_STATIONS, getEraAccent } from '../constants/eras';
 import { formatMinutes, getEffectiveCoverUrl } from '../utils/format';
 import { computeRangeStats, type StatsTimeRange } from '../utils/historyAnalytics';
@@ -27,7 +30,7 @@ import {
   computeListenerPersona,
   computeSonicAndVaultAnalytics,
 } from '../utils/statsHelpers';
-import { computeVaultAchievements } from '../utils/achievements';
+import { computeVaultAchievements, summarizeVaultAchievements } from '../utils/achievements';
 import { TrackCover } from './TrackCover';
 import type { AudioTrack } from '../types';
 
@@ -198,6 +201,14 @@ export const WrappedCardModal: React.FC<WrappedCardModalProps> = ({
     [clockStats, statusPlays, rangeStats.totalPlays, sonic]
   );
 
+  const dailyGoalMinutes = useStatsStore((s) => s.dailyGoalMinutes);
+  const playlists = usePlaylistStore((s) => s.playlists);
+  const gameStats = useGamesStore((s) => s.stats);
+  const dailyRecords = useGamesStore((s) => s.dailyRecords);
+  const claimedQuestIds = useXpStore((s) => s.claimedQuestIds);
+  const savedQuotes = useXpStore((s) => s.savedQuotes);
+  const topGrailIds = useXpStore((s) => s.topGrailIds);
+
   const achievements = useMemo(
     () =>
       computeVaultAchievements(
@@ -206,16 +217,51 @@ export const WrappedCardModal: React.FC<WrappedCardModalProps> = ({
           totalPlays,
           trackPlays,
           eraSeconds,
+          producerPlays,
+          statusPlays,
           dailyActivity,
           verifiedPlayLog,
         },
-        tracks
+        tracks,
+        {
+          playlists,
+          gameStats,
+          dailyRecords,
+          dailyGoalMinutes,
+          producerPlays,
+          statusPlays,
+          savedQuotesCount: savedQuotes.length,
+          claimedQuestsCount: Object.keys(claimedQuestIds).length,
+          topGrailIds,
+        }
       ),
-    [totalSeconds, totalPlays, trackPlays, eraSeconds, dailyActivity, verifiedPlayLog, tracks]
+    [
+      totalSeconds,
+      totalPlays,
+      trackPlays,
+      eraSeconds,
+      producerPlays,
+      statusPlays,
+      dailyActivity,
+      verifiedPlayLog,
+      tracks,
+      playlists,
+      gameStats,
+      dailyRecords,
+      dailyGoalMinutes,
+      savedQuotes.length,
+      claimedQuestIds,
+      topGrailIds,
+    ]
+  );
+
+  const achievementSummary = useMemo(
+    () => summarizeVaultAchievements(achievements),
+    [achievements]
   );
 
   const unlockedAchievements = useMemo(
-    () => achievements.filter((a) => a.unlocked),
+    () => [...achievements.filter((a) => a.unlocked)].sort((a, b) => b.points - a.points),
     [achievements]
   );
 
@@ -758,6 +804,10 @@ export const WrappedCardModal: React.FC<WrappedCardModalProps> = ({
                 <h2 className="text-2xl font-extrabold text-white mt-1">
                   {unlockedAchievements.length} of {achievements.length} Achievements Unlocked
                 </h2>
+                <p className="text-xs font-mono text-white/65 mt-1 tabular-nums">
+                  Rank: <span className="text-white font-bold">{achievementSummary.rankTitle}</span> ·{' '}
+                  {achievementSummary.earnedPoints.toLocaleString()} XP
+                </p>
               </div>
 
               <div className="grid grid-cols-3 gap-3">

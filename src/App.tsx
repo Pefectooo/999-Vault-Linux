@@ -9,6 +9,7 @@ import { useKaraokeStore } from './stores/useKaraokeStore';
 import { useSettingsStore } from './stores/useSettingsStore';
 import { useStatsStore } from './stores/useStatsStore';
 import { useGamesStore } from './stores/useGamesStore';
+import { useXpStore } from './stores/useXpStore';
 import { useStemsStore } from './stores/useStemsStore';
 import { useAnalyzerStore } from './stores/useAnalyzerStore';
 import { usePinsStore } from './stores/usePinsStore';
@@ -218,6 +219,7 @@ const MainWorkspace: React.FC = () => {
       useKaraokeStore.getState().hydrate(),
       useStatsStore.getState().hydrate(),
       useGamesStore.getState().hydrate(),
+      useXpStore.getState().hydrate(),
       useSettingsStore.getState().hydrate(),
       usePlayerStore.getState().hydrateAudioPrefs(),
       useEqStore.getState().hydrate(),

@@ -40,6 +40,7 @@ import {
   ListStart,
   Wand2,
   EyeOff,
+  Infinity as InfinityIcon,
 } from 'lucide-react';
 import { audioEngine } from '../audio/AudioEngine';
 import { karaokeClock } from '../audio/KaraokeClock';
@@ -53,6 +54,7 @@ import { getPlayerDockAppearance } from '../utils/dockStyles';
 import { useTrackEnrichment } from '../hooks/useTrackEnrichment';
 import { getEraAccent } from '../constants/eras';
 import { parseLrc, serializeLrc } from '../utils/lrcParser';
+import { buildAuthoritativeUpNext } from '../utils/queueHelpers';
 import { KaraokeCanvasBackground } from './KaraokeCanvasBackground';
 import { isSessionEditTrack, shouldShowKaraokeLyrics } from '../utils/sessionEdits';
 import {
@@ -112,6 +114,9 @@ export const KaraokeViewer: React.FC = () => {
   const duration = usePlayerStore((s) => s.duration);
   const queueIds = usePlayerStore((s) => s.queueIds);
   const queueIndex = usePlayerStore((s) => s.queueIndex);
+  const forwardIds = usePlayerStore((s) => s.forwardIds);
+  const autoQueueRefill = usePlayerStore((s) => s.autoQueueRefill);
+  const toggleAutoQueueRefill = usePlayerStore((s) => s.toggleAutoQueueRefill);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const shuffle = usePlayerStore((s) => s.shuffle);
   const repeat = usePlayerStore((s) => s.repeat);
@@ -121,6 +126,7 @@ export const KaraokeViewer: React.FC = () => {
   const lyricsLoading = usePlayerStore((s) => s.lyricsLoading);
   const togglePlayPause = usePlayerStore((s) => s.togglePlayPause);
   const playQueueAtIndex = usePlayerStore((s) => s.playQueueAtIndex);
+  const playForwardAtIndex = usePlayerStore((s) => s.playForwardAtIndex);
   const moveQueueItem = usePlayerStore((s) => s.moveQueueItem);
   const moveToPlayNext = usePlayerStore((s) => s.moveToPlayNext);
   const next = usePlayerStore((s) => s.next);
@@ -209,11 +215,15 @@ export const KaraokeViewer: React.FC = () => {
 
   const upNextItems = useMemo(() => {
     const byId = new Map(tracks.map((t) => [t.id, t]));
-    return queueIds
-      .map((id, idx) => ({ track: byId.get(id), idx }))
-      .filter((x): x is { track: NonNullable<typeof x.track>; idx: number } => Boolean(x.track) && x.idx > queueIndex)
-      .slice(0, 40);
-  }, [tracks, queueIds, queueIndex]);
+    return buildAuthoritativeUpNext({
+      queueIds,
+      queueIndex,
+      forwardIds,
+      repeat,
+      tracksById: byId,
+      maxItems: 50,
+    });
+  }, [tracks, queueIds, queueIndex, forwardIds, repeat]);
 
   const timeline = useMemo(() => {
     if (!currentLyrics || currentLyrics.lines.length === 0) {
@@ -1646,44 +1656,90 @@ export const KaraokeViewer: React.FC = () => {
           {/* UP NEXT TAB (Interactive Drag-and-Drop Queue) */}
           {rightTab === 'up-next' && (
             <div className="flex-1 overflow-y-auto no-scrollbar w-full px-6 md:px-10 py-6 pb-28 space-y-2">
-              <div className="flex items-center justify-between mb-3">
+              <div className="flex items-center justify-between gap-2 mb-3">
                 <h2 className="text-xs font-bold uppercase tracking-[0.16em] text-white/55">
                   Up Next ({upNextItems.length})
                 </h2>
-                {upNextItems.length > 0 && (
-                  <span className="text-[11px] font-mono text-white/40 tabular-nums">
-                    {formatDuration(upNextItems.reduce((acc, item) => acc + (item.track.duration || 0), 0))} remaining
-                  </span>
-                )}
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const on = toggleAutoQueueRefill();
+                      pushToast(
+                        on ? 'Smart Auto-Refill Enabled' : 'Smart Auto-Refill Disabled',
+                        on ? 'Matching tracks will auto-append near end of queue.' : undefined,
+                        'info'
+                      );
+                    }}
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition border ${
+                      autoQueueRefill
+                        ? 'bg-white/[0.10] border-white/20 text-white'
+                        : 'bg-white/[0.03] border-white/[0.08] text-white/50 hover:text-white'
+                    }`}
+                  >
+                    <InfinityIcon size={12} style={{ color: autoQueueRefill ? 'var(--karaoke-accent)' : undefined }} />
+                    <span>Auto-Refill</span>
+                  </button>
+                  {upNextItems.length > 0 && (
+                    <span className="text-[11px] font-mono text-white/40 tabular-nums">
+                      {formatDuration(upNextItems.reduce((acc, item) => acc + (item.track.duration || 0), 0))} remaining
+                    </span>
+                  )}
+                </div>
               </div>
               {upNextItems.length === 0 ? (
                 <p className="text-sm text-white/50 py-10">No upcoming tracks queued.</p>
               ) : (
-                upNextItems.map(({ track: t, idx }) => {
-                  const isBefore = upNextDropTarget?.idx === idx && upNextDropTarget.pos === 'before';
-                  const isAfter = upNextDropTarget?.idx === idx && upNextDropTarget.pos === 'after';
-                  const isDragging = upNextDragIdx === idx;
+                upNextItems.map((entry) => {
+                  const { track: t, origin, queueIdx, forwardIdx, position } = entry;
+                  const isQueued = origin === 'queued' && queueIdx >= 0;
+                  const isFirstNext = position === 1;
+                  const isBefore = isQueued && upNextDropTarget?.idx === queueIdx && upNextDropTarget.pos === 'before';
+                  const isAfter = isQueued && upNextDropTarget?.idx === queueIdx && upNextDropTarget.pos === 'after';
+                  const isDragging = isQueued && upNextDragIdx === queueIdx;
+                  const originLabel =
+                    isFirstNext && origin === 'resume'
+                      ? 'Next · Resume'
+                      : isFirstNext && origin === 'repeat'
+                        ? 'Next · Repeat Loop'
+                        : isFirstNext
+                          ? 'Playing Next'
+                          : origin === 'resume'
+                            ? 'Resume'
+                            : origin === 'repeat'
+                              ? 'Repeat Loop'
+                              : null;
+                  const handlePlay = () => {
+                    if (origin === 'resume' && forwardIdx !== undefined) {
+                      void playForwardAtIndex(forwardIdx);
+                    } else if (queueIdx >= 0) {
+                      void playQueueAtIndex(queueIdx);
+                    }
+                  };
                   return (
                     <div
-                      key={`${t.id}-${idx}`}
-                      draggable
-                      onDragStart={() => setUpNextDragIdx(idx)}
+                      key={`${origin}-${t.id}-${queueIdx}-${forwardIdx ?? position}`}
+                      draggable={isQueued}
+                      onDragStart={() => {
+                        if (isQueued) setUpNextDragIdx(queueIdx);
+                      }}
                       onDragOver={(e) => {
+                        if (!isQueued) return;
                         e.preventDefault();
-                        if (upNextDragIdx === null || upNextDragIdx === idx) return;
+                        if (upNextDragIdx === null || upNextDragIdx === queueIdx) return;
                         const rect = e.currentTarget.getBoundingClientRect();
                         const pos: 'before' | 'after' =
                           e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
-                        setUpNextDropTarget({ idx, pos });
+                        setUpNextDropTarget({ idx: queueIdx, pos });
                       }}
                       onDragLeave={() => {
-                        if (upNextDropTarget?.idx === idx) setUpNextDropTarget(null);
+                        if (upNextDropTarget?.idx === queueIdx) setUpNextDropTarget(null);
                       }}
                       onDrop={(e) => {
                         e.preventDefault();
-                        if (upNextDragIdx !== null && upNextDragIdx !== idx) {
+                        if (isQueued && upNextDragIdx !== null && upNextDragIdx !== queueIdx) {
                           const targetPos = upNextDropTarget?.pos ?? 'before';
-                          let dest = targetPos === 'after' ? idx + 1 : idx;
+                          let dest = targetPos === 'after' ? queueIdx + 1 : queueIdx;
                           if (upNextDragIdx < dest) dest -= 1;
                           moveQueueItem(upNextDragIdx, Math.max(queueIndex + 1, dest));
                         }
@@ -1694,9 +1750,11 @@ export const KaraokeViewer: React.FC = () => {
                         setUpNextDragIdx(null);
                         setUpNextDropTarget(null);
                       }}
-                      className={`group relative flex items-center gap-3 p-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.06] transition ${
-                        isDragging ? 'opacity-40' : ''
-                      }`}
+                      className={`group relative flex items-center gap-3 p-2.5 rounded-xl border transition ${
+                        isFirstNext
+                          ? 'bg-white/[0.08] hover:bg-white/[0.12] border-white/[0.14]'
+                          : 'bg-white/[0.04] hover:bg-white/[0.09] border-white/[0.06]'
+                      } ${isDragging ? 'opacity-40' : ''}`}
                     >
                       {isBefore && (
                         <div
@@ -1712,29 +1770,44 @@ export const KaraokeViewer: React.FC = () => {
                       )}
                       <GripVertical
                         size={14}
-                        className="text-white/25 group-hover:text-white/60 cursor-grab shrink-0"
+                        className={`shrink-0 ${
+                          isQueued ? 'text-white/25 group-hover:text-white/60 cursor-grab' : 'text-white/10 cursor-not-allowed'
+                        }`}
                       />
                       <button
                         type="button"
-                        onClick={() => void playQueueAtIndex(idx)}
+                        onClick={handlePlay}
                         className="flex items-center gap-3 min-w-0 flex-1 text-left"
                       >
                         <div className="w-11 h-11 rounded-lg overflow-hidden bg-white/10 shrink-0">
                           <TrackCover track={t} iconSize={18} />
                         </div>
                         <div className="min-w-0 flex-1">
-                          <div className="text-sm font-semibold text-white truncate">{t.title}</div>
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="text-[11px] font-mono tabular-nums text-white/35 shrink-0">
+                              #{position}
+                            </span>
+                            <span className="text-sm font-semibold text-white truncate">{t.title}</span>
+                          </div>
                           <div className="text-xs text-white/55 truncate">
+                            {originLabel && (
+                              <span
+                                className="font-semibold mr-1.5"
+                                style={{ color: isFirstNext ? 'var(--karaoke-accent)' : 'rgba(255,255,255,0.7)' }}
+                              >
+                                {originLabel} ·
+                              </span>
+                            )}
                             {t.artist}
-                            {t.eraCode ? ` • ${t.eraCode}` : ''}
+                            {t.eraCode ? ` · ${t.eraCode}` : ''}
                           </div>
                         </div>
                       </button>
-                      {idx > queueIndex + 1 && (
+                      {isQueued && !isFirstNext && (
                         <VaultTooltip label="Move to Play Next">
                           <button
                             type="button"
-                            onClick={() => moveToPlayNext(idx)}
+                            onClick={() => moveToPlayNext(queueIdx)}
                             className="opacity-0 group-hover:opacity-100 p-1.5 rounded-lg text-white/55 hover:text-white hover:bg-white/10 transition"
                             aria-label="Move to Play Next"
                           >
