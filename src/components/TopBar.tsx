@@ -3,6 +3,7 @@ import {
   Home,
   Library,
   CalendarClock,
+  Film,
   Radio,
   BarChart3,
   Search,
@@ -24,6 +25,7 @@ const NAV_TABS: Array<{ id: ActiveView; label: string; icon: React.ReactNode }> 
   { id: 'stems-vault', label: 'Stems', icon: <Mic2 size={14} /> },
   { id: 'mashup', label: 'Mashup', icon: <Layers size={14} /> },
   { id: 'tracker', label: 'Tracker', icon: <CalendarClock size={14} /> },
+  { id: 'snippets', label: 'Snippets', icon: <Film size={14} /> },
   { id: 'radio', label: 'Radio', icon: <Radio size={14} /> },
   { id: 'stats', label: 'Stats', icon: <BarChart3 size={14} /> },
 ];
@@ -52,7 +54,7 @@ export const TopBar: React.FC = () => {
 
   return (
     <header
-      className={`theme-surface shrink-0 px-4 md:px-5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 z-20 select-none ${
+      className={`theme-surface shrink-0 px-4 md:px-5 border-b border-[var(--border-subtle)] grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 z-20 select-none ${
         isCompact || isMinimal ? 'h-[48px]' : 'h-[58px]'
       }`}
       style={{
@@ -62,24 +64,26 @@ export const TopBar: React.FC = () => {
       }}
     >
       {/* Left: Crisp Minimalist Wordmark */}
-      {!isMinimal ? (
-        <button
-          type="button"
-          onClick={() => setActiveView('home')}
-          className="flex items-center gap-2 shrink-0 group px-1 whitespace-nowrap"
-        >
-          <span className="font-bold tracking-tight text-[15px] text-white group-hover:opacity-90 transition whitespace-nowrap">
-            999 Vault
-          </span>
-        </button>
-      ) : (
-        <div className="w-6 shrink-0" />
-      )}
+      <div className="justify-self-start min-w-0 flex items-center">
+        {!isMinimal ? (
+          <button
+            type="button"
+            onClick={() => setActiveView('home')}
+            className="flex items-center gap-2 shrink-0 group px-1 whitespace-nowrap"
+          >
+            <span className="font-bold tracking-tight text-[15px] text-white group-hover:opacity-90 transition whitespace-nowrap">
+              999 Vault
+            </span>
+          </button>
+        ) : (
+          <div className="w-6 shrink-0" />
+        )}
+      </div>
 
-      {/* Center: Clear Labeled Navigation Bar with Instant Tooltips */}
+      {/* Center: Optically Centered Navigation Pill with Instant Tooltips */}
       <nav
         aria-label="Primary Navigation"
-        className="flex items-center gap-0.5 p-1 rounded-full bg-white/[0.045] backdrop-blur-xl border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] overflow-x-auto max-w-full"
+        className="justify-self-center flex items-center gap-0.5 p-1 rounded-full bg-white/[0.045] backdrop-blur-xl border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] overflow-x-auto max-w-full min-w-0"
       >
         {NAV_TABS.map((tab) => {
           const active =
@@ -115,7 +119,7 @@ export const TopBar: React.FC = () => {
       </nav>
 
       {/* Right: Shortcuts Help, Command Palette & Import Audio */}
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div className="justify-self-end flex items-center gap-1.5 shrink-0 min-w-0">
         <VaultTooltip label="Keyboard Shortcuts Guide" shortcut="?" placement="bottom">
           <button
             type="button"

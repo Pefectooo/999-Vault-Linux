@@ -94,6 +94,9 @@ export interface StreakShieldStatus {
   weekKey: string;
   availableThisWeek: boolean;
   usedDateThisWeek: string | null;
+  usedCountThisWeek: number;
+  maxPerWeek: number;
+  remainingThisWeek: number;
   yesterdayKey: string;
   yesterdayNeedsShield: boolean;
   yesterdayAlreadyShielded: boolean;
@@ -101,19 +104,23 @@ export interface StreakShieldStatus {
 }
 
 /**
- * Evaluates whether the user's 1x-per-ISO-week Streak Shield is available,
+ * Evaluates whether the user's weekly Streak Shield(s) are available,
  * and whether yesterday is a single missed gap protecting an active prior streak.
  */
 export function getStreakShieldStatus(
   dailyActivity: Record<string, { seconds: number; plays: number }>,
   shieldedDates: string[] = [],
-  now = new Date()
+  now = new Date(),
+  maxPerWeek = 1
 ): StreakShieldStatus {
   const weekKey = getIsoWeekKeyForDate(now);
+  const safeMax = Math.max(1, Math.min(5, Math.floor(maxPerWeek || 1)));
   const validShields = shieldedDates.filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k));
-  const usedDateThisWeek =
-    validShields.find((k) => getIsoWeekKeyForDate(parseDateKeyLocal(k)) === weekKey) ?? null;
-  const availableThisWeek = usedDateThisWeek === null;
+  const usedThisWeek = validShields.filter((k) => getIsoWeekKeyForDate(parseDateKeyLocal(k)) === weekKey);
+  const usedDateThisWeek = usedThisWeek[usedThisWeek.length - 1] ?? null;
+  const usedCountThisWeek = usedThisWeek.length;
+  const remainingThisWeek = Math.max(0, safeMax - usedCountThisWeek);
+  const availableThisWeek = remainingThisWeek > 0;
 
   const isDayActive = (dateKey: string): boolean => {
     const rec = dailyActivity[dateKey];
@@ -135,6 +142,9 @@ export function getStreakShieldStatus(
     weekKey,
     availableThisWeek,
     usedDateThisWeek,
+    usedCountThisWeek,
+    maxPerWeek: safeMax,
+    remainingThisWeek,
     yesterdayKey,
     yesterdayNeedsShield,
     yesterdayAlreadyShielded,

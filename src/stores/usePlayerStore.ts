@@ -21,6 +21,7 @@ import { useStatsStore } from './useStatsStore';
 import { useEqStore } from './useEqStore';
 import { useStemsStore } from './useStemsStore';
 import { useUIStore } from './useUIStore';
+import { useAmbientStore } from './useAmbientStore';
 import { scoreAutoMixPair } from '../utils/harmonicMix';
 import { fetchJuiceWrldLyrics, matchLocalTrackToJuiceWrld } from '../api/juicewrldApi';
 import { PlaySessionTracker } from '../utils/playTracker';
@@ -107,7 +108,8 @@ interface PlayerState {
   cycleAbLoop: () => { phase: 'A' | 'B' | 'cleared'; a: number | null; b: number | null };
   setLoopPoints: (a: number | null, b: number | null) => void;
   clearAbLoop: () => void;
-  setSleepTimer: (mode: 'off' | 'end-of-track' | number) => void;
+  setSleepTimer: (mode: 'off' | 'end-of-track' | 'end-of-queue' | number) => void;
+  extendSleepTimer: (extraMinutes: number) => void;
   setSleepTimerFadeSec: (sec: 5 | 10 | 20 | 30) => void;
   setStopAfterCurrentTrack: (enabled: boolean) => void;
   toggleStopAfterCurrentTrack: () => boolean;
@@ -376,11 +378,16 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
           void get().persistPlaybackSession();
         }
         set({ isPlaying });
+        useAmbientStore.getState().syncWithMusicPlaying(isPlaying);
         scheduleIdleGc(isPlaying, onIdleSweep);
       },
       onTransitionStart: () => {
-        if (get().sleepTimerMode === 'end-of-track' || get().stopAfterCurrentTrack) return;
-        const { queueIds, queueIndex, forwardIds, repeat, autoQueueRefill } = get();
+        const s = get();
+        if (s.sleepTimerMode === 'end-of-track' || s.stopAfterCurrentTrack) return;
+        const { queueIds, queueIndex, forwardIds, repeat, autoQueueRefill } = s;
+        if (s.sleepTimerMode === 'end-of-queue' && forwardIds.length === 0 && queueIndex + 1 >= queueIds.length) {
+          return;
+        }
         if (
           forwardIds.length > 0 ||
           queueIndex + 1 < queueIds.length ||
@@ -391,10 +398,17 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         }
       },
       onEnded: () => {
-        if (get().sleepTimerMode === 'end-of-track' || get().stopAfterCurrentTrack) {
+        const s = get();
+        const atQueueEnd = s.forwardIds.length === 0 && s.queueIndex + 1 >= s.queueIds.length;
+        if (
+          s.sleepTimerMode === 'end-of-track' ||
+          (s.sleepTimerMode === 'end-of-queue' && atQueueEnd) ||
+          s.stopAfterCurrentTrack
+        ) {
           clearSleepTimerInterval();
           audioEngine.pause();
           audioEngine.setFadeMultiplier(1);
+          useAmbientStore.getState().stopForSleepTimer();
           set({
             sleepTimerMode: 'off',
             sleepTimerEndsAt: null,
@@ -1115,12 +1129,14 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     clearSleepTimerInterval();
     if (mode === 'off') {
       audioEngine.setFadeMultiplier(1);
+      useAmbientStore.getState().setSleepFadeMultiplier(1);
       set({ sleepTimerMode: 'off', sleepTimerEndsAt: null, sleepTimerRemainingSec: 0 });
       return;
     }
-    if (mode === 'end-of-track') {
+    if (mode === 'end-of-track' || mode === 'end-of-queue') {
       audioEngine.setFadeMultiplier(1);
-      set({ sleepTimerMode: 'end-of-track', sleepTimerEndsAt: null, sleepTimerRemainingSec: 0 });
+      useAmbientStore.getState().setSleepFadeMultiplier(1);
+      set({ sleepTimerMode: mode, sleepTimerEndsAt: null, sleepTimerRemainingSec: 0 });
       return;
     }
 
@@ -1143,6 +1159,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         clearSleepTimerInterval();
         audioEngine.pause();
         audioEngine.setFadeMultiplier(1);
+        useAmbientStore.getState().stopForSleepTimer();
         set({
           sleepTimerMode: 'off',
           sleepTimerEndsAt: null,
@@ -1153,10 +1170,28 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       }
       const fadeWindowSec = Math.max(5, get().sleepTimerFadeSec || 10);
       if (remainingSec <= fadeWindowSec) {
-        audioEngine.setFadeMultiplier(Math.max(0, remainingSec / fadeWindowSec));
+        const ratio = Math.max(0, remainingSec / fadeWindowSec);
+        audioEngine.setFadeMultiplier(ratio);
+        useAmbientStore.getState().setSleepFadeMultiplier(ratio);
+      } else {
+        audioEngine.setFadeMultiplier(1);
+        useAmbientStore.getState().setSleepFadeMultiplier(1);
       }
       set({ sleepTimerRemainingSec: Math.ceil(remainingSec) });
     }, 250);
+  },
+
+  extendSleepTimer: (extraMinutes) => {
+    const s = get();
+    if (s.sleepTimerMode !== 'minutes' || !s.sleepTimerEndsAt) return;
+    const addMs = Math.max(60_000, Math.round(extraMinutes * 60_000));
+    const nextEndsAt = s.sleepTimerEndsAt + addMs;
+    audioEngine.setFadeMultiplier(1);
+    useAmbientStore.getState().setSleepFadeMultiplier(1);
+    set({
+      sleepTimerEndsAt: nextEndsAt,
+      sleepTimerRemainingSec: Math.max(1, Math.ceil((nextEndsAt - Date.now()) / 1000)),
+    });
   },
 
   setSleepTimerFadeSec: (sec) => {

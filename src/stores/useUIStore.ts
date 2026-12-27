@@ -84,6 +84,7 @@ interface UIState {
     instTrackId?: string | null;
   };
   miniPlayerOpen: boolean;
+  floatingMiniPlayerOpen: boolean;
   toasts: ToastMessage[];
   hudToast: HudToastMessage | null;
 
@@ -128,6 +129,8 @@ interface UIState {
   closeClipMaker: () => void;
   openMashupWithTrack: (deck: 'vocal' | 'inst', trackId: string) => void;
   setMiniPlayerOpen: (open: boolean) => void;
+  setFloatingMiniPlayerOpen: (open: boolean) => void;
+  toggleFloatingMiniPlayer: () => void;
   pushToast: (
     title: string,
     description?: string,
@@ -173,6 +176,7 @@ export const useUIStore = create<UIState>((set, get) => ({
   clipMakerModal: { open: false, trackId: null, initialStartSec: null, initialEndSec: null },
   mashupSeed: { vocalTrackId: null, instTrackId: null },
   miniPlayerOpen: false,
+  floatingMiniPlayerOpen: false,
   toasts: [],
   hudToast: null,
 
@@ -271,6 +275,9 @@ export const useUIStore = create<UIState>((set, get) => ({
       },
     })),
   setMiniPlayerOpen: (miniPlayerOpen) => set({ miniPlayerOpen }),
+  setFloatingMiniPlayerOpen: (floatingMiniPlayerOpen) => set({ floatingMiniPlayerOpen }),
+  toggleFloatingMiniPlayer: () =>
+    set((s) => ({ floatingMiniPlayerOpen: !s.floatingMiniPlayerOpen })),
 
   pushToast: (title, description, variant = 'info', opts) => {
     const id = makeId('toast');

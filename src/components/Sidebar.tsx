@@ -7,12 +7,8 @@ import {
   Film,
   Radio,
   BarChart3,
-  Settings,
-  FolderPlus,
   Plus,
   ListMusic,
-  Search,
-  Sliders,
   Trash2,
   ChevronDown,
   ChevronRight,
@@ -21,21 +17,17 @@ import {
   Map as MapIcon,
   Sparkles,
   Disc3,
-  SlidersHorizontal,
-  GitCompareArrows,
   Mic2,
   Layers,
-  Scissors,
-  Keyboard,
   History,
   Pin,
   Tag,
   Swords,
   X,
+  TextQuote,
 } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
-import { usePlayerStore } from '../stores/usePlayerStore';
 import { usePlaylistStore } from '../stores/usePlaylistStore';
 import { useStemsStore } from '../stores/useStemsStore';
 import { useThemeStore } from '../stores/useThemeStore';
@@ -43,6 +35,7 @@ import { usePinsStore } from '../stores/usePinsStore';
 import { ERA_STATIONS } from '../constants/eras';
 import { VaultTooltip } from './VaultTooltip';
 import { PlaylistCollageCover } from './PlaylistCollageCover';
+import { SidebarStudioDock } from './SidebarStudioDock';
 import type { ActiveView } from '../types';
 
 export const Sidebar: React.FC = () => {
@@ -50,23 +43,13 @@ export const Sidebar: React.FC = () => {
   const activePlaylistId = useUIStore((s) => s.activePlaylistId);
   const setActiveView = useUIStore((s) => s.setActiveView);
   const openPlaylist = useUIStore((s) => s.openPlaylist);
-  const setCommandSearchOpen = useUIStore((s) => s.setCommandSearchOpen);
-  const setEqModalOpen = useUIStore((s) => s.setEqModalOpen);
-  const setStudioFxOpen = useUIStore((s) => s.setStudioFxOpen);
-  const setCinemaOpen = useUIStore((s) => s.setCinemaOpen);
-  const openAbCompare = useUIStore((s) => s.openAbCompare);
-  const openClipMaker = useUIStore((s) => s.openClipMaker);
-  const setShortcutsModalOpen = useUIStore((s) => s.setShortcutsModalOpen);
   const openSmartPlaylistModal = useUIStore((s) => s.openSmartPlaylistModal);
   const pushToast = useUIStore((s) => s.pushToast);
 
   const tracks = useLibraryStore((s) => s.tracks);
-  const currentTrackId = usePlayerStore((s) => s.currentTrackId);
   const eraFilter = useLibraryStore((s) => s.eraFilter);
   const setEraFilter = useLibraryStore((s) => s.setEraFilter);
   const setUserTagFilter = useLibraryStore((s) => s.setUserTagFilter);
-  const scanning = useLibraryStore((s) => s.scanning);
-  const addFoldersAndScan = useLibraryStore((s) => s.addFoldersAndScan);
 
   const playlists = usePlaylistStore((s) => s.playlists);
   const createPlaylist = usePlaylistStore((s) => s.createPlaylist);
@@ -103,8 +86,9 @@ export const Sidebar: React.FC = () => {
 
   const uniqueCollectionItems: Array<{ id: ActiveView; label: string; icon: React.ReactNode; badge?: number }> = [
     { id: 'favorites', label: 'Favorites', icon: <Heart size={16} />, badge: favCount || undefined },
-    { id: 'snippets', label: 'Snippets Vault', icon: <Film size={16} /> },
-    { id: 'games', label: '999 Vaultle & Arena', icon: <Gamepad2 size={16} /> },
+    { id: 'mixtapes', label: '999 Tape Deck', icon: <Disc3 size={16} /> },
+    { id: 'bar-finder', label: 'Bar Finder', icon: <TextQuote size={16} /> },
+    { id: 'games', label: 'Vaultle, Arena & Bingo', icon: <Gamepad2 size={16} /> },
     { id: 'grail-arena', label: 'Grail Brackets & Tiers', icon: <Swords size={16} /> },
     { id: 'vault-map', label: 'Vault Map', icon: <MapIcon size={16} /> },
     { id: 'history', label: 'Listening History', icon: <History size={16} /> },
@@ -117,12 +101,14 @@ export const Sidebar: React.FC = () => {
           { id: 'home', label: 'Home Hub', icon: <Home size={16} /> },
           { id: 'library', label: 'All Local Tracks', icon: <Library size={16} />, badge: tracks.length || undefined },
           { id: 'favorites', label: 'Favorites', icon: <Heart size={16} />, badge: favCount || undefined },
+          { id: 'mixtapes', label: '999 Tape Deck', icon: <Disc3 size={16} /> },
+          { id: 'bar-finder', label: 'Bar Finder', icon: <TextQuote size={16} /> },
           { id: 'stems-vault', label: 'Stems Vault', icon: <Mic2 size={16} />, badge: stemsQueueActive || stemsCacheCount || undefined },
           { id: 'mashup', label: 'Mashup Studio', icon: <Layers size={16} /> },
           { id: 'tracker', label: 'Tracker & Timeline', icon: <CalendarClock size={16} /> },
           { id: 'snippets', label: 'Snippets Vault', icon: <Film size={16} /> },
           { id: 'radio', label: 'Smart Radio', icon: <Radio size={16} /> },
-          { id: 'games', label: '999 Vaultle & Arena', icon: <Gamepad2 size={16} /> },
+          { id: 'games', label: 'Vaultle, Arena & Bingo', icon: <Gamepad2 size={16} /> },
           { id: 'grail-arena', label: 'Grail Brackets & Tiers', icon: <Swords size={16} /> },
           { id: 'vault-map', label: 'Vault Map', icon: <MapIcon size={16} /> },
           { id: 'stats', label: 'Listening Stats', icon: <BarChart3 size={16} /> },
@@ -138,11 +124,6 @@ export const Sidebar: React.FC = () => {
     setNewPlOpen(false);
     openPlaylist(pl.id);
     pushToast('Playlist created', pl.name, 'success');
-  };
-
-  const handleScanFolder = async () => {
-    const added = await addFoldersAndScan();
-    if (added > 0) pushToast('Library scanned', `Added ${added} folder(s)`, 'success');
   };
 
   const handleImportM3u8 = async () => {
@@ -458,123 +439,8 @@ export const Sidebar: React.FC = () => {
         </section>
       </div>
 
-      {/* Studio Tools pinned bottom */}
-      <div className="pt-3 mt-3 border-t border-[var(--border-subtle)] space-y-0.5">
-        {!compact && (
-          <div className="px-2.5 mb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--text-muted)]">
-            Studio Tools
-          </div>
-        )}
-        <VaultTooltip label="Scan Music Folder" placement="right" disabled={!compact} className="w-full">
-          <button
-            type="button"
-            onClick={() => void handleScanFolder()}
-            disabled={scanning}
-            className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-1.5 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
-          >
-            <FolderPlus size={15} style={{ color: 'var(--accent)' }} />
-            {!compact && <span className="truncate">{scanning ? 'Scanning...' : 'Scan Music Folder'}</span>}
-          </button>
-        </VaultTooltip>
-        <VaultTooltip label="Command Palette" shortcut="Ctrl+K" placement="right" disabled={!compact} className="w-full">
-          <button
-            type="button"
-            onClick={() => setCommandSearchOpen(true)}
-            className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-1.5 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
-          >
-            <Search size={15} />
-            {!compact && <span className="truncate">Command Palette</span>}
-          </button>
-        </VaultTooltip>
-        <VaultTooltip label="Cut Audio Clip (Clip Maker)" shortcut="C" placement="right" disabled={!compact} className="w-full">
-          <button
-            type="button"
-            onClick={() => {
-              const seedId = currentTrackId ?? tracks[0]?.id;
-              if (!seedId) {
-                pushToast('No Tracks Loaded', 'Add a music folder first to cut a clip.', 'info');
-                return;
-              }
-              openClipMaker(seedId);
-            }}
-            className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-1.5 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
-          >
-            <Scissors size={15} />
-            {!compact && <span className="truncate">Clip Maker</span>}
-          </button>
-        </VaultTooltip>
-        <VaultTooltip label="Cinema Visualizer" shortcut="V" placement="right" disabled={!compact} className="w-full">
-          <button
-            type="button"
-            onClick={() => setCinemaOpen(true)}
-            className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-1.5 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
-          >
-            <Disc3 size={15} />
-            {!compact && <span className="truncate">Cinema Visualizer</span>}
-          </button>
-        </VaultTooltip>
-        <VaultTooltip label="Studio FX Lab & Export" shortcut="X" placement="right" disabled={!compact} className="w-full">
-          <button
-            type="button"
-            onClick={() => setStudioFxOpen(true)}
-            className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-1.5 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
-          >
-            <SlidersHorizontal size={15} />
-            {!compact && <span className="truncate">Studio FX Lab</span>}
-          </button>
-        </VaultTooltip>
-        <VaultTooltip label="A/B Version Comparator" placement="right" disabled={!compact} className="w-full">
-          <button
-            type="button"
-            onClick={() => {
-              const seedId = currentTrackId ?? tracks[0]?.id;
-              if (!seedId) {
-                pushToast('No tracks loaded', 'Scan a music folder first to compare versions.', 'info');
-                return;
-              }
-              openAbCompare(seedId);
-            }}
-            className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-1.5 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
-          >
-            <GitCompareArrows size={15} />
-            {!compact && <span className="truncate">A/B Comparator</span>}
-          </button>
-        </VaultTooltip>
-        <VaultTooltip label="10-Band Equalizer & DSP" placement="right" disabled={!compact} className="w-full">
-          <button
-            type="button"
-            onClick={() => setEqModalOpen(true)}
-            className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-1.5 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
-          >
-            <Sliders size={15} />
-            {!compact && <span className="truncate">Equalizer &amp; DSP</span>}
-          </button>
-        </VaultTooltip>
-        <VaultTooltip label="Keyboard Shortcuts" shortcut="?" placement="right" disabled={!compact} className="w-full">
-          <button
-            type="button"
-            onClick={() => setShortcutsModalOpen(true)}
-            className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-1.5 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06] transition`}
-          >
-            <Keyboard size={15} />
-            {!compact && <span className="truncate">Keyboard Shortcuts</span>}
-          </button>
-        </VaultTooltip>
-        <VaultTooltip label="Settings" placement="right" disabled={!compact} className="w-full">
-          <button
-            type="button"
-            onClick={() => setActiveView('settings')}
-            className={`w-full flex items-center ${compact ? 'justify-center' : 'gap-2.5 px-3'} py-1.5 rounded-xl text-xs font-medium transition ${
-              activeView === 'settings'
-                ? 'bg-white/[0.1] text-white'
-                : 'text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.06]'
-            }`}
-          >
-            <Settings size={15} style={activeView === 'settings' ? { color: 'var(--accent)' } : undefined} />
-            {!compact && <span className="truncate">Settings</span>}
-          </button>
-        </VaultTooltip>
-      </div>
+      {/* Compact Studio Tools Dock & Categorized Studio Drawer */}
+      <SidebarStudioDock compact={compact} />
     </aside>
   );
 };

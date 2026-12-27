@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   Clock,
@@ -65,10 +65,12 @@ import {
   summarizeVaultAchievements,
 } from '../utils/achievements';
 import {
+  computeActivePerkModifiers,
   computeActiveQuests,
   computeEraMasteryList,
   computePeriodComparisons,
   computePersonalRecords,
+  computeProducerMasteryList,
   computeSeasonalRankInfo,
   computeUnifiedXpSummary,
 } from '../utils/xpEngine';
@@ -90,8 +92,10 @@ import {
 } from './StatsXpHubSections';
 import {
   ActiveBuffsAndShieldSection,
+  CollectorPerkTreeSection,
   EraMasteryGridSection,
   PrestigeSeasonalAndPinnedSection,
+  ProducerMasteryGridSection,
   UnlockablesWardrobeSection,
 } from './StatsMasteryAndPrestigeSections';
 import type { AchievementRarity, GameModeId, VaultAchievement } from '../types';
@@ -144,6 +148,19 @@ export const StatsView: React.FC = () => {
   const pinnedAchievementIds = useXpStore((s) => s.pinnedAchievementIds);
   const passportExportCount = useXpStore((s) => s.passportExportCount);
   const dataExportCount = useXpStore((s) => s.dataExportCount);
+  const perkRanks = useXpStore((s) => s.perkRanks);
+  const claimedBingoLines = useXpStore((s) => s.claimedBingoLines);
+  const claimedBossWeeks = useXpStore((s) => s.claimedBossWeeks ?? {});
+  const bingoBlackoutWeeks = useXpStore((s) => s.bingoBlackoutWeeks);
+  const dailyGrailRolls = useXpStore((s) => s.dailyGrailRolls);
+  const customMixtapes = useXpStore((s) => s.customMixtapes);
+  const mixtapeCoverExports = useXpStore((s) => s.mixtapeCoverExports);
+  const barFinderSearches = useXpStore((s) => s.barFinderSearches);
+  const barFinderJumps = useXpStore((s) => s.barFinderJumps);
+  const ambientMinutes = useXpStore((s) => s.ambientMinutes);
+  const ambientSessionsStarted = useXpStore((s) => s.ambientSessionsStarted);
+  const xpResetBaseline = useXpStore((s) => s.xpResetBaseline ?? 0);
+  const progressionResetAt = useXpStore((s) => s.progressionResetAt ?? null);
   const togglePinnedAchievement = useXpStore((s) => s.togglePinnedAchievement);
   const recordDataExport = useXpStore((s) => s.recordDataExport);
 
@@ -151,6 +168,25 @@ export const StatsView: React.FC = () => {
   const [wrappedOpen, setWrappedOpen] = useState(false);
   const [passportOpen, setPassportOpen] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExportMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [exportMenuOpen]);
   const [activityDays, setActivityDays] = useState<14 | 30>(14);
   const [topTrackSort, setTopTrackSort] = useState<'plays' | 'time'>('plays');
   const [timeRange, setTimeRange] = useState<StatsTimeRange>('all');
@@ -320,6 +356,18 @@ export const StatsView: React.FC = () => {
     [dailyActivity, dailyGoalMinutes]
   );
 
+  const perkMods = useMemo(() => computeActivePerkModifiers(perkRanks), [perkRanks]);
+
+  const dailyGrailsCompletedCount = useMemo(
+    () => Object.values(dailyGrailRolls).filter((g) => g.completedAt !== null).length,
+    [dailyGrailRolls]
+  );
+
+  const mixtapeTracksTotal = useMemo(
+    () => customMixtapes.reduce((sum, m) => sum + m.trackIds.length, 0),
+    [customMixtapes]
+  );
+
   const eraMasteryList = useMemo(
     () =>
       computeEraMasteryList({
@@ -327,8 +375,21 @@ export const StatsView: React.FC = () => {
         eraSeconds,
         trackPlays,
         topGrailIds,
+        masteryXpMult: perkMods.masteryXpMult,
       }),
-    [tracks, eraSeconds, trackPlays, topGrailIds]
+    [tracks, eraSeconds, trackPlays, topGrailIds, perkMods.masteryXpMult]
+  );
+
+  const producerMasteryList = useMemo(
+    () =>
+      computeProducerMasteryList({
+        tracks,
+        trackPlays,
+        trackSeconds,
+        producerPlays,
+        masteryXpMult: perkMods.masteryXpMult,
+      }),
+    [tracks, trackPlays, trackSeconds, producerPlays, perkMods.masteryXpMult]
   );
 
   const seasonalRank = useMemo(
@@ -370,6 +431,18 @@ export const StatsView: React.FC = () => {
           passportExportCount,
           dataExportCount,
           eraMasteryList,
+          producerMasteryList,
+          customMixtapesCount: customMixtapes.length,
+          mixtapeCoverExports,
+          mixtapeTracksTotal,
+          barFinderSearches,
+          barFinderJumps,
+          ambientMinutes,
+          ambientSessionsStarted,
+          bingoLinesClaimedCount: Object.keys(claimedBingoLines).length,
+          bingoBlackoutWeeksCount: bingoBlackoutWeeks.length,
+          dailyGrailsCompletedCount,
+          perkRanksInvested: perkMods.totalRanksInvested,
         }
       ),
     [
@@ -399,6 +472,18 @@ export const StatsView: React.FC = () => {
       passportExportCount,
       dataExportCount,
       eraMasteryList,
+      producerMasteryList,
+      customMixtapes.length,
+      mixtapeCoverExports,
+      mixtapeTracksTotal,
+      barFinderSearches,
+      barFinderJumps,
+      ambientMinutes,
+      ambientSessionsStarted,
+      claimedBingoLines,
+      bingoBlackoutWeeks.length,
+      dailyGrailsCompletedCount,
+      perkMods.totalRanksInvested,
     ]
   );
 
@@ -425,6 +510,16 @@ export const StatsView: React.FC = () => {
         bonusBoosterXp,
         prestigeLevel,
         shieldedDates: streakShieldDates,
+        claimedBingoLines,
+        claimedBossWeeks,
+        bingoBlackoutWeeksCount: bingoBlackoutWeeks.length,
+        dailyGrailsCompletedCount,
+        customMixtapesCount: customMixtapes.length,
+        mixtapeCoverExports,
+        barFinderJumps,
+        ambientMinutes,
+        perkRanks,
+        xpResetBaseline,
       }),
     [
       totalSeconds,
@@ -444,6 +539,16 @@ export const StatsView: React.FC = () => {
       bonusBoosterXp,
       prestigeLevel,
       streakShieldDates,
+      claimedBingoLines,
+      claimedBossWeeks,
+      bingoBlackoutWeeks.length,
+      dailyGrailsCompletedCount,
+      customMixtapes.length,
+      mixtapeCoverExports,
+      barFinderJumps,
+      ambientMinutes,
+      perkRanks,
+      xpResetBaseline,
     ]
   );
 
@@ -456,9 +561,84 @@ export const StatsView: React.FC = () => {
         dailyRecords,
         savedQuotes,
         claimedQuestIds,
+        dailyGrailRolls,
+        claimedBingoLines,
+        progressionResetAt,
       }),
-    [verifiedPlayLog, dailyActivity, dailyGoalMinutes, dailyRecords, savedQuotes, claimedQuestIds]
+    [
+      verifiedPlayLog,
+      dailyActivity,
+      dailyGoalMinutes,
+      dailyRecords,
+      savedQuotes,
+      claimedQuestIds,
+      dailyGrailRolls,
+      claimedBingoLines,
+      progressionResetAt,
+    ]
   );
+
+  const handleConfirmFullReset = async () => {
+    const emptyEraMastery = computeEraMasteryList({
+      tracks,
+      eraSeconds: {},
+      trackPlays: {},
+      topGrailIds,
+    });
+    const emptyProducerMastery = computeProducerMasteryList({
+      tracks,
+      trackPlays: {},
+      trackSeconds: {},
+      producerPlays: {},
+    });
+    const passiveAchievements = computeVaultAchievements(
+      {
+        totalSeconds: 0,
+        totalPlays: 0,
+        trackPlays: {},
+        eraSeconds: {},
+        producerPlays: {},
+        statusPlays: {},
+        dailyActivity: {},
+        verifiedPlayLog: [],
+      },
+      tracks,
+      {
+        playlists,
+        dailyGoalMinutes,
+        savedQuotesCount: savedQuotes.length,
+        claimedQuestsCount: 0,
+        topGrailIds,
+        savedTournamentsCount: savedTournaments.length,
+        savedTierListsCount: savedTierLists.length,
+        prestigeLevel: 0,
+        eraMasteryList: emptyEraMastery,
+        producerMasteryList: emptyProducerMastery,
+        customMixtapesCount: customMixtapes.length,
+        mixtapeTracksTotal,
+      }
+    );
+    const passiveAchSummary = summarizeVaultAchievements(passiveAchievements);
+    const passiveXpSummary = computeUnifiedXpSummary({
+      stats: { totalSeconds: 0, totalPlays: 0, dailyActivity: {} },
+      tracks,
+      playlists,
+      achievementsEarnedPoints: passiveAchSummary.earnedPoints,
+      dailyGoalMinutes,
+      savedQuotesCount: savedQuotes.length,
+      savedTournamentsCount: savedTournaments.length,
+      savedTierListsCount: savedTierLists.length,
+      customMixtapesCount: customMixtapes.length,
+      prestigeLevel: 0,
+    });
+    await resetStats({ passiveBaselineXp: passiveXpSummary.totalXp });
+    setConfirmReset(false);
+    pushToast(
+      'Stats, Level & Quests Reset',
+      'Reset to LVL 1 with cleared XP, quests, and listening counters.',
+      'info'
+    );
+  };
 
   const periodComparisons = useMemo(
     () => computePeriodComparisons(verifiedPlayLog, dailyActivity),
@@ -607,7 +787,11 @@ export const StatsView: React.FC = () => {
     if (!ach.unlocked) return;
     const res = togglePinnedAchievement(ach.id);
     if (res === 'full') {
-      pushToast('Showcase Full (6/6)', 'Unpin a badge in the Pinned Trophy Showcase first.', 'warning');
+      pushToast(
+        `Showcase Full (${perkMods.pinnedTrophySlots}/${perkMods.pinnedTrophySlots})`,
+        'Unpin a badge in the Pinned Trophy Showcase or upgrade Trophy Gallery Expansion.',
+        'warning'
+      );
     } else if (res === 'pinned') {
       pushToast('Trophy Pinned', `${ach.title} added to your Profile & Collector Passport.`, 'success');
     }
@@ -708,7 +892,7 @@ export const StatsView: React.FC = () => {
             <span>Passport PNG</span>
           </button>
 
-          <div className="relative">
+          <div ref={exportMenuRef} className="relative">
             <button
               type="button"
               onClick={() => setExportMenuOpen((v) => !v)}
@@ -758,21 +942,18 @@ export const StatsView: React.FC = () => {
           </button>
 
           {confirmReset ? (
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => {
-                  void resetStats();
-                  setConfirmReset(false);
-                }}
-                className="px-3 py-2 rounded-xl bg-rose-500 text-white text-xs font-semibold"
+                onClick={() => void handleConfirmFullReset()}
+                className="px-3 py-2 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-semibold transition whitespace-nowrap shrink-0"
               >
-                Confirm Reset
+                Reset Stats, LVL &amp; Quests
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmReset(false)}
-                className="px-3 py-2 rounded-xl bg-white/[0.08] text-xs text-white"
+                className="px-3 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-xs text-white transition whitespace-nowrap shrink-0"
               >
                 Cancel
               </button>
@@ -780,8 +961,12 @@ export const StatsView: React.FC = () => {
           ) : (
             <button
               type="button"
-              onClick={() => setConfirmReset(true)}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] hover:text-white"
+              onClick={() => {
+                setExportMenuOpen(false);
+                setConfirmReset(true);
+              }}
+              title="Reset listening stats, Vault Level, XP, Prestige & completed quests"
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] hover:text-white transition whitespace-nowrap shrink-0"
             >
               <RotateCcw size={13} />
               <span>Reset</span>
@@ -920,9 +1105,13 @@ export const StatsView: React.FC = () => {
         </div>
       </section>
 
-      {/* Unified Vault Collector XP Hub, Active Buffs, Prestige/Seasonal/Pinned, Quests, Wardrobe, Grails & Analytics */}
+      {/* Unified Vault Collector XP Hub, Active Buffs, Perk Tree, Prestige/Seasonal/Pinned, Quests, Wardrobe, Grails & Analytics */}
       <VaultXpHubSection xpSummary={xpSummary} xpLedger={xpLedger} />
       <ActiveBuffsAndShieldSection dailyActivity={dailyActivity} />
+      <CollectorPerkTreeSection
+        currentLevel={xpSummary.levelInfo.level}
+        prestigeLevel={xpSummary.prestigeLevel}
+      />
       <PrestigeSeasonalAndPinnedSection
         xpSummary={xpSummary}
         seasonalRank={seasonalRank}
@@ -1839,8 +2028,11 @@ export const StatsView: React.FC = () => {
         </section>
       </div>
 
-      {/* 12-Era Mastery Progression (Levels 1-50 & Emblems) */}
+      {/* 12-Era Mastery Progression (Levels 1-100 & Emblems) */}
       <EraMasteryGridSection eraMastery={eraMasteryList} />
+
+      {/* Producer Mastery Progression (Levels 1-100 & Emblems) */}
+      <ProducerMasteryGridSection producerMastery={producerMasteryList} />
 
       {/* 5-Star Ratings & Custom Tags Breakdown */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -2249,7 +2441,7 @@ export const StatsView: React.FC = () => {
           </div>
         )}
 
-        {/* All 10 Category Filter Tabs */}
+        {/* All 13 Category Filter Tabs */}
         <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
@@ -2258,7 +2450,10 @@ export const StatsView: React.FC = () => {
               ['streak', 'Streaks', achievementSummary.byCategory.streak.unlocked, achievementSummary.byCategory.streak.total],
               ['collection', 'Collection', achievementSummary.byCategory.collection.unlocked, achievementSummary.byCategory.collection.total],
               ['eras', 'Eras', achievementSummary.byCategory.eras.unlocked, achievementSummary.byCategory.eras.total],
+              ['producers', 'Producers', achievementSummary.byCategory.producers.unlocked, achievementSummary.byCategory.producers.total],
               ['studio', 'Studio', achievementSummary.byCategory.studio.unlocked, achievementSummary.byCategory.studio.total],
+              ['mixtapes', 'Tape Deck', achievementSummary.byCategory.mixtapes.unlocked, achievementSummary.byCategory.mixtapes.total],
+              ['discovery', 'Discovery & Bingo', achievementSummary.byCategory.discovery.unlocked, achievementSummary.byCategory.discovery.total],
               ['vaultle', 'Vaultle', achievementSummary.byCategory.vaultle.unlocked, achievementSummary.byCategory.vaultle.total],
               ['arena', 'Arena & Brackets', achievementSummary.byCategory.arena.unlocked, achievementSummary.byCategory.arena.total],
               ['mastery', 'Mastery & Prestige', achievementSummary.byCategory.mastery.unlocked, achievementSummary.byCategory.mastery.total],

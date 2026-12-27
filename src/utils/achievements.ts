@@ -13,7 +13,12 @@ import type {
   VaultArenaModeId,
 } from '../types';
 import { computeListeningStreaks, getLocalDateKey } from './statsHelpers';
-import { computeEraMasteryList, type EraMasteryInfo } from './xpEngine';
+import {
+  computeEraMasteryList,
+  computeProducerMasteryList,
+  type EraMasteryInfo,
+  type ProducerMasteryInfo,
+} from './xpEngine';
 
 export interface DailyGoalProgress {
   todaySec: number;
@@ -45,6 +50,20 @@ export interface AchievementExtras {
   passportExportCount?: number;
   dataExportCount?: number;
   eraMasteryList?: EraMasteryInfo[];
+  // v3 endgame & studio extras
+  producerMasteryList?: ProducerMasteryInfo[];
+  customMixtapesCount?: number;
+  mixtapeCoverExports?: number;
+  mixtapeTracksTotal?: number;
+  barFinderSearches?: number;
+  barFinderJumps?: number;
+  ambientMinutes?: number;
+  ambientSessionsStarted?: number;
+  bingoLinesClaimedCount?: number;
+  bingoBlackoutWeeksCount?: number;
+  dailyGrailsCompletedCount?: number;
+  perkRanksInvested?: number;
+  vaultLevel?: number;
 }
 
 export const ACHIEVEMENT_TIER_POINTS: Record<AchievementTier, number> = {
@@ -106,6 +125,8 @@ const VAULT_RANKS: Array<{ minPoints: number; title: string; accent: string }> =
   { minPoints: 8000, title: 'Vault Master', accent: '#facc15' },
   { minPoints: 11000, title: 'Abyss Legend', accent: '#f43f5e' },
   { minPoints: 15000, title: '999 Mythic Hall', accent: '#e879f9' },
+  { minPoints: 20500, title: 'Celestial Curator', accent: '#38bdf8' },
+  { minPoints: 28000, title: '999 Eternal Pantheon', accent: '#fde047' },
 ];
 
 function tierToDefaultRarity(tier: AchievementTier): AchievementRarity {
@@ -495,9 +516,41 @@ export function computeVaultAchievements(
   const erasMastery10Plus = eraMasteryList.filter((e) => e.level >= 10).length;
   const erasMastery25Plus = eraMasteryList.filter((e) => e.level >= 25).length;
   const erasMastery50Count = eraMasteryList.filter((e) => e.level >= 50).length;
+  const erasMastery75Count = eraMasteryList.filter((e) => e.level >= 75).length;
+  const erasMastery100Count = eraMasteryList.filter((e) => e.level >= 100).length;
   const sumEraMasteryLevels = eraMasteryList.reduce((sum, e) => sum + e.level, 0);
   const allVaultleAndArenaModesPlayed =
     (vaultleModesWon >= 4 ? 4 : vaultleModesWon) + arenaModesPlayed;
+
+  const producerMasteryList =
+    extras?.producerMasteryList ??
+    computeProducerMasteryList({
+      tracks,
+      trackPlays: stats.trackPlays,
+      producerPlays,
+    });
+  const maxProducerMasteryLevel = producerMasteryList.reduce(
+    (max, p) => (p.level > max ? p.level : max),
+    1
+  );
+  const producersMastery10Plus = producerMasteryList.filter((p) => p.level >= 10).length;
+  const producersMastery25Plus = producerMasteryList.filter((p) => p.level >= 25).length;
+  const producersMastery50Plus = producerMasteryList.filter((p) => p.level >= 50).length;
+  const producersMastery100Count = producerMasteryList.filter((p) => p.level >= 100).length;
+  const topProducerPlays = producerMasteryList[0]?.totalPlays ?? 0;
+
+  const customMixtapesCount = extras?.customMixtapesCount ?? 0;
+  const mixtapeCoverExports = extras?.mixtapeCoverExports ?? 0;
+  const mixtapeTracksTotal = extras?.mixtapeTracksTotal ?? 0;
+  const barFinderSearches = extras?.barFinderSearches ?? 0;
+  const barFinderJumps = extras?.barFinderJumps ?? 0;
+  const ambientMinutes = Math.floor(extras?.ambientMinutes ?? 0);
+  const ambientSessionsStarted = extras?.ambientSessionsStarted ?? 0;
+  const bingoLinesClaimedCount = extras?.bingoLinesClaimedCount ?? 0;
+  const bingoBlackoutWeeksCount = extras?.bingoBlackoutWeeksCount ?? 0;
+  const dailyGrailsCompletedCount = extras?.dailyGrailsCompletedCount ?? 0;
+  const perkRanksInvested = extras?.perkRanksInvested ?? 0;
+  const vaultLevel = extras?.vaultLevel ?? 1;
 
   return [
     // ── LISTENING (15) ───────────────────────────────────────────────────────
@@ -1948,6 +2001,785 @@ export function computeVaultAchievements(
       { secret: true, secretHint: 'Reach 999 verified plays and transcend into Ascension.' },
       'mythic'
     ),
+
+    // ── MIXTAPES, BAR FINDER & AMBIENT STUDIO (18) ───────────────────────────
+    makeAch(
+      'mixtape-first',
+      'Tape Deck Architect',
+      'Create your first custom Juice WRLD album or mixtape in 999 Tape Deck.',
+      'mixtapes',
+      'bronze',
+      customMixtapesCount,
+      1,
+      (c, t) => `${c} / ${t} mixtape`
+    ),
+    makeAch(
+      'mixtape-3',
+      'Trilogy Sequencer',
+      'Build 3 custom mixtapes with curated tracklists.',
+      'mixtapes',
+      'silver',
+      customMixtapesCount,
+      3,
+      (c, t) => `${c} / ${t} mixtapes`
+    ),
+    makeAch(
+      'mixtape-8',
+      'Executive Producer',
+      'Assemble 8 distinct custom Juice WRLD mixtapes in your Vault.',
+      'mixtapes',
+      'gold',
+      customMixtapesCount,
+      8,
+      (c, t) => `${c} / ${t} mixtapes`
+    ),
+    makeAch(
+      'mixtape-15',
+      'Label Head 999',
+      'Curate 15 custom albums and fan-made compilations.',
+      'mixtapes',
+      'diamond',
+      customMixtapesCount,
+      15,
+      (c, t) => `${c} / ${t} mixtapes`
+    ),
+    makeAch(
+      'mixtape-tracks-30',
+      'Double LP Sequenced',
+      'Place 30+ tracks across your custom mixtapes.',
+      'mixtapes',
+      'silver',
+      mixtapeTracksTotal,
+      30,
+      (c, t) => `${c} / ${t} sequenced tracks`
+    ),
+    makeAch(
+      'mixtape-tracks-100',
+      'Box Set Curator',
+      'Sequence 100+ total tracks across your custom mixtapes.',
+      'mixtapes',
+      'gold',
+      mixtapeTracksTotal,
+      100,
+      (c, t) => `${c} / ${t} sequenced tracks`
+    ),
+    makeAch(
+      'mixtape-cover-1',
+      'Sleeve Designer',
+      'Export your first high-resolution Mixtape Cover or Tracklist Poster PNG.',
+      'mixtapes',
+      'bronze',
+      mixtapeCoverExports,
+      1,
+      (c, t) => `${c} / ${t} cover exported`
+    ),
+    makeAch(
+      'mixtape-cover-5',
+      'Art Director',
+      'Export 5 custom Mixtape Covers or Side A/B Posters.',
+      'mixtapes',
+      'silver',
+      mixtapeCoverExports,
+      5,
+      (c, t) => `${c} / ${t} covers exported`
+    ),
+    makeAch(
+      'mixtape-cover-15',
+      'Visual Monograph',
+      'Export 15 custom Mixtape Covers or Tracklist Posters.',
+      'mixtapes',
+      'gold',
+      mixtapeCoverExports,
+      15,
+      (c, t) => `${c} / ${t} covers exported`
+    ),
+    makeAch(
+      'barfinder-search-1',
+      'Bar Detective',
+      'Run your first full-vault lyric search in Bar Finder.',
+      'mixtapes',
+      'bronze',
+      barFinderSearches,
+      1,
+      (c, t) => `${c} / ${t} search`
+    ),
+    makeAch(
+      'barfinder-search-15',
+      'Lyric Scholar',
+      'Execute 15 lyric concordance searches across your .LRC vault.',
+      'mixtapes',
+      'silver',
+      barFinderSearches,
+      15,
+      (c, t) => `${c} / ${t} searches`
+    ),
+    makeAch(
+      'barfinder-search-50',
+      'Concordance Authority',
+      'Run 50 full-vault lyric searches in Bar Finder.',
+      'mixtapes',
+      'gold',
+      barFinderSearches,
+      50,
+      (c, t) => `${c} / ${t} searches`
+    ),
+    makeAch(
+      'barfinder-jump-1',
+      'Pinpoint Cue',
+      'Jump straight to a matched lyric timestamp from Bar Finder.',
+      'mixtapes',
+      'bronze',
+      barFinderJumps,
+      1,
+      (c, t) => `${c} / ${t} jump`
+    ),
+    makeAch(
+      'barfinder-jump-15',
+      'Verse Sniper',
+      'Jump directly to 15 matched bars across your Vault.',
+      'mixtapes',
+      'silver',
+      barFinderJumps,
+      15,
+      (c, t) => `${c} / ${t} jumps`
+    ),
+    makeAch(
+      'barfinder-jump-50',
+      'Timecode Virtuoso',
+      'Execute 50 exact-second lyric jumps from Bar Finder.',
+      'mixtapes',
+      'gold',
+      barFinderJumps,
+      50,
+      (c, t) => `${c} / ${t} jumps`
+    ),
+    makeAch(
+      'ambient-first',
+      'Atmosphere Shift',
+      'Launch the Ambient Soundscape Lab to layer atmosphere under playback.',
+      'mixtapes',
+      'bronze',
+      ambientSessionsStarted,
+      1,
+      (c, t) => `${c} / ${t} session`
+    ),
+    makeAch(
+      'ambient-30m',
+      '3 AM Rain Driver',
+      'Log 30 minutes of Ambient Soundscape playback.',
+      'mixtapes',
+      'silver',
+      ambientMinutes,
+      30,
+      (c, t) => `${c} / ${t} min`
+    ),
+    makeAch(
+      'ambient-180m',
+      'Soundscape Architect',
+      'Log 180 minutes (3 hours) listening with Ambient Soundscape layers active.',
+      'mixtapes',
+      'gold',
+      ambientMinutes,
+      180,
+      (c, t) => `${c} / ${t} min`
+    ),
+
+    // ── DISCOVERY, BINGO & PERK TREE (17) ────────────────────────────────────
+    makeAch(
+      'bingo-line-1',
+      'First Bingo Line',
+      'Complete and claim your first 5-tile line on the Weekly Vault Bingo board.',
+      'discovery',
+      'bronze',
+      bingoLinesClaimedCount,
+      1,
+      (c, t) => `${c} / ${t} line`
+    ),
+    makeAch(
+      'bingo-line-5',
+      'Bingo Tactician',
+      'Claim 5 Weekly Vault Bingo lines across any weeks.',
+      'discovery',
+      'silver',
+      bingoLinesClaimedCount,
+      5,
+      (c, t) => `${c} / ${t} lines`
+    ),
+    makeAch(
+      'bingo-line-15',
+      'Board Sweeper',
+      'Claim 15 Weekly Vault Bingo lines.',
+      'discovery',
+      'gold',
+      bingoLinesClaimedCount,
+      15,
+      (c, t) => `${c} / ${t} lines`
+    ),
+    makeAch(
+      'bingo-line-40',
+      'Vault Bingo Legend',
+      'Claim 40 Weekly Vault Bingo lines.',
+      'discovery',
+      'diamond',
+      bingoLinesClaimedCount,
+      40,
+      (c, t) => `${c} / ${t} lines`
+    ),
+    makeAch(
+      'bingo-blackout-1',
+      'Full 25-Tile Blackout',
+      'Complete an entire 5x5 Weekly Vault Bingo board for the Blackout Jackpot.',
+      'discovery',
+      'diamond',
+      bingoBlackoutWeeksCount,
+      1,
+      (c, t) => `${c} / ${t} blackout`
+    ),
+    makeAch(
+      'bingo-blackout-3',
+      'Triple Blackout',
+      'Achieve 3 full Weekly Vault Bingo Blackouts.',
+      'discovery',
+      'legendary',
+      bingoBlackoutWeeksCount,
+      3,
+      (c, t) => `${c} / ${t} blackouts`,
+      undefined,
+      undefined,
+      'mythic'
+    ),
+    makeAch(
+      'grail-roll-1',
+      'Forgotten Cut Found',
+      'Roll and complete your first Daily Grail Roll discovery.',
+      'discovery',
+      'bronze',
+      dailyGrailsCompletedCount,
+      1,
+      (c, t) => `${c} / ${t} discovery`
+    ),
+    makeAch(
+      'grail-roll-5',
+      'Crate Archaeologist',
+      'Complete 5 Daily Grail Roll discoveries.',
+      'discovery',
+      'silver',
+      dailyGrailsCompletedCount,
+      5,
+      (c, t) => `${c} / ${t} discoveries`
+    ),
+    makeAch(
+      'grail-roll-15',
+      'Deep Cut Hunter',
+      'Complete 15 Daily Grail Roll discoveries.',
+      'discovery',
+      'gold',
+      dailyGrailsCompletedCount,
+      15,
+      (c, t) => `${c} / ${t} discoveries`
+    ),
+    makeAch(
+      'grail-roll-30',
+      'Monthly Grail Ritual',
+      'Complete 30 Daily Grail Roll discoveries.',
+      'discovery',
+      'diamond',
+      dailyGrailsCompletedCount,
+      30,
+      (c, t) => `${c} / ${t} discoveries`
+    ),
+    makeAch(
+      'grail-roll-60',
+      'Relic Uncoverer',
+      'Complete 60 Daily Grail Roll discoveries across your archive.',
+      'discovery',
+      'legendary',
+      dailyGrailsCompletedCount,
+      60,
+      (c, t) => `${c} / ${t} discoveries`
+    ),
+    makeAch(
+      'perk-first',
+      'First Collector Perk',
+      'Invest your first Perk Point inside the Collector Perk Tree.',
+      'discovery',
+      'bronze',
+      perkRanksInvested,
+      1,
+      (c, t) => `${c} / ${t} rank`
+    ),
+    makeAch(
+      'perk-5',
+      'Perk Specialist',
+      'Invest 5 total ranks across the Collector Perk Tree.',
+      'discovery',
+      'silver',
+      perkRanksInvested,
+      5,
+      (c, t) => `${c} / ${t} ranks`
+    ),
+    makeAch(
+      'perk-12',
+      'Optimized Vault',
+      'Invest 12 total ranks across the Collector Perk Tree.',
+      'discovery',
+      'gold',
+      perkRanksInvested,
+      12,
+      (c, t) => `${c} / ${t} ranks`
+    ),
+    makeAch(
+      'perk-20',
+      'Apex Collector Build',
+      'Invest 20 total ranks across the Collector Perk Tree.',
+      'discovery',
+      'diamond',
+      perkRanksInvested,
+      20,
+      (c, t) => `${c} / ${t} ranks`
+    ),
+    makeAch(
+      'perk-maxed',
+      'Mastered Skill Tree',
+      'Max out every single perk in the Collector Perk Tree (23/23 ranks).',
+      'discovery',
+      'legendary',
+      perkRanksInvested,
+      23,
+      (c, t) => `${c} / ${t} ranks`,
+      undefined,
+      undefined,
+      'mythic'
+    ),
+    makeAch(
+      'discovery-plays-2500',
+      '2,500 Verified Spins',
+      'Cross 2,500 genuine verified plays across your local archive.',
+      'discovery',
+      'legendary',
+      totalPlays,
+      2500,
+      (c, t) => `${c.toLocaleString()} / ${t.toLocaleString()} plays`
+    ),
+
+    // ── PRODUCERS, OVERLEVEL 2500 & PRESTIGE XX (18) ─────────────────────────
+    makeAch(
+      'prod-mastery-lv10',
+      'Beat Regular',
+      'Reach Level 10 Producer Mastery with any Juice WRLD producer.',
+      'producers',
+      'bronze',
+      maxProducerMasteryLevel,
+      10,
+      (c, t) => `Lv.${c} / Lv.${t}`
+    ),
+    makeAch(
+      'prod-mastery-lv25',
+      'Signature Producer Tag',
+      'Reach Level 25 Producer Mastery with any producer.',
+      'producers',
+      'silver',
+      maxProducerMasteryLevel,
+      25,
+      (c, t) => `Lv.${c} / Lv.${t}`
+    ),
+    makeAch(
+      'prod-mastery-lv50',
+      'Executive Ear',
+      'Reach Level 50 Producer Mastery with any producer.',
+      'producers',
+      'gold',
+      maxProducerMasteryLevel,
+      50,
+      (c, t) => `Lv.${c} / Lv.${t}`
+    ),
+    makeAch(
+      'prod-mastery-lv75',
+      'Master Collaborator',
+      'Reach Level 75 Producer Mastery with any producer.',
+      'producers',
+      'diamond',
+      maxProducerMasteryLevel,
+      75,
+      (c, t) => `Lv.${c} / Lv.${t}`
+    ),
+    makeAch(
+      'prod-mastery-lv100',
+      '999 Producer Eternal',
+      'Max out a producer at Level 100 Producer Mastery.',
+      'producers',
+      'legendary',
+      producersMastery100Count,
+      1,
+      (c, t) => `${c} / ${t} Lv.100 producer`,
+      undefined,
+      undefined,
+      'mythic'
+    ),
+    makeAch(
+      'prod-roster-3',
+      'Three-Studio Rotation',
+      'Reach Level 10+ Producer Mastery with 3 different producers.',
+      'producers',
+      'silver',
+      producersMastery10Plus,
+      3,
+      (c, t) => `${c} / ${t} producers`
+    ),
+    makeAch(
+      'prod-roster-8',
+      'Hitmaker Roster',
+      'Reach Level 10+ Producer Mastery with 8 different producers.',
+      'producers',
+      'gold',
+      producersMastery10Plus,
+      8,
+      (c, t) => `${c} / ${t} producers`
+    ),
+    makeAch(
+      'prod-roster-5-lv25',
+      'Five Tag Connoisseurs',
+      'Reach Level 25+ Producer Mastery with 5 different producers.',
+      'producers',
+      'diamond',
+      producersMastery25Plus,
+      5,
+      (c, t) => `${c} / ${t} producers`
+    ),
+    makeAch(
+      'prod-single-100-plays',
+      'Dedicated Beat Devotee',
+      'Log 100 verified plays on tracks by a single producer.',
+      'producers',
+      'gold',
+      topProducerPlays,
+      100,
+      (c, t) => `${c} / ${t} plays`
+    ),
+    makeAch(
+      'era-mastery-lv65',
+      'Era Grandmaster',
+      'Push any Juice WRLD era beyond Level 65 Era Mastery.',
+      'producers',
+      'diamond',
+      maxEraMasteryLevel,
+      65,
+      (c, t) => `Lv.${c} / Lv.${t}`
+    ),
+    makeAch(
+      'era-mastery-lv85',
+      'Era Mythic',
+      'Push any Juice WRLD era to Level 85 Era Mastery.',
+      'producers',
+      'legendary',
+      maxEraMasteryLevel,
+      85,
+      (c, t) => `Lv.${c} / Lv.${t}`
+    ),
+    makeAch(
+      'era-mastery-lv100',
+      '999 Era Eternal',
+      'Max out any Juice WRLD era at Level 100 Era Mastery.',
+      'producers',
+      'legendary',
+      erasMastery100Count,
+      1,
+      (c, t) => `${c} / ${t} Lv.100 era`,
+      undefined,
+      undefined,
+      'mythic'
+    ),
+    makeAch(
+      'level-250',
+      'Abyss Legend (Lv. 250)',
+      'Reach Collector Level 250 in the Unified XP System.',
+      'producers',
+      'gold',
+      vaultLevel,
+      250,
+      (c, t) => `Lv.${c} / Lv.${t}`
+    ),
+    makeAch(
+      'level-500',
+      '999 Immortal (Lv. 500)',
+      'Reach Collector Level 500 in the Unified XP System.',
+      'producers',
+      'diamond',
+      vaultLevel,
+      500,
+      (c, t) => `Lv.${c} / Lv.${t}`
+    ),
+    makeAch(
+      'level-1000',
+      'Vault Celestial (Lv. 1,000)',
+      'Break past the original 999 ceiling and reach Collector Level 1,000.',
+      'producers',
+      'legendary',
+      vaultLevel,
+      1000,
+      (c, t) => `Lv.${c.toLocaleString()} / Lv.${t.toLocaleString()}`,
+      undefined,
+      undefined,
+      'mythic'
+    ),
+    makeAch(
+      'level-2500',
+      'Eternal 999 Legend (Lv. 2,500)',
+      'Reach the absolute apex Collector Level 2,500.',
+      'producers',
+      'legendary',
+      vaultLevel,
+      2500,
+      (c, t) => `Lv.${c.toLocaleString()} / Lv.${t.toLocaleString()}`,
+      undefined,
+      undefined,
+      'mythic'
+    ),
+    makeAch(
+      'prestige-xv',
+      'Prestige Ascension XV',
+      'Ascend to Prestige Tier XV (2.50x permanent XP multiplier).',
+      'producers',
+      'legendary',
+      prestigeLevel,
+      15,
+      (c, t) => `Ascension ${c} / ${t}`,
+      undefined,
+      undefined,
+      'mythic'
+    ),
+    makeAch(
+      'prestige-xx',
+      'Prestige Ascension XX',
+      'Ascend to maximum Prestige Tier XX (3.00x permanent XP multiplier).',
+      'producers',
+      'legendary',
+      prestigeLevel,
+      20,
+      (c, t) => `Ascension ${c} / ${t}`,
+      undefined,
+      undefined,
+      'mythic'
+    ),
+
+    // ── 17 ADDITIONAL SECRET TROPHIES (TOTAL 42 SECRETS) ─────────────────────
+    makeAch(
+      'secret-tape-and-cover',
+      'Physical Pressing',
+      'Build a Custom Mixtape AND export its Cover Art PNG.',
+      'secret',
+      'silver',
+      (customMixtapesCount > 0 ? 1 : 0) + (mixtapeCoverExports > 0 ? 1 : 0),
+      2,
+      (c, t) => `${c} / ${t} steps`,
+      customMixtapesCount > 0 && mixtapeCoverExports > 0,
+      { secret: true, secretHint: 'Sequence a tape and print its sleeve art to PNG.' }
+    ),
+    makeAch(
+      'secret-midnight-ambient-rain',
+      'Rain on the Windshield',
+      'Log 60+ minutes of Ambient Soundscape playback and 10+ late-night plays.',
+      'secret',
+      'gold',
+      (ambientMinutes >= 60 ? 1 : 0) + (lateNightPlays >= 10 ? 1 : 0),
+      2,
+      (c, t) => `${c} / ${t} conditions`,
+      ambientMinutes >= 60 && lateNightPlays >= 10,
+      { secret: true, secretHint: 'Pair an hour of ambient soundscapes with late-night sessions.' }
+    ),
+    makeAch(
+      'secret-bar-concordance-master',
+      'Every Bar Memorized',
+      'Run 25 Bar Finder searches AND jump directly to 25 exact lyric timestamps.',
+      'secret',
+      'gold',
+      (barFinderSearches >= 25 ? 1 : 0) + (barFinderJumps >= 25 ? 1 : 0),
+      2,
+      (c, t) => `${c} / ${t} milestones`,
+      barFinderSearches >= 25 && barFinderJumps >= 25,
+      { secret: true, secretHint: 'Search twenty-five bars and cue twenty-five exact moments.' }
+    ),
+    makeAch(
+      'secret-bingo-and-grail',
+      'Weekly Fortune',
+      'Claim at least 3 Bingo lines AND complete 3 Daily Grail Rolls.',
+      'secret',
+      'gold',
+      (bingoLinesClaimedCount >= 3 ? 1 : 0) + (dailyGrailsCompletedCount >= 3 ? 1 : 0),
+      2,
+      (c, t) => `${c} / ${t} conditions`,
+      bingoLinesClaimedCount >= 3 && dailyGrailsCompletedCount >= 3,
+      { secret: true, secretHint: 'Connect three lines on the board and uncover three daily grails.' }
+    ),
+    makeAch(
+      'secret-producer-triple-fifty',
+      'Three Executive Ears',
+      'Reach Level 50+ Producer Mastery with 3 different producers.',
+      'secret',
+      'diamond',
+      producersMastery50Plus,
+      3,
+      (c, t) => `${c} / ${t} Lv.50+ producers`,
+      undefined,
+      { secret: true, secretHint: 'Master the catalogs of three distinct producers to Level 50.' }
+    ),
+    makeAch(
+      'secret-era-triple-75',
+      'Tri-Era Grandmaster',
+      'Reach Level 75+ Era Mastery across 3 distinct Juice WRLD eras.',
+      'secret',
+      'legendary',
+      erasMastery75Count,
+      3,
+      (c, t) => `${c} / ${t} Lv.75+ eras`,
+      undefined,
+      { secret: true, secretHint: 'Push three separate eras past Level 75 mastery.' },
+      'mythic'
+    ),
+    makeAch(
+      'secret-perk-architect',
+      'Full Synergy',
+      'Invest 10+ Perk Ranks AND reach Prestige Ascension I.',
+      'secret',
+      'diamond',
+      (perkRanksInvested >= 10 ? 1 : 0) + (prestigeLevel >= 1 ? 1 : 0),
+      2,
+      (c, t) => `${c} / ${t} conditions`,
+      perkRanksInvested >= 10 && prestigeLevel >= 1,
+      { secret: true, secretHint: 'Combine ten perk ranks with your first Ascension.' }
+    ),
+    makeAch(
+      'secret-studio-polymath',
+      '999 Studio Polymath',
+      'Create a Mixtape, use Ambient Lab, search Bar Finder, and win a Vault Arena round.',
+      'secret',
+      'gold',
+      (customMixtapesCount > 0 ? 1 : 0) +
+        (ambientSessionsStarted > 0 ? 1 : 0) +
+        (barFinderSearches > 0 ? 1 : 0) +
+        (arenaTotalPlayed > 0 ? 1 : 0),
+      4,
+      (c, t) => `${c} / ${t} studio pillars`,
+      undefined,
+      { secret: true, secretHint: 'Touch all four modern wings of the 999 Vault studio.' }
+    ),
+    makeAch(
+      'secret-ambient-marathon',
+      'Infinite Atmosphere',
+      'Log 600 minutes (10 hours) listening with Ambient Soundscapes active.',
+      'secret',
+      'diamond',
+      ambientMinutes,
+      600,
+      (c, t) => `${c} / ${t} min`,
+      undefined,
+      { secret: true, secretHint: 'Spend ten full hours inside the Ambient Soundscape Lab.' }
+    ),
+    makeAch(
+      'secret-level-999-club',
+      'The 999 Summit',
+      'Reach Collector Level 999.',
+      'secret',
+      'legendary',
+      vaultLevel,
+      999,
+      (c, t) => `Lv.${c} / Lv.${t}`,
+      undefined,
+      { secret: true, secretHint: 'Ascend your collector level to the sacred three-digit peak.' },
+      'mythic'
+    ),
+    makeAch(
+      'secret-level-1500',
+      'Beyond the Abyss',
+      'Reach Collector Level 1,500.',
+      'secret',
+      'legendary',
+      vaultLevel,
+      1500,
+      (c, t) => `Lv.${c.toLocaleString()} / Lv.${t.toLocaleString()}`,
+      undefined,
+      { secret: true, secretHint: 'Climb five hundred levels beyond the celestial threshold.' },
+      'mythic'
+    ),
+    makeAch(
+      'secret-prestige-xii',
+      'Twelve-Fold Ascension',
+      'Reach Prestige Ascension XII.',
+      'secret',
+      'legendary',
+      prestigeLevel,
+      12,
+      (c, t) => `Ascension ${c} / ${t}`,
+      undefined,
+      { secret: true, secretHint: 'Ascend twelve times to join the Eternal Architects.' },
+      'mythic'
+    ),
+    makeAch(
+      'secret-1000-hours',
+      '1,000-Hour Archive',
+      'Cross 1,000 verified listening hours in your local Juice WRLD Vault.',
+      'secret',
+      'legendary',
+      Math.floor(totalHours),
+      1000,
+      (c, t) => `${c.toLocaleString()} / ${t.toLocaleString()}h`,
+      undefined,
+      { secret: true, secretHint: 'Dedicate one thousand verified hours to the archive.' },
+      'mythic'
+    ),
+    makeAch(
+      'secret-5000-plays',
+      'Five Thousand Spins',
+      'Log 5,000 verified track plays in your local Vault.',
+      'secret',
+      'legendary',
+      totalPlays,
+      5000,
+      (c, t) => `${c.toLocaleString()} / ${t.toLocaleString()} plays`,
+      undefined,
+      { secret: true, secretHint: 'Spin five thousand verified tracks from start to finish.' },
+      'mythic'
+    ),
+    makeAch(
+      'secret-streak-365',
+      'Year of 999',
+      'Maintain a 365-day consecutive listening streak.',
+      'secret',
+      'legendary',
+      longestStreak,
+      365,
+      (c, t) => `${c} / ${t} days`,
+      undefined,
+      { secret: true, secretHint: 'Keep your Vault flame burning for an entire calendar year.' },
+      'mythic'
+    ),
+    makeAch(
+      'secret-mixtape-empire',
+      'Custom Discography',
+      'Create 10+ Custom Mixtapes with 150+ total sequenced tracks.',
+      'secret',
+      'diamond',
+      (customMixtapesCount >= 10 ? 1 : 0) + (mixtapeTracksTotal >= 150 ? 1 : 0),
+      2,
+      (c, t) => `${c} / ${t} conditions`,
+      customMixtapesCount >= 10 && mixtapeTracksTotal >= 150,
+      { secret: true, secretHint: 'Build ten custom albums holding at least 150 tracks total.' }
+    ),
+    makeAch(
+      'secret-999-eternal-crown',
+      '999 Eternal Crown',
+      'Reach Level 2,500, Prestige XX, and achieve at least 1 Weekly Bingo Blackout.',
+      'secret',
+      'legendary',
+      (vaultLevel >= 2500 ? 1 : 0) +
+        (prestigeLevel >= 20 ? 1 : 0) +
+        (bingoBlackoutWeeksCount >= 1 ? 1 : 0),
+      3,
+      (c, t) => `${c} / ${t} eternal crowns`,
+      vaultLevel >= 2500 && prestigeLevel >= 20 && bingoBlackoutWeeksCount >= 1,
+      { secret: true, secretHint: 'Reach the final summit of level, ascension, and full-board mastery.' },
+      'mythic'
+    ),
   ];
 }
 
@@ -1981,6 +2813,9 @@ export function summarizeVaultAchievements(achievements: VaultAchievement[]): Ac
     arena: { unlocked: 0, total: 0 },
     mastery: { unlocked: 0, total: 0 },
     social: { unlocked: 0, total: 0 },
+    mixtapes: { unlocked: 0, total: 0 },
+    discovery: { unlocked: 0, total: 0 },
+    producers: { unlocked: 0, total: 0 },
     secret: { unlocked: 0, total: 0 },
   };
 

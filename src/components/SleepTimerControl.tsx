@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Moon, Square, X } from 'lucide-react';
+import { ListEnd, Moon, Plus, Square, X } from 'lucide-react';
 import { usePlayerStore } from '../stores/usePlayerStore';
+import { useAmbientStore } from '../stores/useAmbientStore';
 import { useUIStore } from '../stores/useUIStore';
 
 const PRESET_MINUTES = [15, 30, 45, 60] as const;
@@ -23,11 +24,14 @@ export const SleepTimerControl: React.FC<SleepTimerControlProps> = ({ popoverAli
   const fadeSec = usePlayerStore((s) => s.sleepTimerFadeSec);
   const stopAfterCurrentTrack = usePlayerStore((s) => s.stopAfterCurrentTrack);
   const setSleepTimer = usePlayerStore((s) => s.setSleepTimer);
+  const extendSleepTimer = usePlayerStore((s) => s.extendSleepTimer);
   const setSleepTimerFadeSec = usePlayerStore((s) => s.setSleepTimerFadeSec);
   const toggleStopAfterCurrentTrack = usePlayerStore((s) => s.toggleStopAfterCurrentTrack);
+  const ambientEnabled = useAmbientStore((s) => s.enabled);
   const pushToast = useUIStore((s) => s.pushToast);
 
   const [open, setOpen] = useState(false);
+  const [customMin, setCustomMin] = useState('25');
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -43,6 +47,19 @@ export const SleepTimerControl: React.FC<SleepTimerControlProps> = ({ popoverAli
 
   const active = mode !== 'off' || stopAfterCurrentTrack;
 
+  const handleApplyCustom = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = Math.max(1, Math.min(240, Math.round(Number(customMin) || 0)));
+    if (!parsed) return;
+    setSleepTimer(parsed);
+    setOpen(false);
+    pushToast(
+      'Sleep Timer Started',
+      `Pausing after ${parsed} min with ${fadeSec}s smooth fade-out`,
+      'info'
+    );
+  };
+
   return (
     <div ref={rootRef} className="relative shrink-0">
       <button
@@ -57,12 +74,15 @@ export const SleepTimerControl: React.FC<SleepTimerControlProps> = ({ popoverAli
         title={
           stopAfterCurrentTrack
             ? 'Stop After Current Track armed'
-            : `Sleep Timer (${fadeSec}s smooth fade-out)`
+            : mode === 'end-of-queue'
+              ? 'Stop at End of Queue armed'
+              : `Sleep Timer (${fadeSec}s smooth fade-out)`
         }
       >
         <Moon size={13.5} fill={active ? 'currentColor' : 'none'} />
         {mode === 'minutes' && <span>{formatTimerShort(remainingSec)}</span>}
         {mode === 'end-of-track' && <span>End</span>}
+        {mode === 'end-of-queue' && <span>Queue</span>}
         {mode === 'off' && stopAfterCurrentTrack && <span>Stop</span>}
       </button>
 
@@ -70,10 +90,10 @@ export const SleepTimerControl: React.FC<SleepTimerControlProps> = ({ popoverAli
         <div
           className={`animate-pop-in absolute bottom-10 ${
             popoverAlign === 'left' ? 'left-0' : 'right-0'
-          } w-60 p-3 rounded-2xl border border-white/14 bg-[#10131c]/96 backdrop-blur-2xl shadow-2xl z-50 space-y-2.5`}
+          } w-64 p-3.5 rounded-2xl border border-white/14 bg-[#10131c]/96 backdrop-blur-2xl shadow-2xl z-50 space-y-3`}
         >
-          <div className="flex items-center justify-between px-1">
-            <span className="text-[10.5px] font-bold uppercase tracking-wider text-white/60">
+          <div className="flex items-center justify-between px-0.5">
+            <span className="text-[11px] font-semibold text-white/80">
               Sleep &amp; Stop Timer
             </span>
             <button
@@ -86,44 +106,75 @@ export const SleepTimerControl: React.FC<SleepTimerControlProps> = ({ popoverAli
             </button>
           </div>
 
-          {/* Stop After Current Track toggle */}
-          <button
-            type="button"
-            onClick={() => {
-              const nextArmed = !stopAfterCurrentTrack;
-              toggleStopAfterCurrentTrack();
-              pushToast(
-                nextArmed ? 'Stop After Current Track' : 'Stop After Track Cleared',
-                nextArmed ? 'Playback will stop cleanly when this track finishes.' : undefined,
-                'info'
-              );
-            }}
-            className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold transition ${
-              stopAfterCurrentTrack
-                ? 'text-[#0a0b0f]'
-                : 'bg-white/[0.06] hover:bg-white/[0.12] text-white'
-            }`}
-            style={stopAfterCurrentTrack ? { background: 'var(--accent)' } : undefined}
-          >
-            <span className="flex items-center gap-2">
-              <Square size={12} fill="currentColor" />
-              <span>Stop After Current Track</span>
-            </span>
-            <span className="text-[10px] font-mono uppercase">
-              {stopAfterCurrentTrack ? 'ON' : 'OFF'}
-            </span>
-          </button>
+          {/* Stop After Current Track & End of Queue */}
+          <div className="space-y-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                const nextArmed = !stopAfterCurrentTrack;
+                toggleStopAfterCurrentTrack();
+                pushToast(
+                  nextArmed ? 'Stop After Current Track' : 'Stop After Track Cleared',
+                  nextArmed ? 'Playback will stop cleanly when this track finishes.' : undefined,
+                  'info'
+                );
+              }}
+              className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold transition ${
+                stopAfterCurrentTrack
+                  ? 'text-[#0a0b0f]'
+                  : 'bg-white/[0.06] hover:bg-white/[0.12] text-white'
+              }`}
+              style={stopAfterCurrentTrack ? { background: 'var(--accent)' } : undefined}
+            >
+              <span className="flex items-center gap-2">
+                <Square size={12} fill="currentColor" />
+                <span>Stop After Current Track</span>
+              </span>
+              <span className="text-[10px] font-mono">
+                {stopAfterCurrentTrack ? 'ON' : 'OFF'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const nextMode = mode === 'end-of-queue' ? 'off' : 'end-of-queue';
+                setSleepTimer(nextMode);
+                pushToast(
+                  nextMode === 'end-of-queue' ? 'Stop at End of Queue' : 'End of Queue Cleared',
+                  nextMode === 'end-of-queue'
+                    ? 'Playback stops after the final queued song.'
+                    : undefined,
+                  'info'
+                );
+              }}
+              className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold transition ${
+                mode === 'end-of-queue'
+                  ? 'text-[#0a0b0f]'
+                  : 'bg-white/[0.06] hover:bg-white/[0.12] text-white'
+              }`}
+              style={mode === 'end-of-queue' ? { background: 'var(--accent)' } : undefined}
+            >
+              <span className="flex items-center gap-2">
+                <ListEnd size={13} />
+                <span>Stop at End of Queue</span>
+              </span>
+              <span className="text-[10px] font-mono">
+                {mode === 'end-of-queue' ? 'ON' : 'OFF'}
+              </span>
+            </button>
+          </div>
 
           <div className="h-px bg-white/[0.08]" />
 
-          {/* Countdown presets */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between px-1">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+          {/* Countdown presets + Custom Minutes */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between px-0.5">
+              <span className="text-[10.5px] font-medium text-[var(--text-muted)]">
                 Countdown
               </span>
               <span className="text-[10px] font-mono text-[var(--text-muted)] tabular-nums">
-                {fadeSec}s fade-out
+                {fadeSec}s fade{ambientEnabled ? ' + Ambient' : ''}
               </span>
             </div>
             <div className="grid grid-cols-4 gap-1">
@@ -146,12 +197,31 @@ export const SleepTimerControl: React.FC<SleepTimerControlProps> = ({ popoverAli
                 </button>
               ))}
             </div>
+
+            <form onSubmit={handleApplyCustom} className="flex items-center gap-1.5">
+              <input
+                type="number"
+                min={1}
+                max={240}
+                value={customMin}
+                onChange={(e) => setCustomMin(e.target.value)}
+                className="w-full px-2.5 py-1.5 rounded-xl bg-white/[0.06] border border-white/[0.09] text-xs font-mono tabular-nums text-white outline-none focus:border-[var(--accent)]"
+                placeholder="Custom min (1-240)"
+                aria-label="Custom sleep timer minutes"
+              />
+              <button
+                type="submit"
+                className="px-3 py-1.5 rounded-xl bg-white/[0.12] hover:bg-white/[0.2] text-xs font-semibold text-white whitespace-nowrap shrink-0 transition"
+              >
+                Set
+              </button>
+            </form>
           </div>
 
           {/* Fade-out duration selector */}
           <div className="space-y-1">
-            <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              Fade-Out Duration
+            <div className="px-0.5 text-[10.5px] font-medium text-[var(--text-muted)]">
+              Gentle Fade-Out Duration
             </div>
             <div className="grid grid-cols-4 gap-1">
               {FADE_OPTIONS.map((sec) => {
@@ -175,17 +245,32 @@ export const SleepTimerControl: React.FC<SleepTimerControlProps> = ({ popoverAli
           </div>
 
           {mode !== 'off' && (
-            <button
-              type="button"
-              onClick={() => {
-                setSleepTimer('off');
-                setOpen(false);
-                pushToast('Sleep Timer Cancelled', undefined, 'info');
-              }}
-              className="w-full px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-xs font-medium text-rose-300 text-left transition"
-            >
-              Cancel Sleep Timer
-            </button>
+            <div className="flex items-center gap-1.5 pt-0.5">
+              {mode === 'minutes' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    extendSleepTimer(10);
+                    pushToast('Sleep Timer Extended', 'Added +10 minutes', 'info');
+                  }}
+                  className="flex-1 flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] text-xs font-semibold text-white transition"
+                >
+                  <Plus size={12} />
+                  <span>+10m</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setSleepTimer('off');
+                  setOpen(false);
+                  pushToast('Sleep Timer Cancelled', undefined, 'info');
+                }}
+                className="flex-1 px-2.5 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-xs font-medium text-rose-300 text-center transition"
+              >
+                Cancel
+              </button>
+            </div>
           )}
         </div>
       )}

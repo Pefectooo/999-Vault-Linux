@@ -2,15 +2,23 @@ import { create } from 'zustand';
 import { vaultApi } from '../utils/vaultBridge';
 import { getLocalDateKey, getStreakShieldStatus } from '../utils/statsHelpers';
 import {
+  computeActivePerkModifiers,
   computeSessionComboMultiplier,
+  computeSpentPerkPoints,
+  computeTotalPerkPoints,
   getNewlyUnlockedItemsBetweenLevels,
+  getPrestigeLevelRequirement,
   MAX_PRESTIGE_LEVEL,
-  PRESTIGE_MIN_LEVEL,
   PRESTIGE_ROMAN,
+  VAULT_PERK_DEFINITIONS,
   type LevelProgressInfo,
 } from '../utils/xpEngine';
+import { DAILY_GRAIL_BASE_XP, selectDailyGrailTrack } from '../utils/vaultBingoEngine';
 import type {
   ArenaModeStats,
+  AudioTrack,
+  CustomMixtape,
+  DailyGrailRollRecord,
   LevelUpCelebration,
   LiveXpToast,
   SavedLyricQuote,
@@ -20,6 +28,7 @@ import type {
   UnlockableKind,
   VaultAchievement,
   VaultArenaModeId,
+  VaultPerkId,
   VaultQuest,
   XpEventSource,
   XpLedgerEntry,
@@ -47,7 +56,7 @@ function createEmptyArenaStats(): Record<VaultArenaModeId, ArenaModeStats> {
 }
 
 const EMPTY_XP_PROFILE: XpProfileData = {
-  version: 2,
+  version: 3,
   claimedQuestIds: {},
   xpLedger: [],
   topGrailIds: [],
@@ -72,10 +81,23 @@ const EMPTY_XP_PROFILE: XpProfileData = {
   savedTierLists: [],
   passportExportCount: 0,
   dataExportCount: 0,
+  // v3 endgame & studio fields
+  perkRanks: {},
+  claimedBingoLines: {},
+  bingoBlackoutWeeks: [],
+  claimedBossWeeks: {},
+  dailyGrailRolls: {},
+  customMixtapes: [],
+  mixtapeCoverExports: 0,
+  barFinderSearches: 0,
+  barFinderJumps: 0,
+  ambientMinutes: 0,
+  ambientSessionsStarted: 0,
+  xpResetBaseline: 0,
+  progressionResetAt: null,
 };
 
 const SESSION_COMBO_TIMEOUT_MS = 45 * 60 * 1000;
-const DAILY_BOOSTER_DURATION_MS = 30 * 60 * 1000;
 
 interface XpStoreState extends XpProfileData {
   hydrated: boolean;
@@ -139,6 +161,27 @@ interface XpStoreState extends XpProfileData {
   deleteTierList: (id: string) => void;
   recordPassportExport: () => void;
   recordDataExport: () => void;
+  // v3 endgame & studio actions
+  investPerkPoint: (perkId: VaultPerkId, currentLevel: number) => boolean;
+  resetAllPerks: () => void;
+  claimBingoLine: (lineId: string, label: string, xpReward: number) => boolean;
+  claimBingoBlackout: (weekKey: string, xpReward: number) => boolean;
+  claimWeeklyBoss: (weekKey: string, title: string, xpReward: number) => boolean;
+  rollDailyGrail: (
+    tracks: AudioTrack[],
+    trackPlays: Record<string, number>,
+    now?: Date
+  ) => DailyGrailRollRecord | null;
+  completeDailyGrailIfMatched: (trackId: string, now?: Date) => boolean;
+  saveCustomMixtape: (
+    input: Omit<CustomMixtape, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+  ) => CustomMixtape;
+  deleteCustomMixtape: (id: string) => void;
+  recordMixtapeCoverExport: () => void;
+  recordBarFinderSearch: () => void;
+  recordBarFinderJump: () => void;
+  recordAmbientSessionStart: () => void;
+  addAmbientMinutes: (minutes: number) => void;
   syncProgressionAndNotify: (
     achievements: VaultAchievement[],
     levelInfo: LevelProgressInfo
@@ -146,7 +189,10 @@ interface XpStoreState extends XpProfileData {
   dismissLiveXpToast: (id: string) => void;
   dismissTrophyToast: (id: string) => void;
   dismissLevelUpBanner: () => void;
-  resetXpProfile: () => Promise<void>;
+  resetXpProfile: (opts?: {
+    baselinePassiveXp?: number;
+    preserveCollections?: boolean;
+  }) => Promise<void>;
 }
 
 let xpPersistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -253,7 +299,7 @@ export const useXpStore = create<XpStoreState>((set, get) => ({
       streakShieldAutoProtect:
         typeof saved.streakShieldAutoProtect === 'boolean' ? saved.streakShieldAutoProtect : true,
       pinnedAchievementIds: Array.isArray(saved.pinnedAchievementIds)
-        ? saved.pinnedAchievementIds.filter((id): id is string => typeof id === 'string').slice(0, 6)
+        ? saved.pinnedAchievementIds.filter((id): id is string => typeof id === 'string').slice(0, 9)
         : [],
       seenUnlockedAchievementIds: Array.isArray(saved.seenUnlockedAchievementIds)
         ? saved.seenUnlockedAchievementIds.filter((id): id is string => typeof id === 'string')
@@ -271,6 +317,46 @@ export const useXpStore = create<XpStoreState>((set, get) => ({
         typeof saved.passportExportCount === 'number' ? Math.max(0, saved.passportExportCount) : 0,
       dataExportCount:
         typeof saved.dataExportCount === 'number' ? Math.max(0, saved.dataExportCount) : 0,
+      perkRanks:
+        saved.perkRanks && typeof saved.perkRanks === 'object' ? { ...saved.perkRanks } : {},
+      claimedBingoLines:
+        saved.claimedBingoLines && typeof saved.claimedBingoLines === 'object'
+          ? { ...saved.claimedBingoLines }
+          : {},
+      bingoBlackoutWeeks: Array.isArray(saved.bingoBlackoutWeeks)
+        ? saved.bingoBlackoutWeeks.filter((w): w is string => typeof w === 'string').slice(-52)
+        : [],
+      claimedBossWeeks:
+        saved.claimedBossWeeks && typeof saved.claimedBossWeeks === 'object'
+          ? { ...saved.claimedBossWeeks }
+          : {},
+      dailyGrailRolls:
+        saved.dailyGrailRolls && typeof saved.dailyGrailRolls === 'object'
+          ? { ...saved.dailyGrailRolls }
+          : {},
+      customMixtapes: Array.isArray(saved.customMixtapes) ? saved.customMixtapes.slice(0, 40) : [],
+      mixtapeCoverExports:
+        typeof saved.mixtapeCoverExports === 'number' ? Math.max(0, saved.mixtapeCoverExports) : 0,
+      barFinderSearches:
+        typeof saved.barFinderSearches === 'number' ? Math.max(0, saved.barFinderSearches) : 0,
+      barFinderJumps:
+        typeof saved.barFinderJumps === 'number' ? Math.max(0, saved.barFinderJumps) : 0,
+      ambientMinutes:
+        typeof saved.ambientMinutes === 'number' && Number.isFinite(saved.ambientMinutes)
+          ? Math.max(0, saved.ambientMinutes)
+          : 0,
+      ambientSessionsStarted:
+        typeof saved.ambientSessionsStarted === 'number'
+          ? Math.max(0, saved.ambientSessionsStarted)
+          : 0,
+      xpResetBaseline:
+        typeof saved.xpResetBaseline === 'number' && Number.isFinite(saved.xpResetBaseline)
+          ? Math.max(0, Math.round(saved.xpResetBaseline))
+          : 0,
+      progressionResetAt:
+        typeof saved.progressionResetAt === 'number' && Number.isFinite(saved.progressionResetAt)
+          ? saved.progressionResetAt
+          : null,
       hydrated: true,
       baselineInitialized: false,
     });
@@ -279,7 +365,7 @@ export const useXpStore = create<XpStoreState>((set, get) => ({
   persist: async () => {
     const s = get();
     const payload: XpProfileData = {
-      version: 2,
+      version: 3,
       claimedQuestIds: s.claimedQuestIds,
       xpLedger: s.xpLedger.slice(0, 200),
       topGrailIds: s.topGrailIds.slice(0, 5),
@@ -287,23 +373,36 @@ export const useXpStore = create<XpStoreState>((set, get) => ({
       dailyGoalRewardedDates: s.dailyGoalRewardedDates.slice(-60),
       collectorHandle: s.collectorHandle,
       prestigeLevel: s.prestigeLevel,
-      prestigeHistory: s.prestigeHistory.slice(0, 20),
+      prestigeHistory: s.prestigeHistory.slice(0, 30),
       equippedTitleId: s.equippedTitleId,
       equippedFrameId: s.equippedFrameId,
       equippedAuraId: s.equippedAuraId,
       dailyBoosterLastDateKey: s.dailyBoosterLastDateKey,
       dailyBoosterExpiresAt: s.dailyBoosterExpiresAt,
       bonusBoosterXp: s.bonusBoosterXp,
-      streakShieldDates: s.streakShieldDates.slice(-60),
+      streakShieldDates: s.streakShieldDates.slice(-90),
       streakShieldAutoProtect: s.streakShieldAutoProtect,
-      pinnedAchievementIds: s.pinnedAchievementIds.slice(0, 6),
-      seenUnlockedAchievementIds: s.seenUnlockedAchievementIds.slice(0, 300),
+      pinnedAchievementIds: s.pinnedAchievementIds.slice(0, 9),
+      seenUnlockedAchievementIds: s.seenUnlockedAchievementIds.slice(0, 400),
       lastCelebratedLevel: s.lastCelebratedLevel,
       arenaStats: s.arenaStats,
       savedTournaments: s.savedTournaments.slice(0, 50),
       savedTierLists: s.savedTierLists.slice(0, 20),
       passportExportCount: s.passportExportCount,
       dataExportCount: s.dataExportCount,
+      perkRanks: s.perkRanks,
+      claimedBingoLines: s.claimedBingoLines,
+      bingoBlackoutWeeks: s.bingoBlackoutWeeks.slice(-52),
+      claimedBossWeeks: s.claimedBossWeeks ?? {},
+      dailyGrailRolls: s.dailyGrailRolls,
+      customMixtapes: s.customMixtapes.slice(0, 40),
+      mixtapeCoverExports: s.mixtapeCoverExports,
+      barFinderSearches: s.barFinderSearches,
+      barFinderJumps: s.barFinderJumps,
+      ambientMinutes: Math.round(s.ambientMinutes * 10) / 10,
+      ambientSessionsStarted: s.ambientSessionsStarted,
+      xpResetBaseline: s.xpResetBaseline ?? 0,
+      progressionResetAt: s.progressionResetAt ?? null,
     };
     await vaultApi.storage.write('xp-profile', payload);
   },
@@ -350,9 +449,11 @@ export const useXpStore = create<XpStoreState>((set, get) => ({
     const state = get();
     if (state.claimedQuestIds[quest.id]) return false;
 
+    const perkMods = computeActivePerkModifiers(state.perkRanks);
+    const perkScaledXp = Math.round(quest.xpReward * perkMods.questBingoXpMult);
     const boosterActive = state.isDailyBoosterActive();
-    const bonusXp = boosterActive ? quest.xpReward : 0;
-    const totalShownXp = quest.xpReward + bonusXp;
+    const bonusXp = boosterActive ? perkScaledXp : 0;
+    const totalShownXp = perkScaledXp + bonusXp;
 
     const entry: XpLedgerEntry = {
       id: makeId('xpq'),
@@ -368,7 +469,7 @@ export const useXpStore = create<XpStoreState>((set, get) => ({
       claimedQuestIds: {
         ...s.claimedQuestIds,
         [quest.id]: {
-          xp: quest.xpReward,
+          xp: perkScaledXp,
           claimedAt: Date.now(),
           title: quest.title,
         },
@@ -383,7 +484,11 @@ export const useXpStore = create<XpStoreState>((set, get) => ({
           label: `Quest Claimed · ${quest.title}`,
           detail: quest.progressLabel,
           source: 'quest',
-          multiplierText: boosterActive ? '2x Overdrive' : undefined,
+          multiplierText: boosterActive
+            ? '2x Overdrive'
+            : perkMods.questBingoXpMult > 1
+              ? `+${Math.round((perkMods.questBingoXpMult - 1) * 100)}% Perk`
+              : undefined,
         },
       ],
     }));
@@ -485,6 +590,7 @@ export const useXpStore = create<XpStoreState>((set, get) => ({
 
   registerVerifiedPlayCombo: (nowMs = Date.now()) => {
     const s = get();
+    const perkMods = computeActivePerkModifiers(s.perkRanks);
     const expired =
       s.sessionLastPlayAt === null || nowMs - s.sessionLastPlayAt > SESSION_COMBO_TIMEOUT_MS;
     const nextCombo = expired ? 1 : s.sessionComboCount + 1;
@@ -494,7 +600,7 @@ export const useXpStore = create<XpStoreState>((set, get) => ({
     });
     return {
       comboCount: nextCombo,
-      comboMultiplier: computeSessionComboMultiplier(nextCombo),
+      comboMultiplier: computeSessionComboMultiplier(nextCombo, perkMods.sessionComboMaxMult),
       boosterActive: s.isDailyBoosterActive(nowMs),
     };
   },
@@ -510,26 +616,40 @@ export const useXpStore = create<XpStoreState>((set, get) => ({
     if (s.dailyBoosterLastDateKey === todayKey) {
       return false;
     }
-    const expiresAt = now.getTime() + DAILY_BOOSTER_DURATION_MS;
+    const perkMods = computeActivePerkModifiers(s.perkRanks);
+    const durationMin = perkMods.overdriveDurationMin;
+    const expiresAt = now.getTime() + durationMin * 60 * 1000;
     set({
       dailyBoosterLastDateKey: todayKey,
       dailyBoosterExpiresAt: expiresAt,
     });
-    get().logXpEvent('booster', 25, '2x XP Overdrive Activated', '30 min double XP boost active', {
-      addToBonusPool: 25,
-      multiplierText: '2.0x Active',
-    });
+    get().logXpEvent(
+      'booster',
+      25,
+      '2x XP Overdrive Activated',
+      `${durationMin} min double XP boost active`,
+      {
+        addToBonusPool: 25,
+        multiplierText: '2.0x Active',
+      }
+    );
     return true;
   },
 
   useStreakShieldForDate: (dateKey, dailyActivity, now = new Date()) => {
     const s = get();
-    const status = getStreakShieldStatus(dailyActivity, s.streakShieldDates, now);
+    const perkMods = computeActivePerkModifiers(s.perkRanks);
+    const status = getStreakShieldStatus(
+      dailyActivity,
+      s.streakShieldDates,
+      now,
+      perkMods.weeklyShieldCharges
+    );
     if (!status.availableThisWeek) return false;
     if (s.streakShieldDates.includes(dateKey)) return false;
 
     set((prev) => ({
-      streakShieldDates: [...prev.streakShieldDates, dateKey].slice(-60),
+      streakShieldDates: [...prev.streakShieldDates, dateKey].slice(-90),
     }));
     get().logXpEvent('curation', 30, 'Weekly Streak Shield Engaged', `Protected ${dateKey}`, {
       addToBonusPool: 30,
@@ -545,8 +665,8 @@ export const useXpStore = create<XpStoreState>((set, get) => ({
   ascendPrestige: (currentLevel, currentTotalXp) => {
     const s = get();
     if (s.prestigeLevel >= MAX_PRESTIGE_LEVEL) return false;
-    const reqLevel = Math.min(999, PRESTIGE_MIN_LEVEL + s.prestigeLevel * 50);
-    if (currentLevel < reqLevel) return false;
+    const reqLevel = getPrestigeLevelRequirement(s.prestigeLevel);
+    if (reqLevel === null || currentLevel < reqLevel) return false;
 
     const nextAscension = s.prestigeLevel + 1;
     const historyEntry = {
@@ -557,13 +677,13 @@ export const useXpStore = create<XpStoreState>((set, get) => ({
     };
     set((prev) => ({
       prestigeLevel: nextAscension,
-      prestigeHistory: [historyEntry, ...prev.prestigeHistory].slice(0, 20),
+      prestigeHistory: [historyEntry, ...prev.prestigeHistory].slice(0, 30),
     }));
     get().logXpEvent(
       'prestige',
       250,
       `999 Prestige Ascension ${PRESTIGE_ROMAN[nextAscension]}`,
-      `Permanent +${nextAscension * 10}% Vault XP Multiplier unlocked`,
+      `Permanent +${nextAscension * 10}% Vault XP Multiplier + 2 Perk Points unlocked`,
       { addToBonusPool: 250, multiplierText: `Ascension ${PRESTIGE_ROMAN[nextAscension]}` }
     );
     return true;
@@ -583,13 +703,15 @@ export const useXpStore = create<XpStoreState>((set, get) => ({
   },
 
   togglePinnedAchievement: (achievementId) => {
-    const current = get().pinnedAchievementIds;
+    const s = get();
+    const current = s.pinnedAchievementIds;
+    const maxSlots = computeActivePerkModifiers(s.perkRanks).pinnedTrophySlots;
     if (current.includes(achievementId)) {
       set({ pinnedAchievementIds: current.filter((id) => id !== achievementId) });
       scheduleXpPersist(() => get().persist());
       return 'unpinned';
     }
-    if (current.length >= 6) {
+    if (current.length >= maxSlots) {
       return 'full';
     }
     set({ pinnedAchievementIds: [...current, achievementId] });
@@ -601,8 +723,9 @@ export const useXpStore = create<XpStoreState>((set, get) => ({
     const s = get();
     const prev = s.arenaStats[mode] ?? createEmptyArenaModeStats();
     const isNewHighScore = score > prev.highScore;
+    const perkMods = computeActivePerkModifiers(s.perkRanks);
     const boosterActive = s.isDailyBoosterActive();
-    const cleanBaseXp = Math.max(10, Math.round(baseXp));
+    const cleanBaseXp = Math.max(10, Math.round(baseXp * perkMods.arenaXpMult));
     const bonusXp = boosterActive ? cleanBaseXp : 0;
     const earnedXp = cleanBaseXp + bonusXp;
 
@@ -636,7 +759,11 @@ export const useXpStore = create<XpStoreState>((set, get) => ({
       `${score} pts · ${combo}x best combo${isNewHighScore ? ' · New PB!' : ''}`,
       {
         addToBonusPool: bonusXp,
-        multiplierText: boosterActive ? '2x Overdrive' : undefined,
+        multiplierText: boosterActive
+          ? '2x Overdrive'
+          : perkMods.arenaXpMult > 1
+            ? `+${Math.round((perkMods.arenaXpMult - 1) * 100)}% Perk`
+            : undefined,
       }
     );
 
@@ -716,6 +843,258 @@ export const useXpStore = create<XpStoreState>((set, get) => ({
 
   recordDataExport: () => {
     set((s) => ({ dataExportCount: s.dataExportCount + 1 }));
+    scheduleXpPersist(() => get().persist());
+  },
+
+  investPerkPoint: (perkId, currentLevel) => {
+    const s = get();
+    const def = VAULT_PERK_DEFINITIONS.find((p) => p.id === perkId);
+    if (!def) return false;
+    const currentRank = Math.max(0, Math.floor(s.perkRanks[perkId] ?? 0));
+    if (currentRank >= def.maxRank) return false;
+
+    const totalPts = computeTotalPerkPoints(currentLevel, s.prestigeLevel);
+    const spentPts = computeSpentPerkPoints(s.perkRanks);
+    if (totalPts - spentPts < def.costPerRank) return false;
+
+    const nextRank = currentRank + 1;
+    set((prev) => ({
+      perkRanks: {
+        ...prev.perkRanks,
+        [perkId]: nextRank,
+      },
+    }));
+    get().logXpEvent(
+      'perk',
+      25,
+      `Perk Upgraded · ${def.name} (Rank ${nextRank}/${def.maxRank})`,
+      def.rankSummaries[nextRank - 1],
+      { addToBonusPool: 25 }
+    );
+    return true;
+  },
+
+  resetAllPerks: () => {
+    set((prev) => ({
+      perkRanks: {},
+      pinnedAchievementIds: prev.pinnedAchievementIds.slice(0, 6),
+    }));
+    scheduleXpPersist(() => get().persist());
+  },
+
+  claimBingoLine: (lineId, label, xpReward) => {
+    const s = get();
+    if (s.claimedBingoLines[lineId]) return false;
+    const boosterActive = s.isDailyBoosterActive();
+    const bonusXp = boosterActive ? xpReward : 0;
+    const totalShown = xpReward + bonusXp;
+    set((prev) => ({
+      claimedBingoLines: {
+        ...prev.claimedBingoLines,
+        [lineId]: { xp: xpReward, claimedAt: Date.now(), label },
+      },
+    }));
+    get().logXpEvent('bingo', totalShown, `Vault Bingo Line · ${label}`, '5-tile streak cleared', {
+      addToBonusPool: bonusXp,
+      multiplierText: boosterActive ? '2x Overdrive' : undefined,
+    });
+    return true;
+  },
+
+  claimBingoBlackout: (weekKey, xpReward) => {
+    const s = get();
+    if (s.bingoBlackoutWeeks.includes(weekKey)) return false;
+    const boosterActive = s.isDailyBoosterActive();
+    const bonusXp = boosterActive ? xpReward : 0;
+    set((prev) => ({
+      bingoBlackoutWeeks: [...prev.bingoBlackoutWeeks, weekKey].slice(-52),
+    }));
+    get().logXpEvent(
+      'bingo',
+      xpReward + bonusXp,
+      `Vault Bingo 5x5 Blackout (${weekKey})`,
+      'All 25 tiles completed!',
+      {
+        addToBonusPool: bonusXp,
+        multiplierText: boosterActive ? '2x Overdrive' : 'JACKPOT',
+      }
+    );
+    return true;
+  },
+
+  claimWeeklyBoss: (weekKey, title, xpReward) => {
+    const s = get();
+    const existing = s.claimedBossWeeks ?? {};
+    if (existing[weekKey]) return false;
+    const boosterActive = s.isDailyBoosterActive();
+    const bonusXp = boosterActive ? xpReward : 0;
+    set((prev) => ({
+      claimedBossWeeks: {
+        ...(prev.claimedBossWeeks ?? {}),
+        [weekKey]: { xp: xpReward, claimedAt: Date.now(), title },
+      },
+    }));
+    get().logXpEvent(
+      'bingo',
+      xpReward + bonusXp,
+      `Weekly Boss Slain · ${title}`,
+      `${weekKey} Milestone Cleared`,
+      {
+        addToBonusPool: bonusXp,
+        multiplierText: boosterActive ? '2x Overdrive' : 'BOSS CLEAR',
+      }
+    );
+    return true;
+  },
+
+  rollDailyGrail: (tracks, trackPlays, now = new Date()) => {
+    const dateKey = getLocalDateKey(now);
+    const s = get();
+    const existing = s.dailyGrailRolls[dateKey];
+    if (existing) return existing;
+
+    const recentIds = Object.values(s.dailyGrailRolls)
+      .slice(-14)
+      .map((r) => r.trackId);
+    const picked = selectDailyGrailTrack(tracks, trackPlays, dateKey, recentIds);
+    if (!picked) return null;
+
+    const record: DailyGrailRollRecord = {
+      dateKey,
+      trackId: picked.id,
+      trackTitle: picked.title,
+      eraCode: picked.eraCode ?? null,
+      rolledAt: Date.now(),
+      completedAt: null,
+      xpAwarded: 0,
+    };
+    set((prev) => ({
+      dailyGrailRolls: {
+        ...prev.dailyGrailRolls,
+        [dateKey]: record,
+      },
+    }));
+    scheduleXpPersist(() => get().persist());
+    return record;
+  },
+
+  completeDailyGrailIfMatched: (trackId, now = new Date()) => {
+    const dateKey = getLocalDateKey(now);
+    const s = get();
+    const rec = s.dailyGrailRolls[dateKey];
+    if (!rec || rec.completedAt !== null || rec.trackId !== trackId) return false;
+
+    const perkMods = computeActivePerkModifiers(s.perkRanks);
+    const baseXp = Math.round(DAILY_GRAIL_BASE_XP * perkMods.grailMixtapeXpMult);
+    const boosterActive = s.isDailyBoosterActive();
+    const bonusXp = boosterActive ? baseXp : 0;
+
+    set((prev) => ({
+      dailyGrailRolls: {
+        ...prev.dailyGrailRolls,
+        [dateKey]: {
+          ...rec,
+          completedAt: Date.now(),
+          xpAwarded: baseXp + bonusXp,
+        },
+      },
+    }));
+    get().logXpEvent(
+      'daily-grail',
+      baseXp + bonusXp,
+      `Daily Grail Discovered · ${rec.trackTitle}`,
+      '70%+ verified discovery spin',
+      {
+        addToBonusPool: bonusXp,
+        multiplierText: boosterActive ? '2x Overdrive' : undefined,
+      }
+    );
+    return true;
+  },
+
+  saveCustomMixtape: (input) => {
+    const s = get();
+    const existing = input.id ? s.customMixtapes.find((m) => m.id === input.id) : null;
+    const nowTs = Date.now();
+    const saved: CustomMixtape = {
+      id: existing?.id ?? makeId('tape'),
+      title: input.title.trim() || 'Untitled 999 Tape',
+      subtitle: input.subtitle.trim(),
+      eraTag: input.eraTag.trim() || 'CUSTOM',
+      yearLabel: input.yearLabel.trim() || String(new Date().getFullYear()),
+      trackIds: [...input.trackIds],
+      sideBSplitIndex: input.sideBSplitIndex,
+      template: input.template,
+      accentColor: input.accentColor,
+      secondaryColor: input.secondaryColor,
+      parentalAdvisory: Boolean(input.parentalAdvisory),
+      customCoverDataUrl: input.customCoverDataUrl ?? existing?.customCoverDataUrl ?? null,
+      createdAt: existing?.createdAt ?? nowTs,
+      updatedAt: nowTs,
+    };
+    const nextList = existing
+      ? s.customMixtapes.map((m) => (m.id === saved.id ? saved : m))
+      : [saved, ...s.customMixtapes].slice(0, 40);
+    set({ customMixtapes: nextList });
+
+    if (!existing) {
+      const perkMods = computeActivePerkModifiers(s.perkRanks);
+      const baseXp = Math.round(85 * perkMods.grailMixtapeXpMult);
+      const boosterActive = s.isDailyBoosterActive();
+      const bonusXp = boosterActive ? baseXp : 0;
+      get().logXpEvent(
+        'mixtape',
+        baseXp + bonusXp,
+        `Custom Mixtape Built · ${saved.title}`,
+        `${saved.trackIds.length} tracks sequenced`,
+        {
+          addToBonusPool: bonusXp,
+          multiplierText: boosterActive ? '2x Overdrive' : undefined,
+        }
+      );
+    } else {
+      scheduleXpPersist(() => get().persist());
+    }
+    return saved;
+  },
+
+  deleteCustomMixtape: (id) => {
+    set((s) => ({
+      customMixtapes: s.customMixtapes.filter((m) => m.id !== id),
+    }));
+    scheduleXpPersist(() => get().persist());
+  },
+
+  recordMixtapeCoverExport: () => {
+    const s = get();
+    const perkMods = computeActivePerkModifiers(s.perkRanks);
+    const baseXp = Math.round(40 * perkMods.grailMixtapeXpMult);
+    set((prev) => ({ mixtapeCoverExports: prev.mixtapeCoverExports + 1 }));
+    get().logXpEvent('mixtape', baseXp, 'Mixtape Artwork Exported', 'High-res PNG saved', {
+      silentToast: false,
+    });
+  },
+
+  recordBarFinderSearch: () => {
+    set((s) => ({ barFinderSearches: s.barFinderSearches + 1 }));
+    scheduleXpPersist(() => get().persist());
+  },
+
+  recordBarFinderJump: () => {
+    set((s) => ({ barFinderJumps: s.barFinderJumps + 1 }));
+    get().logXpEvent('bar-finder', 12, 'Bar Finder Timestamp Jump', 'Jumped directly to lyric line', {
+      silentToast: true,
+    });
+  },
+
+  recordAmbientSessionStart: () => {
+    set((s) => ({ ambientSessionsStarted: s.ambientSessionsStarted + 1 }));
+    scheduleXpPersist(() => get().persist());
+  },
+
+  addAmbientMinutes: (minutes) => {
+    if (!Number.isFinite(minutes) || minutes <= 0) return;
+    set((s) => ({ ambientMinutes: s.ambientMinutes + minutes }));
     scheduleXpPersist(() => get().persist());
   },
 
@@ -818,10 +1197,22 @@ export const useXpStore = create<XpStoreState>((set, get) => ({
 
   dismissLevelUpBanner: () => set({ levelUpBanner: null }),
 
-  resetXpProfile: async () => {
+  resetXpProfile: async (opts) => {
+    const prev = get();
+    const keepCollections = Boolean(opts?.preserveCollections);
+    const baselinePassiveXp = Math.max(0, Math.round(opts?.baselinePassiveXp ?? 0));
     set({
       ...EMPTY_XP_PROFILE,
+      collectorHandle: keepCollections ? prev.collectorHandle : EMPTY_XP_PROFILE.collectorHandle,
+      topGrailIds: keepCollections ? prev.topGrailIds : [],
+      savedQuotes: keepCollections ? prev.savedQuotes : [],
+      customMixtapes: keepCollections ? prev.customMixtapes : [],
+      savedTournaments: keepCollections ? prev.savedTournaments : [],
+      savedTierLists: keepCollections ? prev.savedTierLists : [],
       arenaStats: createEmptyArenaStats(),
+      xpResetBaseline: baselinePassiveXp,
+      progressionResetAt: Date.now(),
+      lastCelebratedLevel: 1,
       sessionComboCount: 0,
       sessionLastPlayAt: null,
       liveXpToasts: [],

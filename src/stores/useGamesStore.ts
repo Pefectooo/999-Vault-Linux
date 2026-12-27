@@ -86,6 +86,7 @@ interface GamesState {
   getDailyRecord: (dateKey: string, mode: GameModeId) => DailyGameRecord | null;
   recordRoundResult: (input: RecordRoundInput) => ModeGameStats;
   resetModeStats: (mode: GameModeId) => void;
+  resetAllGameStats: () => Promise<void>;
 }
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -242,5 +243,18 @@ export const useGamesStore = create<GamesState>((set, get) => ({
       },
     }));
     schedulePersist(get);
+  },
+
+  resetAllGameStats: async () => {
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    const fresh = createInitialPayload();
+    set({
+      stats: fresh.stats,
+      dailyRecords: {},
+    });
+    await vaultApi.storage.write('games', fresh);
   },
 }));

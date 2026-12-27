@@ -1,8 +1,9 @@
 import { create } from 'zustand';
 import { vaultApi } from '../utils/vaultBridge';
 import { computeListeningStreaks, getLocalDateKey, getStreakShieldStatus } from '../utils/statsHelpers';
-import { computeStreakMultiplier } from '../utils/xpEngine';
+import { computeActivePerkModifiers, computeStreakMultiplier } from '../utils/xpEngine';
 import { useXpStore } from './useXpStore';
+import { useGamesStore } from './useGamesStore';
 import type { AudioTrack, ListeningStats } from '../types';
 
 interface StatsState extends ListeningStats {
@@ -14,7 +15,7 @@ interface StatsState extends ListeningStats {
   recordTrackOpened: (trackId: string) => void;
   recordListeningTick: (deltaSeconds: number, trackId: string | null, eraCode: string | null) => void;
   recordVerifiedPlay: (track: AudioTrack) => void;
-  resetStats: () => Promise<void>;
+  resetStats: (opts?: { passiveBaselineXp?: number }) => Promise<void>;
 }
 
 let statsPersistTimer: number | null = null;
@@ -169,11 +170,20 @@ export const useStatsStore = create<StatsState>((set, get) => ({
 
     // Auto-engage Weekly Streak Shield if yesterday was a single missed gap
     if (xpState.streakShieldAutoProtect) {
-      const shieldStatus = getStreakShieldStatus(dailyAct, xpState.streakShieldDates);
+      const { weeklyShieldCharges } = computeActivePerkModifiers(xpState.perkRanks);
+      const shieldStatus = getStreakShieldStatus(
+        dailyAct,
+        xpState.streakShieldDates,
+        new Date(),
+        weeklyShieldCharges
+      );
       if (shieldStatus.availableThisWeek && shieldStatus.yesterdayNeedsShield) {
         xpState.useStreakShieldForDate(shieldStatus.yesterdayKey, dailyAct);
       }
     }
+
+    // Complete today's Daily Grail Roll automatically if this track matches
+    xpState.completeDailyGrailIfMatched(track.id);
 
     const { currentStreak } = computeListeningStreaks(
       dailyAct,
@@ -208,8 +218,15 @@ export const useStatsStore = create<StatsState>((set, get) => ({
     scheduleStatsPersist(() => get().persist());
   },
 
-  resetStats: async () => {
+  resetStats: async (opts) => {
     set({ ...EMPTY });
-    await get().persist();
+    await Promise.all([
+      get().persist(),
+      useGamesStore.getState().resetAllGameStats(),
+      useXpStore.getState().resetXpProfile({
+        baselinePassiveXp: opts?.passiveBaselineXp ?? 0,
+        preserveCollections: true,
+      }),
+    ]);
   },
 }));

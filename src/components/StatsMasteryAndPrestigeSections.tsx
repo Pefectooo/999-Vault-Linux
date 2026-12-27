@@ -8,7 +8,9 @@ import {
   Layers,
   Lock,
   Pin,
+  RotateCcw,
   Shield,
+  Sliders,
   Sparkles,
   Trophy,
   X,
@@ -20,14 +22,19 @@ import { formatMinutes } from '../utils/format';
 import { getStreakShieldStatus } from '../utils/statsHelpers';
 import { ACHIEVEMENT_RARITY_META } from '../utils/achievements';
 import {
+  computeActivePerkModifiers,
   computeSessionComboMultiplier,
+  computeSpentPerkPoints,
+  computeTotalPerkPoints,
   isUnlockableEarned,
   MAX_PRESTIGE_LEVEL,
   PRESTIGE_ROMAN,
+  VAULT_PERK_DEFINITIONS,
   VAULT_UNLOCKABLE_AURAS,
   VAULT_UNLOCKABLE_FRAMES,
   VAULT_UNLOCKABLE_TITLES,
   type EraMasteryInfo,
+  type ProducerMasteryInfo,
   type SeasonalRankInfo,
   type UnifiedXpSummary,
 } from '../utils/xpEngine';
@@ -51,11 +58,13 @@ export const ActiveBuffsAndShieldSection: React.FC<{
   const sessionComboCount = useXpStore((s) => s.sessionComboCount);
   const streakShieldDates = useXpStore((s) => s.streakShieldDates);
   const streakShieldAutoProtect = useXpStore((s) => s.streakShieldAutoProtect);
+  const perkRanks = useXpStore((s) => s.perkRanks);
   const useStreakShieldForDate = useXpStore((s) => s.useStreakShieldForDate);
   const setStreakShieldAutoProtect = useXpStore((s) => s.setStreakShieldAutoProtect);
   const pushToast = useUIStore((s) => s.pushToast);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const perkMods = useMemo(() => computeActivePerkModifiers(perkRanks), [perkRanks]);
 
   const boosterRemainingMs =
     typeof dailyBoosterExpiresAt === 'number' ? Math.max(0, dailyBoosterExpiresAt - nowMs) : 0;
@@ -73,17 +82,27 @@ export const ActiveBuffsAndShieldSection: React.FC<{
   }, [nowMs]);
 
   const boosterUsedToday = dailyBoosterLastDateKey === todayKey;
-  const comboMult = computeSessionComboMultiplier(sessionComboCount);
+  const comboMult = computeSessionComboMultiplier(sessionComboCount, perkMods.sessionComboMaxMult);
   const shieldStatus = useMemo(
-    () => getStreakShieldStatus(dailyActivity, streakShieldDates, new Date(nowMs)),
-    [dailyActivity, streakShieldDates, nowMs]
+    () =>
+      getStreakShieldStatus(
+        dailyActivity,
+        streakShieldDates,
+        new Date(nowMs),
+        perkMods.weeklyShieldCharges
+      ),
+    [dailyActivity, streakShieldDates, nowMs, perkMods.weeklyShieldCharges]
   );
 
   const handleActivateBooster = () => {
     const ok = activateDailyBooster(new Date());
     if (ok) {
       setNowMs(Date.now());
-      pushToast('2x XP Overdrive Active', '30 minutes of double XP across plays, quests, and Arena.', 'success');
+      pushToast(
+        '2x XP Overdrive Active',
+        `${perkMods.overdriveDurationMin} minutes of double XP across plays, quests, and Arena.`,
+        'success'
+      );
     }
   };
 
@@ -119,10 +138,10 @@ export const ActiveBuffsAndShieldSection: React.FC<{
 
         <p className="text-[11px] text-[var(--text-muted)] leading-snug">
           {boosterActive
-            ? 'Double XP active for 30 min on verified plays, quests, Arena, and brackets.'
+            ? `Double XP active for ${perkMods.overdriveDurationMin} min on verified plays, quests, Arena, and brackets.`
             : boosterUsedToday
               ? 'Daily overdrive already spent today. Recharges at midnight.'
-              : 'Activate once per day for 30 minutes of 2x XP across the Vault.'}
+              : `Activate once per day for ${perkMods.overdriveDurationMin} minutes of 2x XP across the Vault.`}
         </p>
 
         <button
@@ -140,7 +159,7 @@ export const ActiveBuffsAndShieldSection: React.FC<{
             ? `2x Overdrive Running · ${formatCountdown(boosterRemainingMs)}`
             : boosterUsedToday
               ? 'Available Tomorrow'
-              : 'Activate 2x Overdrive (30m)'}
+              : `Activate 2x Overdrive (${perkMods.overdriveDurationMin}m)`}
         </button>
       </div>
 
@@ -164,14 +183,14 @@ export const ActiveBuffsAndShieldSection: React.FC<{
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-[10.5px] font-mono text-[var(--text-muted)] tabular-nums">
             <span>{sessionComboCount} verified play{sessionComboCount === 1 ? '' : 's'} this session</span>
-            <span>Max 1.35x at 10+</span>
+            <span>Max {perkMods.sessionComboMaxMult.toFixed(2)}x at 10+</span>
           </div>
           <div className="grid grid-cols-4 gap-1">
             {[
               { req: 1, label: '1.0x' },
               { req: 3, label: '1.1x' },
               { req: 6, label: '1.2x' },
-              { req: 10, label: '1.35x' },
+              { req: 10, label: `${perkMods.sessionComboMaxMult.toFixed(2)}x` },
             ].map((step) => {
               const reached = sessionComboCount >= step.req;
               return (
@@ -212,16 +231,18 @@ export const ActiveBuffsAndShieldSection: React.FC<{
               shieldStatus.availableThisWeek ? 'text-sky-400' : 'text-emerald-400'
             }`}
           >
-            {shieldStatus.availableThisWeek ? '1 / 1 Ready' : 'Protected'}
+            {shieldStatus.availableThisWeek
+              ? `${shieldStatus.remainingThisWeek} / ${shieldStatus.maxPerWeek} Ready`
+              : 'Protected'}
           </span>
         </div>
 
         <p className="text-[11px] text-[var(--text-muted)] leading-snug">
           {shieldStatus.yesterdayNeedsShield && shieldStatus.availableThisWeek
-            ? `Gap detected on ${shieldStatus.yesterdayKey}. Engage your weekly shield to bridge your streak.`
+            ? `Gap detected on ${shieldStatus.yesterdayKey}. Engage a weekly shield to bridge your streak.`
             : shieldStatus.usedDateThisWeek
               ? `Shield bridged ${shieldStatus.usedDateThisWeek} this week · ${shieldStatus.protectedCount} total saves.`
-              : `Protects 1 missed day per ISO week · ${shieldStatus.protectedCount} all-time save${shieldStatus.protectedCount === 1 ? '' : 's'}.`}
+              : `Protects up to ${shieldStatus.maxPerWeek} missed day${shieldStatus.maxPerWeek === 1 ? '' : 's'} per ISO week · ${shieldStatus.protectedCount} all-time save${shieldStatus.protectedCount === 1 ? '' : 's'}.`}
         </p>
 
         <div className="flex items-center justify-between gap-2">
@@ -264,10 +285,13 @@ export const PrestigeSeasonalAndPinnedSection: React.FC<{
 }> = ({ xpSummary, seasonalRank, achievements }) => {
   const ascendPrestige = useXpStore((s) => s.ascendPrestige);
   const pinnedAchievementIds = useXpStore((s) => s.pinnedAchievementIds);
+  const perkRanks = useXpStore((s) => s.perkRanks);
   const togglePinnedAchievement = useXpStore((s) => s.togglePinnedAchievement);
   const pushToast = useUIStore((s) => s.pushToast);
 
   const [confirmAscend, setConfirmAscend] = useState(false);
+  const perkMods = useMemo(() => computeActivePerkModifiers(perkRanks), [perkRanks]);
+  const maxSlots = perkMods.pinnedTrophySlots;
 
   const achById = useMemo(() => new Map(achievements.map((a) => [a.id, a])), [achievements]);
   const pinnedTrophies = useMemo(
@@ -275,8 +299,8 @@ export const PrestigeSeasonalAndPinnedSection: React.FC<{
       pinnedAchievementIds
         .map((id) => achById.get(id))
         .filter((a): a is VaultAchievement => Boolean(a && a.unlocked))
-        .slice(0, 6),
-    [pinnedAchievementIds, achById]
+        .slice(0, maxSlots),
+    [pinnedAchievementIds, achById, maxSlots]
   );
 
   const nextRoman =
@@ -344,9 +368,9 @@ export const PrestigeSeasonalAndPinnedSection: React.FC<{
             </div>
             <p className="text-[11px] text-[var(--text-muted)] font-mono tabular-nums">
               {xpSummary.nextAscensionLevelReq === null
-                ? 'Maximum Ascension X achieved · Permanent 2.00x Vault XP multiplier active.'
+                ? 'Maximum Ascension XX achieved · Permanent 3.00x Vault XP multiplier active.'
                 : xpSummary.canAscend
-                  ? `Eligible for Ascension ${nextRoman} (+10% permanent XP & exclusive Prestige cosmetics).`
+                  ? `Eligible for Ascension ${nextRoman} (+10% permanent XP, +2 Perk Points & Prestige cosmetics).`
                   : `Reach Level ${xpSummary.nextAscensionLevelReq} to unlock Ascension ${nextRoman} (Current: Lv. ${xpSummary.levelInfo.level}).`}
             </p>
           </div>
@@ -443,16 +467,16 @@ export const PrestigeSeasonalAndPinnedSection: React.FC<{
               <span>Pinned Trophy Showcase</span>
             </h2>
             <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-              Display up to 6 unlocked achievements on your profile and Collector Passport PNG. Pin any unlocked badge in the Trophy Room below.
+              Display up to {maxSlots} unlocked achievements on your profile and Collector Passport PNG. Pin any unlocked badge in the Trophy Room below.
             </p>
           </div>
           <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
-            {pinnedTrophies.length} / 6 pinned
+            {pinnedTrophies.length} / {maxSlots} pinned
           </span>
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-          {Array.from({ length: 6 }, (_, idx) => {
+          {Array.from({ length: maxSlots }, (_, idx) => {
             const ach = pinnedTrophies[idx];
             if (!ach) {
               return (
@@ -532,7 +556,7 @@ export const EraMasteryGridSection: React.FC<{
             <span>12-Era Mastery Progression</span>
           </h2>
           <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-            Dedicated Levels 1–50 and Emblems per Juice WRLD era from verified listening, exploration, and grails. Click any era to open Tracker.
+            Dedicated Levels 1–100 and Emblems per Juice WRLD era from verified listening, exploration, and grails. Click any era to open Tracker.
           </p>
         </div>
 
@@ -753,6 +777,276 @@ export const UnlockablesWardrobeSection: React.FC<{
           );
         })}
       </div>
+    </section>
+  );
+};
+
+// ── 5. COLLECTOR PERK TREE (REAL PASSIVE VAULT MODIFIERS) ────────────────────
+
+const PERK_BRANCH_LABELS: Record<'xp-boost' | 'streak-defense' | 'collector-craft', string> = {
+  'xp-boost': 'XP & Momentum',
+  'streak-defense': 'Streak Defense',
+  'collector-craft': 'Collector Craft',
+};
+
+export const CollectorPerkTreeSection: React.FC<{
+  currentLevel: number;
+  prestigeLevel: number;
+}> = ({ currentLevel, prestigeLevel }) => {
+  const perkRanks = useXpStore((s) => s.perkRanks);
+  const investPerkPoint = useXpStore((s) => s.investPerkPoint);
+  const resetAllPerks = useXpStore((s) => s.resetAllPerks);
+  const pushToast = useUIStore((s) => s.pushToast);
+
+  const totalPoints = computeTotalPerkPoints(currentLevel, prestigeLevel);
+  const spentPoints = computeSpentPerkPoints(perkRanks);
+  const availablePoints = Math.max(0, totalPoints - spentPoints);
+
+  const handleInvest = (perkId: (typeof VAULT_PERK_DEFINITIONS)[number]['id'], name: string) => {
+    const ok = investPerkPoint(perkId, currentLevel);
+    if (ok) {
+      pushToast('Perk Upgraded', `${name} ranked up and active across 999 Vault.`, 'success');
+    }
+  };
+
+  return (
+    <section className="vault-glass rounded-2xl border p-5 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white flex items-center gap-2">
+            <Sparkles size={14} style={{ color: 'var(--accent)' }} />
+            <span>Collector Perk Tree</span>
+          </h2>
+          <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+            Earn 1 Perk Point every 10 Vault Levels + 2 per Prestige Ascension. Free unlimited respec.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-3">
+          <div className="text-right font-mono tabular-nums">
+            <div className="text-sm font-black text-white">
+              {availablePoints} <span className="text-xs font-normal text-[var(--text-muted)]">Available</span>
+            </div>
+            <div className="text-[10px] text-[var(--text-muted)]">
+              {spentPoints} / {totalPoints} pts spent
+            </div>
+          </div>
+          {spentPoints > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                resetAllPerks();
+                pushToast('Perks Respecced', 'All Collector Perk Points refunded.', 'info');
+              }}
+              className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-white/[0.06] hover:bg-white/[0.12] text-[var(--text-secondary)] hover:text-white border border-white/[0.1] flex items-center gap-1.5 transition"
+            >
+              <RotateCcw size={12} />
+              Reset Perks
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+        {VAULT_PERK_DEFINITIONS.map((perk) => {
+          const rank = Math.max(0, Math.min(perk.maxRank, Math.floor(perkRanks[perk.id] ?? 0)));
+          const maxed = rank >= perk.maxRank;
+          const canAfford = !maxed && availablePoints >= perk.costPerRank;
+          const currentSummary = rank > 0 ? perk.rankSummaries[rank - 1] : 'Not active yet';
+          const nextSummary = !maxed ? perk.rankSummaries[rank] : 'Max rank active';
+
+          return (
+            <div
+              key={perk.id}
+              className="rounded-xl bg-white/[0.03] border border-white/[0.08] p-3.5 flex flex-col justify-between gap-3"
+              style={rank > 0 ? { borderColor: `${perk.accent}55` } : undefined}
+            >
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[9.5px] font-mono uppercase tracking-wider text-[var(--text-muted)]">
+                    {PERK_BRANCH_LABELS[perk.branch]}
+                  </span>
+                  <span className="text-[10.5px] font-mono font-bold tabular-nums" style={{ color: perk.accent }}>
+                    Rank {rank}/{perk.maxRank}
+                  </span>
+                </div>
+
+                <div className="text-xs font-bold text-white">{perk.name}</div>
+                <p className="text-[11px] text-[var(--text-muted)] leading-snug">{perk.description}</p>
+
+                {/* Rank pips */}
+                <div className="flex items-center gap-1 pt-1">
+                  {Array.from({ length: perk.maxRank }, (_, i) => (
+                    <div
+                      key={i}
+                      className="h-1.5 flex-1 rounded-full"
+                      style={{
+                        background: i < rank ? perk.accent : 'rgba(255,255,255,0.1)',
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2 pt-2 border-t border-white/[0.06]">
+                <div className="text-[10.5px] font-mono text-white/85 truncate">
+                  {rank > 0 ? currentSummary : `Next: ${nextSummary}`}
+                </div>
+                <button
+                  type="button"
+                  disabled={!canAfford}
+                  onClick={() => handleInvest(perk.id, perk.name)}
+                  className={`w-full py-1.5 px-2.5 rounded-lg text-[11px] font-bold transition ${
+                    maxed
+                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 cursor-default'
+                      : canAfford
+                        ? 'text-white hover:brightness-110'
+                        : 'bg-white/[0.04] text-[var(--text-muted)] border border-white/[0.07] cursor-not-allowed'
+                  }`}
+                  style={canAfford ? { background: perk.accent, color: '#09090d' } : undefined}
+                >
+                  {maxed
+                    ? 'Maxed Out'
+                    : `Upgrade (${perk.costPerRank} pt${perk.costPerRank > 1 ? 's' : ''})`}
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+};
+
+// ── 6. PRODUCER MASTERY GRID (LEVELS 1..100 PER PRODUCER) ────────────────────
+
+export const ProducerMasteryGridSection: React.FC<{
+  producerMastery: ProducerMasteryInfo[];
+}> = ({ producerMastery }) => {
+  const openTrackerWithFilter = useUIStore((s) => s.openTrackerWithFilter);
+  const [sortBy, setSortBy] = useState<'level' | 'tracks'>('level');
+  const [showAll, setShowAll] = useState(false);
+
+  const sorted = useMemo(() => {
+    if (sortBy === 'tracks') {
+      return [...producerMastery].sort((a, b) => b.ownedTracks - a.ownedTracks || b.producerXp - a.producerXp);
+    }
+    return producerMastery;
+  }, [producerMastery, sortBy]);
+
+  const visible = showAll ? sorted : sorted.slice(0, 12);
+
+  if (producerMastery.length === 0) return null;
+
+  return (
+    <section className="vault-glass rounded-2xl border p-5 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-sm font-bold uppercase tracking-[0.12em] text-white flex items-center gap-2">
+            <Sliders size={14} style={{ color: 'var(--accent)' }} />
+            <span>Producer Mastery Progression</span>
+          </h2>
+          <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+            Dedicated Levels 1–100 per Juice WRLD collaborator (Nick Mira, DT, Metro Boomin, Maxlord, etc.). Click any producer to inspect their catalog.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-3">
+          <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
+            {producerMastery.length} producers tracked
+          </span>
+          <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-white/[0.05] border border-[var(--border-subtle)]">
+            <button
+              type="button"
+              onClick={() => setSortBy('level')}
+              className={`px-2.5 py-1 rounded-md text-[10.5px] font-semibold transition ${
+                sortBy === 'level' ? 'bg-white text-black' : 'text-[var(--text-secondary)] hover:text-white'
+              }`}
+            >
+              By Mastery
+            </button>
+            <button
+              type="button"
+              onClick={() => setSortBy('tracks')}
+              className={`px-2.5 py-1 rounded-md text-[10.5px] font-semibold transition ${
+                sortBy === 'tracks' ? 'bg-white text-black' : 'text-[var(--text-secondary)] hover:text-white'
+              }`}
+            >
+              Most Tracks
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        {visible.map((item) => (
+          <button
+            key={item.producerKey}
+            type="button"
+            onClick={() =>
+              openTrackerWithFilter({
+                kind: 'producer',
+                label: `Producer: ${item.producerName}`,
+                value: item.producerName,
+                sortMode: 'oldest-recorded',
+              })
+            }
+            className="group text-left rounded-xl bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.07] p-3.5 space-y-2.5 transition cursor-pointer"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-white truncate flex items-center gap-1 group-hover:text-[var(--accent)] transition">
+                  <span className="truncate">{item.producerName}</span>
+                  <ArrowUpRight size={11} className="opacity-0 group-hover:opacity-100 shrink-0" />
+                </div>
+                <div className="text-[10px] font-mono mt-0.5 truncate" style={{ color: item.emblemColor }}>
+                  {item.emblemTitle} · {item.totalPlays.toLocaleString()} plays
+                </div>
+              </div>
+              <div className="text-right font-mono shrink-0">
+                <div className="text-sm font-black tabular-nums leading-none" style={{ color: item.accent }}>
+                  LV {item.level}
+                </div>
+                <div className="text-[9.5px] text-[var(--text-muted)] tabular-nums mt-0.5">
+                  {item.producerXp.toLocaleString()} XP
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
+                <div
+                  className="h-full rounded-full transition-all"
+                  style={{
+                    width: `${Math.max(item.producerXp > 0 ? 4 : 0, item.progressPct)}%`,
+                    background: item.accent,
+                  }}
+                />
+              </div>
+              <div className="flex items-center justify-between text-[10px] font-mono text-[var(--text-muted)] tabular-nums">
+                <span>
+                  {item.uniquePlayedTracks}/{item.ownedTracks} explored ({item.coveragePct}%)
+                </span>
+                <span>
+                  {item.listeningSeconds > 0 ? formatMinutes(item.listeningSeconds) : '0m'}
+                </span>
+              </div>
+            </div>
+          </button>
+        ))}
+      </div>
+
+      {sorted.length > 12 && (
+        <div className="flex justify-center pt-1">
+          <button
+            type="button"
+            onClick={() => setShowAll((v) => !v)}
+            className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-white/[0.05] hover:bg-white/[0.1] text-white/85 border border-white/[0.08] transition"
+          >
+            {showAll ? 'Show Top 12 Producers' : `Show All ${sorted.length} Producers`}
+          </button>
+        </div>
+      )}
     </section>
   );
 };

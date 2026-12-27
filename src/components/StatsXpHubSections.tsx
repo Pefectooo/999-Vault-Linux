@@ -38,10 +38,12 @@ import type {
   XpLedgerEntry,
 } from '../types';
 import {
+  DAILY_QUEST_POOL_SIZE,
   PRESTIGE_ROMAN,
   VAULT_UNLOCKABLE_AURAS,
   VAULT_UNLOCKABLE_FRAMES,
   VAULT_UNLOCKABLE_TITLES,
+  WEEKLY_QUEST_POOL_SIZE,
   type PeriodComparisonsResult,
   type PeriodMetricDelta,
   type PersonalRecordsSummary,
@@ -184,8 +186,8 @@ export const VaultXpHubSection: React.FC<{
               </span>
             </div>
             <div className="text-[11px] font-mono text-[var(--text-muted)] mt-1 tabular-nums">
-              {levelInfo.level >= 999
-                ? 'Maximum Vault Level 999 Reached'
+              {levelInfo.level >= 2500
+                ? 'Maximum Vault Level 2,500 Reached'
                 : `${levelInfo.xpIntoLevel.toLocaleString()} / ${levelInfo.xpSpanForLevel.toLocaleString()} XP · ${xpToNext.toLocaleString()} XP to Level ${levelInfo.level + 1}`}
               {levelInfo.nextRankTitle && levelInfo.nextRankLevel
                 ? ` · Next rank: ${levelInfo.nextRankTitle} (Lv. ${levelInfo.nextRankLevel})`
@@ -400,7 +402,7 @@ export const QuestsChallengesSection: React.FC<{
             <span>Daily Quests &amp; Weekly Challenges</span>
           </h2>
           <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-            Refreshes automatically each day and ISO week · Claim completed challenges for bonus Collector XP.
+            Rotating {DAILY_QUEST_POOL_SIZE}-quest Daily &amp; {WEEKLY_QUEST_POOL_SIZE}-challenge Weekly decks with zero back-to-back repeats · Claim completed tasks for Collector XP.
           </p>
         </div>
         <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">

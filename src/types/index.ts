@@ -348,7 +348,7 @@ export type SidebarLayout = 'expanded' | 'compact' | 'floating';
 export type BackgroundColorSource = 'adaptive' | 'custom';
 export type RightSidebarTab = 'lyrics' | 'now-playing' | 'info' | 'up-next';
 export type QualityFilter = 'ALL' | 'lossless' | '320k' | 'low';
-export type SleepTimerMode = 'off' | 'minutes' | 'end-of-track';
+export type SleepTimerMode = 'off' | 'minutes' | 'end-of-track' | 'end-of-queue';
 
 export interface TrackerCreditFilter {
   kind:
@@ -889,6 +889,8 @@ export type ActiveView =
   | 'radio'
   | 'games'
   | 'grail-arena'
+  | 'mixtapes'
+  | 'bar-finder'
   | 'vault-map'
   | 'stems-vault'
   | 'mashup'
@@ -1192,6 +1194,9 @@ export type AchievementCategory =
   | 'arena'
   | 'mastery'
   | 'social'
+  | 'mixtapes'
+  | 'discovery'
+  | 'producers'
   | 'secret';
 
 export type AchievementTier = 'bronze' | 'silver' | 'gold' | 'diamond' | 'legendary';
@@ -1239,6 +1244,12 @@ export type XpEventSource =
   | 'booster'
   | 'prestige'
   | 'era-mastery'
+  | 'mixtape'
+  | 'bar-finder'
+  | 'ambient'
+  | 'bingo'
+  | 'daily-grail'
+  | 'perk'
   | 'trophy';
 
 export interface XpLedgerEntry {
@@ -1362,6 +1373,78 @@ export interface LevelUpCelebration {
   prestigeLevel: number;
 }
 
+export type VaultPerkId =
+  | 'extended-overdrive'
+  | 'reinforced-shield'
+  | 'combo-mastery'
+  | 'quest-broker'
+  | 'arena-prodigy'
+  | 'trophy-gallery'
+  | 'grail-scout'
+  | 'mastery-scholar';
+
+export interface VaultPerkDefinition {
+  id: VaultPerkId;
+  name: string;
+  branch: 'xp-boost' | 'streak-defense' | 'collector-craft';
+  description: string;
+  maxRank: number;
+  costPerRank: number;
+  rankSummaries: string[];
+  accent: string;
+}
+
+export type MixtapeCoverTemplate =
+  | 'obsidian-vinyl'
+  | 'editorial-999'
+  | 'collage-grid'
+  | 'gradient-grain'
+  | 'cassette-jcard';
+
+export interface CustomMixtape {
+  id: string;
+  title: string;
+  subtitle: string;
+  eraTag: string;
+  yearLabel: string;
+  trackIds: string[];
+  /** Index where Side B starts (null = single continuous tape) */
+  sideBSplitIndex: number | null;
+  template: MixtapeCoverTemplate;
+  accentColor: string;
+  secondaryColor: string;
+  parentalAdvisory: boolean;
+  customCoverDataUrl?: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DailyGrailRollRecord {
+  dateKey: string;
+  trackId: string;
+  trackTitle: string;
+  eraCode: string | null;
+  rolledAt: number;
+  completedAt: number | null;
+  xpAwarded: number;
+}
+
+export type AmbientChannelId =
+  | 'midnight-rain'
+  | 'vinyl-crackle'
+  | 'highway-cabin'
+  | 'tape-hiss'
+  | 'fireplace'
+  | 'city-hum';
+
+export interface AmbientLayerState {
+  id: AmbientChannelId;
+  label: string;
+  subtitle: string;
+  volume: number; // 0..1
+  muted: boolean;
+}
+
 export interface XpProfileData {
   version: number;
   claimedQuestIds: Record<string, { xp: number; claimedAt: number; title?: string }>;
@@ -1389,4 +1472,20 @@ export interface XpProfileData {
   savedTierLists: SavedTierList[];
   passportExportCount: number;
   dataExportCount: number;
+  // v3 endgame & studio expansion fields
+  perkRanks: Partial<Record<VaultPerkId, number>>;
+  claimedBingoLines: Record<string, { xp: number; claimedAt: number; label: string }>;
+  bingoBlackoutWeeks: string[];
+  claimedBossWeeks?: Record<string, { xp: number; claimedAt: number; title: string }>;
+  dailyGrailRolls: Record<string, DailyGrailRollRecord>;
+  customMixtapes: CustomMixtape[];
+  mixtapeCoverExports: number;
+  barFinderSearches: number;
+  barFinderJumps: number;
+  ambientMinutes: number;
+  ambientSessionsStarted: number;
+  /** Passive XP snapshot subtracted after a full Stats & Level reset so level starts cleanly at LVL 1 */
+  xpResetBaseline?: number;
+  /** Timestamp of last Stats & Progression reset to zero out prior-today quest/quote progress */
+  progressionResetAt?: number | null;
 }

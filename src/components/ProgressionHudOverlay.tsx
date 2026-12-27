@@ -11,7 +11,13 @@ import {
   computeVaultAchievements,
   summarizeVaultAchievements,
 } from '../utils/achievements';
-import { computeUnifiedXpSummary, PRESTIGE_ROMAN } from '../utils/xpEngine';
+import {
+  computeActivePerkModifiers,
+  computeEraMasteryList,
+  computeProducerMasteryList,
+  computeUnifiedXpSummary,
+  PRESTIGE_ROMAN,
+} from '../utils/xpEngine';
 
 function playSoftProgressionChime(kind: 'trophy' | 'levelup'): void {
   try {
@@ -62,6 +68,7 @@ export const ProgressionHudOverlay: React.FC = () => {
   const statusPlays = useStatsStore((s) => s.statusPlays);
   const dailyActivity = useStatsStore((s) => s.dailyActivity);
   const verifiedPlayLog = useStatsStore((s) => s.verifiedPlayLog);
+  const trackSeconds = useStatsStore((s) => s.trackSeconds);
   const dailyGoalMinutes = useStatsStore((s) => s.dailyGoalMinutes);
   const statsHydrated = useStatsStore((s) => s.hydrated);
 
@@ -79,6 +86,18 @@ export const ProgressionHudOverlay: React.FC = () => {
   const pinnedAchievementIds = useXpStore((s) => s.pinnedAchievementIds);
   const passportExportCount = useXpStore((s) => s.passportExportCount);
   const dataExportCount = useXpStore((s) => s.dataExportCount);
+  const perkRanks = useXpStore((s) => s.perkRanks);
+  const claimedBingoLines = useXpStore((s) => s.claimedBingoLines);
+  const claimedBossWeeks = useXpStore((s) => s.claimedBossWeeks ?? {});
+  const bingoBlackoutWeeks = useXpStore((s) => s.bingoBlackoutWeeks);
+  const dailyGrailRolls = useXpStore((s) => s.dailyGrailRolls);
+  const customMixtapes = useXpStore((s) => s.customMixtapes);
+  const mixtapeCoverExports = useXpStore((s) => s.mixtapeCoverExports);
+  const barFinderSearches = useXpStore((s) => s.barFinderSearches);
+  const barFinderJumps = useXpStore((s) => s.barFinderJumps);
+  const ambientMinutes = useXpStore((s) => s.ambientMinutes);
+  const ambientSessionsStarted = useXpStore((s) => s.ambientSessionsStarted);
+  const xpResetBaseline = useXpStore((s) => s.xpResetBaseline ?? 0);
 
   const liveXpToasts = useXpStore((s) => s.liveXpToasts);
   const trophyUnlockToasts = useXpStore((s) => s.trophyUnlockToasts);
@@ -93,6 +112,26 @@ export const ProgressionHudOverlay: React.FC = () => {
   const allHydrated = libHydrated && statsHydrated && gamesHydrated && xpHydrated;
 
   const { achievements, xpSummary } = useMemo(() => {
+    const perkMods = computeActivePerkModifiers(perkRanks);
+    const eraMasteryList = computeEraMasteryList({
+      tracks,
+      eraSeconds,
+      trackPlays,
+      topGrailIds,
+      masteryXpMult: perkMods.masteryXpMult,
+    });
+    const producerMasteryList = computeProducerMasteryList({
+      tracks,
+      trackPlays,
+      trackSeconds,
+      producerPlays,
+      masteryXpMult: perkMods.masteryXpMult,
+    });
+    const dailyGrailsCompletedCount = Object.values(dailyGrailRolls).filter(
+      (g) => g.completedAt !== null
+    ).length;
+    const mixtapeTracksTotal = customMixtapes.reduce((s, m) => s + m.trackIds.length, 0);
+
     const achs = computeVaultAchievements(
       {
         totalSeconds,
@@ -124,6 +163,19 @@ export const ProgressionHudOverlay: React.FC = () => {
         pinnedAchievementsCount: pinnedAchievementIds.length,
         passportExportCount,
         dataExportCount,
+        eraMasteryList,
+        producerMasteryList,
+        customMixtapesCount: customMixtapes.length,
+        mixtapeCoverExports,
+        mixtapeTracksTotal,
+        barFinderSearches,
+        barFinderJumps,
+        ambientMinutes,
+        ambientSessionsStarted,
+        bingoLinesClaimedCount: Object.keys(claimedBingoLines).length,
+        bingoBlackoutWeeksCount: bingoBlackoutWeeks.length,
+        dailyGrailsCompletedCount,
+        perkRanksInvested: perkMods.totalRanksInvested,
       }
     );
     const achSummary = summarizeVaultAchievements(achs);
@@ -143,12 +195,23 @@ export const ProgressionHudOverlay: React.FC = () => {
       bonusBoosterXp,
       prestigeLevel,
       shieldedDates: streakShieldDates,
+      claimedBingoLines,
+      claimedBossWeeks,
+      bingoBlackoutWeeksCount: bingoBlackoutWeeks.length,
+      dailyGrailsCompletedCount,
+      customMixtapesCount: customMixtapes.length,
+      mixtapeCoverExports,
+      barFinderJumps,
+      ambientMinutes,
+      perkRanks,
+      xpResetBaseline,
     });
     return { achievements: achs, xpSummary: xp };
   }, [
     totalSeconds,
     totalPlays,
     trackPlays,
+    trackSeconds,
     eraSeconds,
     dailyActivity,
     verifiedPlayLog,
@@ -172,6 +235,18 @@ export const ProgressionHudOverlay: React.FC = () => {
     passportExportCount,
     dataExportCount,
     bonusBoosterXp,
+    perkRanks,
+    claimedBingoLines,
+    claimedBossWeeks,
+    bingoBlackoutWeeks,
+    dailyGrailRolls,
+    customMixtapes,
+    mixtapeCoverExports,
+    barFinderSearches,
+    barFinderJumps,
+    ambientMinutes,
+    ambientSessionsStarted,
+    xpResetBaseline,
   ]);
 
   useEffect(() => {

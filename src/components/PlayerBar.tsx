@@ -20,13 +20,14 @@ import {
   Scissors,
   MoreHorizontal,
   Square,
+  CloudRain,
 } from 'lucide-react';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { useEqStore } from '../stores/useEqStore';
 import { useThemeStore } from '../stores/useThemeStore';
 import { useUIStore } from '../stores/useUIStore';
-import { vaultApi } from '../utils/vaultBridge';
+import { useAmbientStore } from '../stores/useAmbientStore';
 import { getEraAccent } from '../constants/eras';
 import { TrackCover } from './TrackCover';
 import { WaveformSeekbar } from './WaveformSeekbar';
@@ -79,9 +80,12 @@ export const PlayerBar: React.FC = () => {
   const queueOpen = useUIStore((s) => s.queueOpen);
   const setQueueOpen = useUIStore((s) => s.setQueueOpen);
   const setEqModalOpen = useUIStore((s) => s.setEqModalOpen);
-  const setMiniPlayerOpen = useUIStore((s) => s.setMiniPlayerOpen);
-  const pushToast = useUIStore((s) => s.pushToast);
+  const floatingMiniPlayerOpen = useUIStore((s) => s.floatingMiniPlayerOpen);
+  const toggleFloatingMiniPlayer = useUIStore((s) => s.toggleFloatingMiniPlayer);
   const pushHudToast = useUIStore((s) => s.pushHudToast);
+
+  const ambientActive = useAmbientStore((s) => s.enabled);
+  const setAmbientModalOpen = useAmbientStore((s) => s.setModalOpen);
 
   const [toolsOpen, setToolsOpen] = useState(false);
   const toolsRef = useRef<HTMLDivElement | null>(null);
@@ -102,23 +106,22 @@ export const PlayerBar: React.FC = () => {
     studioFx.nightcoreEnabled ||
     studioFx.lofiEnabled;
   const overflowToolsActive =
-    studioFxActive || eqEnabled || cinemaOpen || stopAfterCurrentTrack || autoMixEnabled || sleepTimerMode !== 'off';
+    studioFxActive ||
+    eqEnabled ||
+    cinemaOpen ||
+    stopAfterCurrentTrack ||
+    autoMixEnabled ||
+    ambientActive ||
+    sleepTimerMode !== 'off';
 
   const eraAccent = getEraAccent(track?.eraCode);
   const dock = getPlayerDockAppearance(playerDockStyle, false);
   const ultraSlim = dock.isUltraSlim;
   const edgePct = duration > 0 ? Math.max(0, Math.min(100, (currentTime / duration) * 100)) : 0;
 
-  const handleToggleMini = async () => {
+  const handleToggleMini = () => {
     setToolsOpen(false);
-    const opened = await vaultApi.mini.toggle();
-    if (opened) {
-      setMiniPlayerOpen(true);
-    } else if (!vaultApi.isElectron) {
-      pushToast('Mini-Player', 'The floating mini-player runs in the native Linux Electron app.', 'info');
-    } else {
-      setMiniPlayerOpen(false);
-    }
+    toggleFloatingMiniPlayer();
   };
 
   return (
@@ -365,6 +368,20 @@ export const PlayerBar: React.FC = () => {
                   type="button"
                   onClick={() => {
                     setToolsOpen(false);
+                    setAmbientModalOpen(true);
+                  }}
+                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs text-white/85 hover:bg-white/[0.08] transition"
+                >
+                  <span className="flex items-center gap-2">
+                    <CloudRain size={14} style={ambientActive ? { color: 'var(--accent)' } : undefined} />
+                    Ambient Soundscape Lab
+                  </span>
+                  {ambientActive && <span className="text-[10px] text-emerald-400 font-semibold">ON</span>}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsOpen(false);
                     setStudioFxOpen(true);
                   }}
                   className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs text-white/85 hover:bg-white/[0.08] transition"
@@ -478,12 +495,25 @@ export const PlayerBar: React.FC = () => {
 
           <span className="h-4 w-px bg-white/10 mx-0.5 shrink-0" aria-hidden="true" />
 
-          <VaultTooltip label="Floating Mini-Player">
+          <VaultTooltip label="Ambient Soundscape Lab">
             <button
               type="button"
-              onClick={() => void handleToggleMini()}
-              className="h-8 w-8 inline-flex items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-white hover:bg-white/[0.08] transition shrink-0"
-              aria-label="Mini-Player"
+              onClick={() => setAmbientModalOpen(true)}
+              className="hidden lg:inline-flex h-8 w-8 items-center justify-center rounded-lg hover:bg-white/[0.08] transition shrink-0"
+              style={{ color: ambientActive ? 'var(--accent)' : 'var(--text-muted)' }}
+              aria-label="Ambient Soundscape Lab"
+            >
+              <CloudRain size={15} />
+            </button>
+          </VaultTooltip>
+
+          <VaultTooltip label="Floating Compact Mini-Player">
+            <button
+              type="button"
+              onClick={handleToggleMini}
+              className="h-8 w-8 inline-flex items-center justify-center rounded-lg hover:bg-white/[0.08] transition shrink-0"
+              style={{ color: floatingMiniPlayerOpen ? 'var(--accent)' : 'var(--text-muted)' }}
+              aria-label="Floating Compact Mini-Player"
             >
               <PictureInPicture2 size={15} />
             </button>

@@ -64,6 +64,10 @@ import { ContextMenu } from './components/ContextMenu';
 import { CommandSearchModal } from './components/CommandSearchModal';
 import { GeniusDrawer } from './components/GeniusDrawer';
 import { MiniPlayer } from './components/MiniPlayer';
+import { MixtapeBuilderView } from './components/MixtapeBuilderView';
+import { BarFinderView } from './components/BarFinderView';
+import { AmbientLabModal } from './components/AmbientLabModal';
+import { FloatingMiniPlayerOverlay } from './components/FloatingMiniPlayerOverlay';
 
 const HudToastPill: React.FC = () => {
   const hud = useUIStore((s) => s.hudToast);
@@ -356,6 +360,8 @@ const MainWorkspace: React.FC = () => {
           {activeView === 'radio' && <RadioView />}
           {activeView === 'games' && <GamesView />}
           {activeView === 'grail-arena' && <GrailArenaView />}
+          {activeView === 'mixtapes' && <MixtapeBuilderView />}
+          {activeView === 'bar-finder' && <BarFinderView />}
           {activeView === 'playlist' && <PlaylistView />}
           {activeView === 'song-info' && <SongInfoView />}
           {activeView === 'stats' && <StatsView />}
@@ -394,6 +400,8 @@ const MainWorkspace: React.FC = () => {
       <HudToastPill />
       <ToastStack />
       <ProgressionHudOverlay />
+      <AmbientLabModal />
+      <FloatingMiniPlayerOverlay />
 
       {showSplash && <SplashScreen onFinish={dismissSplash} />}
     </div>

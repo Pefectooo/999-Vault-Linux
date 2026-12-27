@@ -101,20 +101,47 @@ import {
   restoreUnshuffledQueueIds,
 } from '../utils/queueHelpers';
 import {
+  computeActivePerkModifiers,
   computeActiveQuests,
   computeEraMasteryList,
   computeLevelFromXp,
   computePeriodComparisons,
   computePersonalRecords,
   computePrestigeMultiplier,
+  computeProducerMasteryList,
   computeSeasonalRankInfo,
   computeSessionComboMultiplier,
+  computeSpentPerkPoints,
   computeStreakMultiplier,
+  computeTotalPerkPoints,
   computeUnifiedXpSummary,
+  DAILY_QUEST_POOL_SIZE,
+  ERA_MASTERY_MAX_LEVEL,
   getNewlyUnlockedItemsBetweenLevels,
+  getPrestigeLevelRequirement,
+  MAX_PRESTIGE_LEVEL,
+  MAX_VAULT_LEVEL,
+  PRODUCER_MASTERY_MAX_LEVEL,
+  WEEKLY_QUEST_POOL_SIZE,
   xpRequiredForEraMasteryLevel,
   xpRequiredForLevel,
+  xpRequiredForProducerMasteryLevel,
 } from '../utils/xpEngine';
+import {
+  BINGO_LINE_BASE_XP,
+  BINGO_TILE_POOL_SIZE,
+  evaluateWeeklyVaultBingo,
+  selectDailyGrailTrack,
+  WEEKLY_BOSS_BASE_XP,
+  WEEKLY_BOSS_POOL_SIZE,
+} from '../utils/vaultBingoEngine';
+import { reorderMixtapeTracks } from '../utils/mixtapeCanvas';
+import { buildVaultConstellationGraph } from '../utils/vaultConstellation';
+import {
+  computeLyricConcordance,
+  highlightBarQuerySegments,
+  searchAllLyricsHits,
+} from '../utils/lyricSearch';
 import {
   buildEraClashQuestions,
   buildLyricFillQuestion,
@@ -133,6 +160,7 @@ import {
   escapeCsvCell,
 } from '../utils/statsExport';
 import { useXpStore } from '../stores/useXpStore';
+import { useStatsStore } from '../stores/useStatsStore';
 import { sortPlaylistTracks } from '../utils/playlistSort';
 import {
   DEFAULT_SMART_FILTER,
@@ -3363,9 +3391,9 @@ describe('Daily listening goals & 999 Vault achievements', () => {
         },
       }
     );
-    expect(achievements.length).toBe(136);
-    expect(new Set(achievements.map((a) => a.id)).size).toBe(136);
-    expect(achievements.filter((a) => a.secret).length).toBe(25);
+    expect(achievements.length).toBeGreaterThanOrEqual(200);
+    expect(new Set(achievements.map((a) => a.id)).size).toBe(achievements.length);
+    expect(achievements.filter((a) => a.secret).length).toBeGreaterThanOrEqual(40);
     expect(achievements.find((a) => a.id === 'first-verified-play')?.unlocked).toBe(true);
     expect(achievements.find((a) => a.id === 'century-club')?.unlocked).toBe(true);
     expect(achievements.find((a) => a.id === 'ten-hours')?.unlocked).toBe(true);
@@ -3378,9 +3406,9 @@ describe('Daily listening goals & 999 Vault achievements', () => {
     expect(achievements.find((a) => a.id === 'club-999')?.unlocked).toBe(false);
 
     const summary = summarizeVaultAchievements(achievements);
-    expect(summary.total).toBe(136);
-    expect(summary.byCategory.secret.total).toBe(25);
-    expect(Object.keys(summary.byCategory)).toHaveLength(10);
+    expect(summary.total).toBe(achievements.length);
+    expect(summary.byCategory.secret.total).toBeGreaterThanOrEqual(40);
+    expect(Object.keys(summary.byCategory)).toHaveLength(13);
     expect(Object.keys(summary.byRarity)).toHaveLength(6);
     expect(summary.unlocked).toBeGreaterThanOrEqual(10);
     expect(summary.earnedPoints).toBeGreaterThan(0);
@@ -3790,7 +3818,7 @@ describe('Major Update v2: Streak Shield, Prestige, Era Mastery, Vault Arena, Gr
       tracks
     );
     const achCsv = buildAchievementsCsv(achs);
-    expect(achCsv.split('\r\n').length).toBe(137); // header + 136 achievements
+    expect(achCsv.split('\r\n').length).toBe(achs.length + 1); // header + all achievements
 
     const summary = summarizeVaultAchievements(achs);
     const xpSummary = computeUnifiedXpSummary({
@@ -3814,7 +3842,7 @@ describe('Major Update v2: Streak Shield, Prestige, Era Mastery, Vault Arena, Gr
     });
     const parsed = JSON.parse(json) as { collectorHandle: string; trophies: { total: number } };
     expect(parsed.collectorHandle).toBe('Test999');
-    expect(parsed.trophies.total).toBe(136);
+    expect(parsed.trophies.total).toBe(achs.length);
   });
 
   it('handles useXpStore v2 booster, shield, Arena/Bracket/TierList rewards, 6-pin cap, and silent-baseline notifications', () => {
@@ -3880,4 +3908,544 @@ describe('Major Update v2: Streak Shield, Prestige, Era Mastery, Vault Arena, Gr
     expect(useXpStore.getState().levelUpBanner?.toLevel).toBeGreaterThan(1);
   });
 });
+
+describe('Major Update v3 — Levels 2500, Prestige XX, Collector Perks, Producer Mastery, Weekly Bingo & Bar Finder', () => {
+  it('supports continuous Level 1..2500 XP curve and Prestige I..XX scaling up to 3.00x', () => {
+    expect(MAX_VAULT_LEVEL).toBe(2500);
+    expect(MAX_PRESTIGE_LEVEL).toBe(20);
+    expect(computePrestigeMultiplier(20)).toBe(3);
+    expect(getPrestigeLevelRequirement(0)).toBe(100);
+    expect(getPrestigeLevelRequirement(19)).toBeGreaterThan(1000);
+    expect(getPrestigeLevelRequirement(20)).toBeNull();
+
+    // Monotonicity across the Lv 999 -> 1000 -> 2500 boundary
+    const xp999 = xpRequiredForLevel(999);
+    const xp1000 = xpRequiredForLevel(1000);
+    const xp2500 = xpRequiredForLevel(2500);
+    expect(xp1000).toBeGreaterThan(xp999);
+    expect(xp2500).toBeGreaterThan(xp1000);
+
+    expect(computeLevelFromXp(xp999).level).toBe(999);
+    expect(computeLevelFromXp(xp1000).level).toBe(1000);
+    expect(computeLevelFromXp(xp2500 + 999_999).level).toBe(2500);
+  });
+
+  it('computes Collector Perk Tree point budgets and active passive modifiers', () => {
+    expect(computeTotalPerkPoints(50, 2)).toBe(9); // 5 from level + 4 from prestige
+    const ranks = {
+      'extended-overdrive': 2,
+      'reinforced-shield': 2,
+      'trophy-gallery': 3,
+      'mastery-scholar': 2,
+    };
+    expect(computeSpentPerkPoints(ranks)).toBe(2 + 4 + 3 + 2);
+    const mods = computeActivePerkModifiers(ranks);
+    expect(mods.overdriveDurationMin).toBe(50);
+    expect(mods.weeklyShieldCharges).toBe(3);
+    expect(mods.pinnedTrophySlots).toBe(9);
+    expect(mods.masteryXpMult).toBe(1.2);
+  });
+
+  it('supports Era Mastery Lv 100 and Producer Mastery Lv 100 progression', () => {
+    expect(ERA_MASTERY_MAX_LEVEL).toBe(100);
+    expect(PRODUCER_MASTERY_MAX_LEVEL).toBe(100);
+    expect(xpRequiredForEraMasteryLevel(100)).toBeGreaterThan(xpRequiredForEraMasteryLevel(50));
+    expect(xpRequiredForProducerMasteryLevel(100)).toBeGreaterThan(xpRequiredForProducerMasteryLevel(50));
+
+    const tracks = [
+      makeTrack({
+        id: 'pm1',
+        title: 'Lucid Dreams',
+        producers: [{ name: 'Nick Mira' }, { name: 'DT' }],
+        isFavorite: true,
+        rating: 5,
+      }),
+      makeTrack({
+        id: 'pm2',
+        title: 'Robbery',
+        producers: [{ name: 'Nick Mira' }],
+      }),
+    ];
+    const list = computeProducerMasteryList({
+      tracks,
+      trackPlays: { pm1: 30, pm2: 12 },
+      trackSeconds: { pm1: 7200, pm2: 2400 },
+      producerPlays: { 'Nick Mira': 42, DT: 30 },
+      masteryXpMult: 1.2,
+    });
+    expect(list.length).toBe(2);
+    expect(list[0]!.producerName).toBe('Nick Mira');
+    expect(list[0]!.level).toBeGreaterThan(3);
+    expect(list[0]!.ownedTracks).toBe(2);
+    expect(list[0]!.coveragePct).toBe(100);
+  });
+
+  it('evaluates deterministic Weekly 5x5 Vault Bingo board and prioritizes unheard Daily Grail tracks', () => {
+    const tUnheard = makeTrack({ id: 'g-unheard', title: 'Forgotten Cut', eraCode: 'JW3' });
+    const tPlayed = makeTrack({ id: 'g-played', title: 'Top Cut', eraCode: 'DRFL' });
+
+    const picked = selectDailyGrailTrack([tUnheard, tPlayed], { 'g-played': 40 }, '2026-12-27');
+    expect(picked?.id).toBe('g-unheard');
+
+    const now = new Date(2026, 11, 27, 15, 0, 0);
+    const boardA = evaluateWeeklyVaultBingo({
+      tracks: [tUnheard, tPlayed],
+      verifiedPlayLog: [],
+      dailyActivity: {},
+      now,
+    });
+    const boardB = evaluateWeeklyVaultBingo({
+      tracks: [tUnheard, tPlayed],
+      verifiedPlayLog: [],
+      dailyActivity: {},
+      now,
+    });
+    expect(boardA.tiles).toHaveLength(25);
+    expect(boardA.tiles[12]!.isFree).toBe(true);
+    expect(boardA.tiles[12]!.completed).toBe(true);
+    expect(boardA.lines).toHaveLength(12);
+    expect(boardA.tiles.map((t) => t.id)).toEqual(boardB.tiles.map((t) => t.id));
+  });
+
+  it('extracts multi-hit Bar Finder results across phrase, all-words, rhyme modes and builds concordance', () => {
+    const lrc = [
+      '[00:10.00] I still see your shadows in my room',
+      '[00:14.50] Cannot take back the love that I gave you',
+      '[00:22.00] Dancing with my shadows underneath the moon',
+      '[00:26.00] Pouring out my heartbreak in the midnight gloom',
+    ].join('\n');
+
+    const phraseHits = searchAllLyricsHits(lrc, 'shadows', 'phrase');
+    expect(phraseHits).toHaveLength(2);
+    expect(phraseHits[0]!.startMs).toBe(10000);
+    expect(phraseHits[1]!.startMs).toBe(22000);
+
+    const allWordHits = searchAllLyricsHits(lrc, 'moon shadows', 'all-words');
+    expect(allWordHits).toHaveLength(1);
+    expect(allWordHits[0]!.matchedLine).toContain('moon');
+
+    const rhymeHits = searchAllLyricsHits(lrc, 'room', 'rhyme');
+    expect(rhymeHits.length).toBeGreaterThanOrEqual(2); // room + gloom
+
+    const concordance = computeLyricConcordance([{ trackId: 't1', rawLrc: lrc }], 10);
+    expect(concordance.some((c) => c.word === 'shadows' && c.count === 2)).toBe(true);
+
+    const segs = highlightBarQuerySegments('I still see your shadows in my room', 'shadows', 'phrase');
+    expect(segs.some((s) => s.highlight && s.text.toLowerCase() === 'shadows')).toBe(true);
+  });
+});
+
+describe('Expanded Non-Repeating Quests & Full Stats/Level/Quests Reset', () => {
+  it('deals 72 unique Daily Quests across 24 consecutive days and 51 unique Weekly Challenges across 17 consecutive weeks with zero repeats', () => {
+    expect(DAILY_QUEST_POOL_SIZE).toBe(72);
+    expect(WEEKLY_QUEST_POOL_SIZE).toBe(51);
+
+    // Pick a clean cycle start aligned to epoch day % 24 === 0
+    const msPerDay = 86_400_000;
+    const baseEpochDay = 20_592; // 20592 % 24 === 0
+    const seenDailyTitles = new Set<string>();
+    for (let offset = 0; offset < 24; offset++) {
+      const dayDate = new Date((baseEpochDay + offset) * msPerDay + 12 * 3600 * 1000);
+      const quests = computeActiveQuests({
+        verifiedPlayLog: [],
+        dailyActivity: {},
+        dailyGoalMinutes: 30,
+        now: dayDate,
+      });
+      const daily = quests.filter((q) => q.cadence === 'daily');
+      expect(daily).toHaveLength(3);
+      for (const q of daily) {
+        expect(seenDailyTitles.has(q.title)).toBe(false);
+        seenDailyTitles.add(q.title);
+      }
+    }
+    expect(seenDailyTitles.size).toBe(72);
+
+    // 17 consecutive ISO weeks aligned to a 17-week cycle boundary produce 51 unique titles with ZERO repeats
+    const startMonday = new Date(2026, 0, 5, 12, 0, 0);
+    let cycleStartDate = new Date(startMonday.getTime());
+    for (let w = 0; w < 17; w++) {
+      const candidate = new Date(startMonday.getTime() + w * 7 * msPerDay);
+      const monUtc = Date.UTC(candidate.getFullYear(), candidate.getMonth(), candidate.getDate());
+      const isoWeekIndex = Math.floor(monUtc / (7 * msPerDay));
+      if (isoWeekIndex % 17 === 0) {
+        cycleStartDate = candidate;
+        break;
+      }
+    }
+
+    const seenWeeklyTitles = new Set<string>();
+    for (let w = 0; w < 17; w++) {
+      const weekDate = new Date(cycleStartDate.getTime() + w * 7 * msPerDay);
+      const quests = computeActiveQuests({
+        verifiedPlayLog: [],
+        dailyActivity: {},
+        dailyGoalMinutes: 30,
+        now: weekDate,
+      });
+      const weekly = quests.filter((q) => q.cadence === 'weekly');
+      expect(weekly).toHaveLength(3);
+      for (const q of weekly) {
+        expect(seenWeeklyTitles.has(q.title)).toBe(false);
+        seenWeeklyTitles.add(q.title);
+      }
+    }
+    expect(seenWeeklyTitles.size).toBe(51);
+  });
+
+  it('resets listening stats, Vault Level (to LVL 1 / 0 XP), Vaultle stats, and completed/claimed quests while preserving saved collections', async () => {
+    const now = new Date(2026, 4, 15, 15, 0, 0);
+    const localTracks = [
+      makeTrack({ id: 'rst-1', title: 'Rental', eraCode: 'DRFL', lossless: true, hasSyncedLyrics: true, isFavorite: true }),
+      makeTrack({ id: 'rst-2', title: 'Lucid Dreams', eraCode: 'GBGR', lossless: true }),
+    ];
+
+    useStatsStore.setState({
+      hydrated: true,
+      totalSeconds: 18_000,
+      totalPlays: 42,
+      trackPlays: { 'rst-1': 30, 'rst-2': 12 },
+      trackSeconds: { 'rst-1': 12_000, 'rst-2': 6_000 },
+      eraSeconds: { DRFL: 12_000, GBGR: 6_000 },
+      producerPlays: { 'Nick Mira': 42 },
+      statusPlays: { leaked: 30, released: 12 },
+      dailyActivity: { '2026-05-15': { seconds: 3600, plays: 10 } },
+      recentTrackIds: ['rst-1', 'rst-2'],
+      verifiedPlayLog: [
+        { id: 'vp1', trackId: 'rst-1', title: 'Rental', artist: 'Juice WRLD', eraCode: 'DRFL', playedAt: now.getTime() - 10_000, durationSec: 220 },
+      ],
+    });
+
+    useGamesStore.setState({
+      dailyRecords: {
+        'audio:2026-05-15': {
+          mode: 'audio',
+          dateKey: '2026-05-15',
+          completedAt: now.getTime(),
+          won: true,
+          attemptsUsed: 1,
+          maxAttempts: 5,
+          guesses: [],
+          targetSong: {
+            id: 's1',
+            catalogId: null,
+            localTrackId: 'rst-1',
+            title: 'Rental',
+            altTitles: [],
+            eraCode: 'DRFL',
+            eraName: 'Death Race For Love',
+            status: 'leaked',
+            recordedDateText: null,
+            previewedDateText: null,
+            producers: [],
+            coverUrl: null,
+          },
+          shareText: '999 Vaultle 1/5',
+        },
+      },
+    });
+
+    useXpStore.setState({
+      hydrated: true,
+      claimedQuestIds: { 'daily:2026-05-15:q1': { xp: 100, claimedAt: now.getTime(), title: 'Daily Rotation' } },
+      xpLedger: [{ id: 'x1', timestamp: now.getTime(), source: 'quest', label: 'Daily Quest', xp: 200 }],
+      prestigeLevel: 3,
+      perkRanks: { 'extended-overdrive': 2 },
+      bonusBoosterXp: 500,
+      claimedBingoLines: { '2026-W20:row-0': { xp: 250, claimedAt: now.getTime(), label: 'Row 1' } },
+      dailyGrailRolls: {
+        '2026-05-15': {
+          dateKey: '2026-05-15',
+          trackId: 'rst-1',
+          trackTitle: 'Rental',
+          eraCode: 'DRFL',
+          rolledAt: now.getTime() - 5000,
+          completedAt: now.getTime() - 1000,
+          xpAwarded: 180,
+        },
+      },
+      savedQuotes: [
+        {
+          id: 'quote-keep',
+          trackId: 'rst-1',
+          title: 'Rental',
+          artist: 'Juice WRLD',
+          eraCode: 'DRFL',
+          lines: ['Preserved quote'],
+          timestampMs: 12_000,
+          accentColor: '#f59e0b',
+          aspect: 'square',
+          createdAt: now.getTime() - 20_000,
+        },
+      ],
+      topGrailIds: ['rst-1'],
+    });
+
+    // Compute passive baseline XP from remaining local tracks & preserved collections
+    const passiveAch = computeVaultAchievements(
+      {
+        totalSeconds: 0,
+        totalPlays: 0,
+        trackPlays: {},
+        eraSeconds: {},
+        producerPlays: {},
+        statusPlays: {},
+        dailyActivity: {},
+        verifiedPlayLog: [],
+      },
+      localTracks,
+      { savedQuotesCount: 1, topGrailIds: ['rst-1'] }
+    );
+    const passiveSummary = computeUnifiedXpSummary({
+      stats: { totalSeconds: 0, totalPlays: 0, dailyActivity: {} },
+      tracks: localTracks,
+      playlists: [],
+      achievementsEarnedPoints: summarizeVaultAchievements(passiveAch).earnedPoints,
+      dailyGoalMinutes: 30,
+      savedQuotesCount: 1,
+    });
+
+    await useStatsStore.getState().resetStats({ passiveBaselineXp: passiveSummary.totalXp });
+
+    // 1. Listening stats cleared
+    expect(useStatsStore.getState().totalSeconds).toBe(0);
+    expect(useStatsStore.getState().totalPlays).toBe(0);
+    expect(useStatsStore.getState().verifiedPlayLog).toHaveLength(0);
+
+    // 2. Games stats cleared
+    expect(Object.keys(useGamesStore.getState().dailyRecords)).toHaveLength(0);
+
+    // 3. XP profile & quests cleared, collections preserved
+    const xpState = useXpStore.getState();
+    expect(Object.keys(xpState.claimedQuestIds)).toHaveLength(0);
+    expect(xpState.xpLedger).toHaveLength(0);
+    expect(xpState.prestigeLevel).toBe(0);
+    expect(Object.keys(xpState.perkRanks)).toHaveLength(0);
+    expect(xpState.bonusBoosterXp).toBe(0);
+    expect(xpState.xpResetBaseline).toBe(passiveSummary.totalXp);
+    expect(xpState.progressionResetAt).not.toBeNull();
+    expect(xpState.savedQuotes).toHaveLength(1);
+    expect(xpState.topGrailIds).toEqual(['rst-1']);
+
+    // 4. Unified XP drops cleanly to LVL 1 (0 XP)
+    const afterSummary = computeUnifiedXpSummary({
+      stats: { totalSeconds: 0, totalPlays: 0, dailyActivity: {} },
+      tracks: localTracks,
+      playlists: [],
+      achievementsEarnedPoints: summarizeVaultAchievements(passiveAch).earnedPoints,
+      dailyGoalMinutes: 30,
+      savedQuotesCount: 1,
+      xpResetBaseline: xpState.xpResetBaseline,
+    });
+    expect(afterSummary.totalXp).toBe(0);
+    expect(afterSummary.levelInfo.level).toBe(1);
+
+    // 5. Active quests all reset to 0 progress & unclaimed (even saved quote from earlier today is ignored after progressionResetAt)
+    const postResetQuests = computeActiveQuests({
+      verifiedPlayLog: [],
+      dailyActivity: {},
+      dailyGoalMinutes: 30,
+      savedQuotes: xpState.savedQuotes,
+      claimedQuestIds: xpState.claimedQuestIds,
+      dailyGrailRolls: xpState.dailyGrailRolls,
+      claimedBingoLines: xpState.claimedBingoLines,
+      progressionResetAt: xpState.progressionResetAt,
+      now,
+    });
+    expect(postResetQuests).toHaveLength(6);
+    for (const q of postResetQuests) {
+      expect(q.progress).toBe(0);
+      expect(q.completed).toBe(false);
+      expect(q.claimed).toBe(false);
+    }
+  });
+});
+
+describe('54-Tile Vault Bingo Tiers, Weekly Boss Milestone, Tape Deck DnD & Constellation Map', () => {
+  it('deals a balanced 5x5 Bingo card (12 Easy, 8 Rare, 4 Grail + Free center) with howTo tooltips, tier-weighted line XP, and rotating Weekly Boss Milestone', () => {
+    expect(BINGO_TILE_POOL_SIZE).toBe(54);
+    expect(WEEKLY_BOSS_POOL_SIZE).toBe(16);
+
+    const now = new Date(2026, 6, 8, 14, 0, 0);
+    const board = evaluateWeeklyVaultBingo({
+      tracks: [],
+      verifiedPlayLog: [],
+      dailyActivity: {},
+      dailyRecords: {},
+      arenaStats: {},
+      savedQuotes: [],
+      customMixtapes: [],
+      dailyGrailRolls: {},
+      barFinderSearches: 0,
+      ambientMinutes: 0,
+      ambientSessionsStarted: 0,
+      claimedBingoLines: {},
+      claimedBossWeeks: {},
+      bingoBlackoutWeeks: [],
+      questBingoXpMult: 1,
+      now,
+    });
+
+    expect(board.tiles).toHaveLength(25);
+    expect(board.tiles[12]!.isFree).toBe(true);
+
+    let easyCount = 0;
+    let rareCount = 0;
+    let grailCount = 0;
+    for (const tile of board.tiles) {
+      expect(tile.howTo.trim().length).toBeGreaterThan(15);
+      if (tile.isFree) continue;
+      if (tile.tier === 'easy') easyCount++;
+      else if (tile.tier === 'rare') rareCount++;
+      else if (tile.tier === 'grail') grailCount++;
+    }
+    expect(easyCount).toBe(12);
+    expect(rareCount).toBe(8);
+    expect(grailCount).toBe(4);
+
+    // Every line has tier-weighted XP >= BINGO_LINE_BASE_XP
+    expect(board.lines).toHaveLength(12);
+    for (const line of board.lines) {
+      expect(line.xpReward).toBeGreaterThanOrEqual(BINGO_LINE_BASE_XP);
+      expect(line.xpReward).toBe(
+        BINGO_LINE_BASE_XP + line.rareCount * 25 + line.grailCount * 50
+      );
+    }
+
+    // Weekly Boss Milestone is worth at least 1,050 XP and has 2-3 sub-objectives
+    expect(board.bossMilestone.xpReward).toBeGreaterThanOrEqual(WEEKLY_BOSS_BASE_XP);
+    expect(board.bossMilestone.objectives.length).toBeGreaterThanOrEqual(2);
+
+    // Claiming Weekly Boss persists in useXpStore and clears on resetXpProfile
+    useXpStore.getState().resetXpProfile({ baselinePassiveXp: 0 });
+    const claimed = useXpStore.getState().claimWeeklyBoss(
+      board.bossMilestone.weekKey,
+      board.bossMilestone.title,
+      board.bossMilestone.xpReward
+    );
+    expect(claimed).toBe(true);
+    expect(useXpStore.getState().claimedBossWeeks?.[board.bossMilestone.weekKey]?.xp).toBe(
+      board.bossMilestone.xpReward
+    );
+
+    // Unified XP summary includes Weekly Boss XP
+    const withBossXp = computeUnifiedXpSummary({
+      stats: { totalSeconds: 0, totalPlays: 0, dailyActivity: {} },
+      tracks: [],
+      playlists: [],
+      achievementsEarnedPoints: 0,
+      dailyGoalMinutes: 30,
+      claimedBossWeeks: useXpStore.getState().claimedBossWeeks,
+    });
+    expect(withBossXp.totalXp).toBeGreaterThanOrEqual(board.bossMilestone.xpReward);
+
+    // Full reset clears claimedBossWeeks cleanly
+    useXpStore.getState().resetXpProfile({ baselinePassiveXp: 0 });
+    expect(Object.keys(useXpStore.getState().claimedBossWeeks ?? {})).toHaveLength(0);
+  });
+
+  it('reorders mixtape tracks via drag-and-drop while keeping Side B split boundaries intact', () => {
+    const base = ['a', 'b', 'c', 'd', 'e', 'f'];
+    // Move within Side A (split at index 3 -> 'd')
+    const r1 = reorderMixtapeTracks(base, 3, 0, 2);
+    expect(r1.trackIds).toEqual(['b', 'c', 'a', 'd', 'e', 'f']);
+    expect(r1.sideBSplitIndex).toBe(3);
+
+    // Drag from Side A (idx 1 = 'b') into Side B (idx 4) -> Side B still starts at 'd' (now idx 2)
+    const r2 = reorderMixtapeTracks(base, 3, 1, 4);
+    expect(r2.trackIds).toEqual(['a', 'c', 'd', 'e', 'b', 'f']);
+    expect(r2.sideBSplitIndex).toBe(2);
+    expect(r2.trackIds[r2.sideBSplitIndex!]).toBe('d');
+
+    // Drag from Side B (idx 4 = 'e') into Side A (idx 1) -> Side B shifts to idx 4 ('d')
+    const r3 = reorderMixtapeTracks(base, 3, 4, 1);
+    expect(r3.trackIds).toEqual(['a', 'e', 'b', 'c', 'd', 'f']);
+    expect(r3.sideBSplitIndex).toBe(4);
+    expect(r3.trackIds[r3.sideBSplitIndex!]).toBe('d');
+  });
+
+  it('builds a deterministic Era & Producer Constellation graph with 12 eras, producer satellites, and status lenses', () => {
+    const localTracks = [
+      makeTrack({
+        id: 'c1',
+        title: 'Lucid Dreams',
+        eraCode: 'GB&GR',
+        status: 'released',
+        producers: [{ name: 'Nick Mira' }],
+      }),
+      makeTrack({
+        id: 'c2',
+        title: 'Rental',
+        eraCode: 'DRFL',
+        status: 'leaked',
+        producers: [{ name: 'Seezyn' }],
+      }),
+    ];
+    const catalog = [
+      {
+        id: 'cat-1',
+        title: 'Lucid Dreams',
+        url: 'https://juicewrld.io/song/1',
+        status: 'released' as const,
+        era: 'GBGR',
+        project: 'GB&GR',
+        family: null,
+        versionLabel: null,
+        dates: { recorded: null, previewed: null, released: null, surfaced: null },
+        duration: null,
+        cover: null,
+        hasAudio: true,
+        hasLyrics: true,
+      },
+      {
+        id: 'cat-2',
+        title: 'Cavalier',
+        url: 'https://juicewrld.io/song/2',
+        status: 'unsurfaced' as const,
+        era: 'DRFL',
+        project: null,
+        family: null,
+        versionLabel: null,
+        dates: { recorded: null, previewed: null, released: null, surfaced: null },
+        duration: null,
+        cover: null,
+        hasAudio: false,
+        hasLyrics: false,
+      },
+    ];
+    const completion = computeVaultCompletion(localTracks, catalog);
+
+    const allGraph = buildVaultConstellationGraph({
+      completion,
+      tracks: localTracks,
+      trackPlays: { c1: 5 },
+      lens: 'all',
+    });
+    const eraNodes = allGraph.nodes.filter((n) => n.kind === 'era');
+    const prodNodes = allGraph.nodes.filter((n) => n.kind === 'producer');
+    expect(eraNodes).toHaveLength(12);
+    expect(prodNodes.length).toBeGreaterThanOrEqual(8);
+    expect(allGraph.edges.some((e) => e.kind === 'timeline')).toBe(true);
+    expect(allGraph.edges.some((e) => e.kind === 'era-producer')).toBe(true);
+
+    // Unheard count for DRFL should be 1 (c2 has 0 plays), GBGR should be 0 (c1 has 5 plays)
+    const drflNode = eraNodes.find((n) => n.eraCode === 'DRFL');
+    const gbgrNode = eraNodes.find((n) => n.eraCode === 'GBGR');
+    expect(drflNode?.unheardCount).toBe(1);
+    expect(gbgrNode?.unheardCount).toBe(0);
+
+    // Unsurfaced lens highlights DRFL (1 unsurfaced grail) and dims GBGR (0 unsurfaced)
+    const unsurfacedGraph = buildVaultConstellationGraph({
+      completion,
+      tracks: localTracks,
+      trackPlays: { c1: 5 },
+      lens: 'unsurfaced',
+    });
+    expect(unsurfacedGraph.nodes.find((n) => n.eraCode === 'DRFL')?.lensActive).toBe(true);
+    expect(unsurfacedGraph.nodes.find((n) => n.eraCode === 'GBGR')?.lensActive).toBe(false);
+  });
+});
+
+
+
 

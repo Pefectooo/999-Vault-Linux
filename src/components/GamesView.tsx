@@ -65,6 +65,7 @@ import { SongAutocomplete } from './games/SongAutocomplete';
 import { GameRevealCard, type RevealSongSummary } from './games/GameRevealCard';
 import { GameStatsModal } from './games/GameStatsPanel';
 import { VaultArenaPanel } from './games/VaultArenaPanel';
+import { VaultBingoPanel } from './VaultBingoPanel';
 import type {
   AudioPoolFilter,
   AudioTrack,
@@ -122,7 +123,7 @@ export const GamesView: React.FC = () => {
 
   const dateKey = useMemo(() => getTodayDateKey(), []);
 
-  const [gameHubTab, setGameHubTab] = useState<'vaultle' | 'arena'>('vaultle');
+  const [gameHubTab, setGameHubTab] = useState<'vaultle' | 'arena' | 'bingo'>('vaultle');
   const [mode, setMode] = useState<GameModeId>('audio');
   const [playStyle, setPlayStyle] = useState<GamePlayStyle>('daily');
   const [audioPoolFilter, setAudioPoolFilter] = useState<AudioPoolFilter>('all');
@@ -821,18 +822,24 @@ export const GamesView: React.FC = () => {
             <div className="flex items-center gap-2.5">
               <Gamepad2 size={24} style={{ color: 'var(--accent)' }} />
               <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-white">
-                {gameHubTab === 'vaultle' ? '999 Vaultle' : '999 Vault Arena'}
+                {gameHubTab === 'vaultle'
+                  ? '999 Vaultle'
+                  : gameHubTab === 'arena'
+                    ? '999 Vault Arena'
+                    : 'Vault Bingo & Daily Grail'}
               </h1>
             </div>
             <p className="text-xs md:text-sm text-[var(--text-secondary)] mt-1">
               {gameHubTab === 'vaultle'
                 ? 'Daily guessing challenges & endless practice powered by juicewrld.io and your local vault.'
-                : 'Fast-paced XP mini-games: Lyric Fill, Era Clash & 60s Speed Blitz.'}
+                : gameHubTab === 'arena'
+                  ? 'Fast-paced XP mini-games: Lyric Fill, Era Clash & 60s Speed Blitz.'
+                  : 'Weekly 5×5 listening bingo lines & your daily unheard Grail Roll for bonus XP.'}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            {/* Hub Switcher: 999 Vaultle | Vault Arena */}
+            {/* Hub Switcher: 999 Vaultle | Vault Arena | Weekly Bingo */}
             <div className="inline-flex items-center p-1 rounded-xl bg-white/[0.05] border border-white/[0.09]">
               <button
                 type="button"
@@ -858,6 +865,20 @@ export const GamesView: React.FC = () => {
                 }`}
               >
                 Vault Arena (3 Modes)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  gameAudioController.stopPlaybackOnly();
+                  setGameHubTab('bingo');
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition ${
+                  gameHubTab === 'bingo'
+                    ? 'bg-white/[0.14] text-white shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-white'
+                }`}
+              >
+                Bingo &amp; Grail
               </button>
             </div>
 
@@ -908,7 +929,9 @@ export const GamesView: React.FC = () => {
           </div>
         </div>
 
-        {gameHubTab === 'arena' ? (
+        {gameHubTab === 'bingo' ? (
+          <VaultBingoPanel onSwitchTab={setGameHubTab} />
+        ) : gameHubTab === 'arena' ? (
           <VaultArenaPanel
             unifiedPool={unifiedPool}
             localTracks={localTracks}
