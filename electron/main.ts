@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, Notification, shell } from 'electron';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -58,6 +58,20 @@ app.commandLine.appendSwitch('js-flags', '--expose-gc');
 registerVaultScheme();
 
 let mainWindow: BrowserWindow | null = null;
+const activeExportProcesses = new Set<ChildProcess>();
+
+function stopActiveExportProcesses(): void {
+  for (const child of Array.from(activeExportProcesses)) {
+    try {
+      if (!child.killed) {
+        child.kill('SIGTERM');
+      }
+    } catch {
+      // ignore teardown errors
+    }
+    activeExportProcesses.delete(child);
+  }
+}
 let miniWindow: BrowserWindow | null = null;
 let latestMiniState: unknown = null;
 let isQuitting = false;
@@ -367,18 +381,31 @@ function registerIpcHandlers(): void {
             : ['-y', '-hide_banner', '-loglevel', 'error', '-i', tmpWav, '-c:a', 'flac', '-compression_level', '5', outputPath];
 
         const encodedOk = await new Promise<boolean>((resolve) => {
+          let settled = false;
           const child = spawn('ffmpeg', ffmpegArgs, { shell: false, stdio: 'ignore' });
+          activeExportProcesses.add(child);
+          const finish = (ok: boolean) => {
+            activeExportProcesses.delete(child);
+            if (!settled) {
+              settled = true;
+              resolve(ok);
+            }
+          };
           const timer = setTimeout(() => {
-            child.kill('SIGKILL');
-            resolve(false);
+            try {
+              child.kill('SIGKILL');
+            } catch {
+              // ignore
+            }
+            finish(false);
           }, 120000);
           child.on('error', () => {
             clearTimeout(timer);
-            resolve(false);
+            finish(false);
           });
           child.on('close', (code) => {
             clearTimeout(timer);
-            resolve(code === 0);
+            finish(code === 0);
           });
         });
         if (encodedOk) {
@@ -994,6 +1021,7 @@ if (!gotLock) {
   app.on('before-quit', () => {
     isQuitting = true;
     folderWatcher.stop();
+    stopActiveExportProcesses();
     aiStemsManager.stopAllWorkers();
     mprisService.stop();
     discordRpc.disconnect();

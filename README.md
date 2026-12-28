@@ -35,7 +35,7 @@
 
 ## Overview
 
-**999 Vault (Linux)** turns a local collection of `FLAC`, `WAV`, `MP3`, `M4A`, `OGG`, and `OPUS` files into a low-latency desktop music player, real-time Web Audio DSP rack, local AI stem-separation studio, and collector archive — **local-first** (all audio, library state, and AI processing run locally; optional `juicewrld.io` / Genius metadata lookups and Google Fonts are the only external network requests) with native Linux D-Bus, PipeWire/PulseAudio, and Unix IPC integrations.
+**999 Vault (Linux)** turns a local collection of `FLAC`, `WAV`, `MP3`, `M4A`, `OGG`, and `OPUS` files into a low-latency desktop music player, real-time Web Audio DSP rack, local AI stem-separation studio, and collector archive — **local-first** (all audio, library state, and AI processing run locally; optional `juicewrld.io` / Genius metadata lookups, Google Fonts, and optional one-time AI Stems setup downloads for `uv`/Python, PyTorch wheels, and RoFormer model weights are the only external network requests) with native Linux D-Bus, PipeWire/PulseAudio, and Unix IPC integrations.
 
 | Pillar | What It Delivers |
 | --- | --- |
@@ -152,7 +152,7 @@
 flowchart TB
   subgraph Renderer["React 19 Renderer (Vite 8 + Tailwind v4)"]
     direction LR
-    UI["Workspace UI<br/>18 Views · 22 Modals & Drawers"] <--> ZUSTAND["State Layer<br/>18 Zustand Stores"]
+    UI["Workspace UI<br/>18 Views · 23 Modals & Drawers"] <--> ZUSTAND["State Layer<br/>18 Zustand Stores"]
     ZUSTAND <--> AUDIO["Audio & Sync<br/>Web Audio DSP · KaraokeClock"]
   end
 
@@ -298,10 +298,10 @@ Separate a track in **Fast** or **Balanced** mode first, then generate and keep 
 ---
 
 <details>
-<summary><b>Complete Workspace Views &amp; Modals/Drawers Reference (18 Views · 22 Modals &amp; Drawers · 18 Stores)</b></summary>
+<summary><b>Complete Workspace Views &amp; Modals/Drawers Reference (18 Views · 23 Modals &amp; Drawers · 18 Stores)</b></summary>
 
 - **18 `ActiveView` Routes**: `Home Hub`, `Local Library`, `Favorites` (`LibraryView` filtered to favorites), `Listening History`, `Chronological Tracker`, `Snippets Vault`, `Smart Radio` (12 Era + 8 Mood + custom stations), `Games Hub` (Vaultle / Arena / Weekly Bingo), `Grail Brackets & Tier Lists`, `999 Tape Deck`, `Bar Finder`, `Vault Constellation Map`, `Stems Vault`, `Mashup Studio`, `Playlist View`, `Song Info View`, `Listening Stats & XP Hub`, and `Settings` (includes embedded `Vault Health Panel`).
-- **22 Modals & Drawers** (`19` modals + `3` drawers): `Command Palette (Ctrl+K)`, `Keyboard Shortcuts (?)`, `Equalizer & Per-Device Profiles`, `Studio FX Lab`, `Ambient Soundscape Lab`, `Clip Maker`, `A/B Version Comparator`, `Batch Tag Editor`, `Batch File Renamer`, `Quick Metadata Editor`, `Cover Picker`, `Manual Match Modal`, `Smart Playlist Builder`, `Custom Radio Modal`, `Lyrics Batch Sync`, `LRC Creator`, `Shareable Lyric Card`, `Collector Passport`, `Interactive Wrapped`, plus `Queue Drawer`, `Lyric Retime Drawer`, and `Genius Drawer` (alongside fullscreen `Karaoke Viewer`, `Cinema Visualizer`, and `Floating Mini-Player`).
+- **23 Modals & Drawers** (`19 *Modal.tsx` + `GameStatsModal` + `3 *Drawer.tsx`): `Command Palette (Ctrl+K)`, `Keyboard Shortcuts (?)`, `Equalizer & Per-Device Profiles`, `Studio FX Lab`, `Ambient Soundscape Lab`, `Clip Maker`, `A/B Version Comparator`, `Batch Tag Editor`, `Batch File Renamer`, `Quick Metadata Editor`, `Cover Picker`, `Manual Match Modal`, `Smart Playlist Builder`, `Custom Radio Modal`, `Lyrics Batch Sync`, `LRC Creator`, `Shareable Lyric Card`, `Collector Passport`, `Interactive Wrapped`, `GameStatsModal` (`src/components/games/GameStatsPanel.tsx`), plus `Queue Drawer`, `Lyric Retime Drawer`, and `Genius Drawer` (alongside fullscreen `Karaoke Viewer`, `Cinema Visualizer`, and `Floating Mini-Player`).
 
 </details>
 
@@ -369,15 +369,15 @@ Press **`?`** anywhere in the app to open the searchable shortcuts & remapper mo
 
 ## Persistent Data & Cache Paths
 
-User library, playback, and AI stem data stay local on disk and survive reinstalls and upgrades. `<config>` resolves to Electron's `userData` directory (defaulting to `~/.config/999-vault-linux/` or `$XDG_CONFIG_HOME/999-vault-linux/`):
+User library, playback, and AI stem data stay local on disk and survive reinstalls and upgrades. `<config>` resolves to Electron's `userData` directory (defaulting to `~/.config/999-vault-linux/` or `$XDG_CONFIG_HOME/999-vault-linux/`). Note that AI Stems paths currently reside directly under `~/.config/999-vault-linux/` and `~/.cache/999-vault/stems/` (ignoring `$XDG_CONFIG_HOME` / `$XDG_CACHE_HOME`):
 
 | Path | Contents & Limits |
 | --- | --- |
-| `<config>/vault-db.json` | Atomic JSON store for library index, cue points, chapters, playlists, custom radios, listening stats, game stats, session resume, pins, and settings |
+| `<config>/vault-db.json` | Atomic JSON store for library index, cue points, chapters, playlists, custom radios, listening stats, game stats, `xp-profile` (Collector XP, quests, bingo, mixtapes, brackets, saved quotes), session resume, pins, and settings |
 | `<config>/lyrics/` | Cached & custom-timed `.lrc` files (sidecar `.lrc` next to audio files takes read priority) |
 | `<config>/cache/{covers,api,waveforms}/` | Bounded LRU disk caches (`covers` 200 MB, `api` 50 MB, `waveforms` 20 MB) |
-| `~/.config/999-vault-linux/{venv,tools-venv,models,ai-stems-config.json}` | Isolated Python AI stems environment, `uv` helper venv, downloaded RoFormer weights, and AI stems config |
-| `~/.cache/999-vault/stems/` | Cached lossless FLAC vocals, instrumentals, and `vocals_dry.flac` stems *(configurable GB cap in Settings)* |
+| `~/.config/999-vault-linux/{venv,tools-venv,models,ai-stems-config.json}` | Isolated Python AI stems environment, `uv` helper venv, downloaded RoFormer weights, and AI stems config *(fixed under `~`, does not read `$XDG_CONFIG_HOME`)* |
+| `~/.cache/999-vault/stems/` | Cached lossless FLAC vocals, instrumentals, and `vocals_dry.flac` stems *(fixed under `~`, does not read `$XDG_CACHE_HOME`; configurable GB cap in Settings)* |
 
 ---
 
@@ -451,4 +451,4 @@ npm run typecheck
 
 ## License
 
-Licensed under the **MIT License** (per `package.json`; add a root `LICENSE` file if distributing standalone source tarballs).
+Licensed under the **MIT License** — see [`LICENSE`](LICENSE).

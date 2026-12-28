@@ -394,6 +394,21 @@ async function fileExists(p: string): Promise<boolean> {
   }
 }
 
+const activeTransientProcesses = new Set<ChildProcess>();
+
+export function stopAllTransientProcesses(): void {
+  for (const child of Array.from(activeTransientProcesses)) {
+    try {
+      if (!child.killed) {
+        child.kill('SIGTERM');
+      }
+    } catch {
+      // ignore teardown errors
+    }
+    activeTransientProcesses.delete(child);
+  }
+}
+
 function runCommandCapture(
   cmd: string,
   args: string[],
@@ -409,12 +424,24 @@ function runCommandCapture(
       env: env ?? process.env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    activeTransientProcesses.add(child);
+
+    const finish = (result: { ok: boolean; code: number | null; stdout: string; stderr: string }) => {
+      activeTransientProcesses.delete(child);
+      if (!settled) {
+        settled = true;
+        resolve(result);
+      }
+    };
 
     const timer = setTimeout(() => {
       if (!settled) {
-        settled = true;
-        child.kill('SIGKILL');
-        resolve({ ok: false, code: null, stdout, stderr: `${stderr}\nTimed out` });
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+        finish({ ok: false, code: null, stdout, stderr: `${stderr}\nTimed out` });
       }
     }, timeoutMs);
 
@@ -426,17 +453,11 @@ function runCommandCapture(
     });
     child.on('error', (err) => {
       clearTimeout(timer);
-      if (!settled) {
-        settled = true;
-        resolve({ ok: false, code: null, stdout, stderr: err.message });
-      }
+      finish({ ok: false, code: null, stdout, stderr: err.message });
     });
     child.on('close', (code) => {
       clearTimeout(timer);
-      if (!settled) {
-        settled = true;
-        resolve({ ok: code === 0, code, stdout: stdout.trim(), stderr: stderr.trim() });
-      }
+      finish({ ok: code === 0, code, stdout: stdout.trim(), stderr: stderr.trim() });
     });
   });
 }
@@ -1786,6 +1807,7 @@ class AiStemsManager {
       this.activeJob.child.kill('SIGTERM');
       this.activeJob = null;
     }
+    stopAllTransientProcesses();
   }
 
   public async separateTrack(

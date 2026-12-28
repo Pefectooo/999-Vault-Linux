@@ -10,7 +10,11 @@ let customStorageRoot: string | null = null;
  */
 export function setStorageRootDir(dir: string): void {
   if (dir && dir.trim().length > 0) {
-    customStorageRoot = path.resolve(dir);
+    const resolved = path.resolve(dir);
+    if (customStorageRoot !== resolved) {
+      customStorageRoot = resolved;
+      dbCache = null;
+    }
   }
 }
 
@@ -35,7 +39,7 @@ export function getCacheDir(): string {
   return path.join(getAppConfigDir(), 'cache');
 }
 
-const allowedStores = ['library', 'playlists', 'radios', 'settings', 'stats', 'games', 'session', 'pins'] as const;
+const allowedStores = ['library', 'playlists', 'radios', 'settings', 'stats', 'games', 'session', 'pins', 'xp-profile'] as const;
 type StoreName = (typeof allowedStores)[number];
 const allowedStoreSet = new Set<string>(allowedStores);
 

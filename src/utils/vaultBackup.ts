@@ -24,6 +24,7 @@ export interface VaultBackupPreview {
   deviceProfileCount: number;
   hasStats: boolean;
   hasSettings: boolean;
+  hasXpProfile: boolean;
   bundle?: VaultBackupBundle;
 }
 
@@ -43,6 +44,7 @@ export function inspectBackupBundle(raw: unknown): VaultBackupPreview {
       deviceProfileCount: 0,
       hasStats: false,
       hasSettings: false,
+      hasXpProfile: false,
     };
   }
 
@@ -62,6 +64,7 @@ export function inspectBackupBundle(raw: unknown): VaultBackupPreview {
       deviceProfileCount: 0,
       hasStats: false,
       hasSettings: false,
+      hasXpProfile: false,
     };
   }
 
@@ -115,6 +118,7 @@ export function inspectBackupBundle(raw: unknown): VaultBackupPreview {
     deviceProfileCount,
     hasStats: Boolean(stores.stats && typeof stores.stats === 'object'),
     hasSettings: Boolean(stores.settings && typeof stores.settings === 'object'),
+    hasXpProfile: Boolean(stores['xp-profile'] && typeof stores['xp-profile'] === 'object'),
     bundle,
   };
 }
@@ -232,11 +236,15 @@ export function mergeBackupBundle(
       : { ...(curPlRaw ?? {}), playlists: mergedList };
   }
 
-  // 3. Merge Settings (keep current preferences, union EQ customPresets & deviceProfiles)
-  const curSet = (currentStores.settings ?? {}) as Record<string, unknown>;
-  const incSet = (incoming.stores.settings ?? {}) as Record<string, unknown>;
-  const curEq = (curSet.eq ?? {}) as Record<string, unknown>;
-  const incEq = (incSet.eq ?? {}) as Record<string, unknown>;
+  // 3. Merge Settings (keep current preferences, union EQ customPresets & deviceProfiles,
+  //    merge nested settings.theme / settings.karaoke with backward-compatible fallback for legacy top-level keys)
+  const isPlainObject = (val: unknown): val is Record<string, unknown> =>
+    Boolean(val && typeof val === 'object' && !Array.isArray(val));
+
+  const curSet = isPlainObject(currentStores.settings) ? currentStores.settings : {};
+  const incSet = isPlainObject(incoming.stores.settings) ? incoming.stores.settings : {};
+  const curEq = isPlainObject(curSet.eq) ? curSet.eq : {};
+  const incEq = isPlainObject(incSet.eq) ? incSet.eq : {};
   const curDevices = Array.isArray(curEq.deviceProfiles) ? (curEq.deviceProfiles as AudioDeviceProfile[]) : [];
   const incDevices = Array.isArray(incEq.deviceProfiles) ? (incEq.deviceProfiles as AudioDeviceProfile[]) : [];
   const devMap = new Map<string, AudioDeviceProfile>();
@@ -249,7 +257,29 @@ export function mergeBackupBundle(
   for (const p of incPresets) presetMap.set(p.id, p);
   for (const p of curPresets) presetMap.set(p.id, p);
 
-  mergedStores.settings = {
+  const curTheme = isPlainObject(curSet.theme)
+    ? curSet.theme
+    : isPlainObject(currentStores.theme)
+      ? currentStores.theme
+      : null;
+  const incTheme = isPlainObject(incSet.theme)
+    ? incSet.theme
+    : isPlainObject(incoming.stores.theme)
+      ? incoming.stores.theme
+      : null;
+
+  const curKaraoke = isPlainObject(curSet.karaoke)
+    ? curSet.karaoke
+    : isPlainObject(currentStores.karaoke)
+      ? currentStores.karaoke
+      : null;
+  const incKaraoke = isPlainObject(incSet.karaoke)
+    ? incSet.karaoke
+    : isPlainObject(incoming.stores.karaoke)
+      ? incoming.stores.karaoke
+      : null;
+
+  const mergedSettings: Record<string, unknown> = {
     ...incSet,
     ...curSet,
     eq: {
@@ -259,8 +289,17 @@ export function mergeBackupBundle(
       deviceProfiles: Array.from(devMap.values()),
     },
   };
+  if (curTheme || incTheme) {
+    mergedSettings.theme = { ...(incTheme ?? {}), ...(curTheme ?? {}) };
+  }
+  if (curKaraoke || incKaraoke) {
+    mergedSettings.karaoke = { ...(incKaraoke ?? {}), ...(curKaraoke ?? {}) };
+  }
+  mergedStores.settings = mergedSettings;
+  delete mergedStores.theme;
+  delete mergedStores.karaoke;
 
-  // 4. Keep stats if missing locally, otherwise preserve higher play counts
+  // 4. Keep stats if missing locally, otherwise preserve local stats
   if (!currentStores.stats && incoming.stores.stats) {
     mergedStores.stats = incoming.stores.stats;
   }
@@ -268,6 +307,29 @@ export function mergeBackupBundle(
   // 5. Merge custom radios if present
   if (!currentStores.radios && incoming.stores.radios) {
     mergedStores.radios = incoming.stores.radios;
+  }
+
+  // 6. Preserve games and pins if missing locally
+  if (!currentStores.games && incoming.stores.games) {
+    mergedStores.games = incoming.stores.games;
+  }
+  if (!currentStores.pins && incoming.stores.pins) {
+    mergedStores.pins = incoming.stores.pins;
+  }
+
+  // 7. Preserve or non-destructively merge xp-profile (safe when older backups omit it)
+  const curXp = isPlainObject(currentStores['xp-profile']) ? currentStores['xp-profile'] : null;
+  const incXp = isPlainObject(incoming.stores['xp-profile']) ? incoming.stores['xp-profile'] : null;
+  if (curXp && incXp) {
+    const curClaimed = isPlainObject(curXp.claimedQuestIds) ? curXp.claimedQuestIds : {};
+    const incClaimed = isPlainObject(incXp.claimedQuestIds) ? incXp.claimedQuestIds : {};
+    mergedStores['xp-profile'] = {
+      ...incXp,
+      ...curXp,
+      claimedQuestIds: { ...incClaimed, ...curClaimed },
+    };
+  } else if (!curXp && incXp) {
+    mergedStores['xp-profile'] = incXp;
   }
 
   return {

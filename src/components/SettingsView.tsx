@@ -38,6 +38,7 @@ import { usePlaylistStore } from '../stores/usePlaylistStore';
 import { useRadioStore } from '../stores/useRadioStore';
 import { useKaraokeStore } from '../stores/useKaraokeStore';
 import { useStatsStore } from '../stores/useStatsStore';
+import { useXpStore } from '../stores/useXpStore';
 import { THEME_PRESETS, FONT_OPTIONS, LAYOUT_PRESETS } from '../constants/themes';
 import { TRANSITION_STYLES } from '../audio/AudioEngine';
 import { BatchJobController, buildAutoTagDryRun, buildTrackPatchFromDetail, runConcurrentBatch, syncSingleTrackLrc } from '../api/autoTagger';
@@ -120,6 +121,7 @@ export const SettingsView: React.FC = () => {
       useStatsStore.getState().hydrate(),
       useSettingsStore.getState().hydrate(),
       useEqStore.getState().hydrate(),
+      useXpStore.getState().hydrate(),
     ]);
   };
 
@@ -148,14 +150,15 @@ export const SettingsView: React.FC = () => {
     try {
       let bundleToApply: VaultBackupBundle = pendingBackup.bundle;
       if (mode === 'merge') {
-        const [library, playlists, radios, settingsStore, stats, themeStore, karaoke] = await Promise.all([
+        const [library, playlists, radios, settingsStore, stats, games, pins, xpProfile] = await Promise.all([
           vaultApi.storage.read('library', null),
           vaultApi.storage.read('playlists', null),
           vaultApi.storage.read('radios', null),
           vaultApi.storage.read('settings', null),
           vaultApi.storage.read('stats', null),
-          vaultApi.storage.read('theme', null),
-          vaultApi.storage.read('karaoke', null),
+          vaultApi.storage.read('games', null),
+          vaultApi.storage.read('pins', null),
+          vaultApi.storage.read('xp-profile', null),
         ]);
         bundleToApply = mergeBackupBundle(
           {
@@ -164,8 +167,9 @@ export const SettingsView: React.FC = () => {
             radios,
             settings: settingsStore,
             stats,
-            theme: themeStore,
-            karaoke,
+            games,
+            pins,
+            'xp-profile': xpProfile,
           },
           pendingBackup.bundle
         );

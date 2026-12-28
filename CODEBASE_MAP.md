@@ -10,6 +10,7 @@
 ├── AGENTS.md                         # Concise working rules, invariants & verified commands for agents
 ├── CHANGELOG.md                      # Keep a Changelog history & [Unreleased] tracker
 ├── CODEBASE_MAP.md                   # This architectural map & quick-lookup routing table
+├── LICENSE                           # Root MIT license file (matches package.json license & author)
 ├── README.md                         # Project documentation, feature overview & Linux install guide
 ├── bun.lock                          # Bun lockfile snapshot (canonical CLI scripts use npm; no package-lock.json)
 ├── index.html                        # Vite SPA HTML entry point, ./icon.svg favicon & Google Fonts stylesheet
@@ -64,12 +65,12 @@
         └── waveformWorker.ts         # Web Worker computing normalized waveform peaks off-main-thread
 ```
 
-*(Repo notes: no root `LICENSE` file or `.github/workflows/` directory currently exists in the workspace; `package.json` declares `"license": "MIT"`.)*
+*(Repo note: no `.github/workflows/` directory currently exists in the workspace.)*
 
 ## 2. File-by-File Module Index
 
 ### Core Shell, Electron Main & IPC
-- `electron/main.ts` — Electron entry point; creates sandboxed `BrowserWindow` + floating mini-player (`?mode=mini`), registers protocols & all `ipcMain` handlers (including `ffmpeg` audio export transcoding), hydrates allowed roots/watcher, and runs `before-quit` teardown.
+- `electron/main.ts` — Electron entry point; creates sandboxed `BrowserWindow` (`webviewTag: true` retained for `SnippetsVault` / `SnippetPlayer` embeds) + floating mini-player (`?mode=mini`), registers protocols & all `ipcMain` handlers (including tracked transient `ffmpeg` export processes), hydrates allowed roots/watcher, and runs `before-quit` teardown (`stopActiveExportProcesses`, `aiStemsManager.stopAllWorkers`, `folderWatcher`, MPRIS2, Discord RPC).
 - `electron/preload.ts` — Sandboxed `contextBridge.exposeInMainWorld('vaultApi', ...)` exposing typed renderer API namespaces (`dialogs`, `audio`, `storage`, `backup`, `notifications`, `library`, `lyrics`, `shell`, `api`, `waveform`, `mpris`, `discord`, `memory`, `mini`, `stems`).
 - `electron/protocol.ts` — `registerVaultScheme`, `registerVaultProtocolHandlers`, `setAllowedLibraryRoots`, `allowExtraAudioFile`, `isPathAllowed`, `encodeVaultAudioUrl`, `extractVaultAudioPath`, `getAudioMimeType`; streams local audio via `fs.createReadStream` with HTTP Range (`206`) support (`vault-audio://`), serves cached cover art & allowlisted remote media (`vault-media://`).
 - `electron/storage.ts` — `setStorageRootDir`, `getAppConfigDir`, `getVaultDbPath`, `getLyricsDir`, `getCacheDir`, `ensureAppDirs`, `readJsonStore`, `writeJsonStore`, `exportFullBackup`, `restoreFullBackup`, `readLyricsFile`, `writeLyricsFile`, `deleteLyricsFile`, `listLyricsEntries`, `searchLocalLyricsFiles`; atomic lock-serialized `vault-db.json` persistence and sidecar/vault `.lrc` storage.
@@ -97,7 +98,7 @@
 - `src/workers/waveformWorker.ts` — Web Worker computing normalized waveform peak arrays off the UI thread.
 
 ### AI Stems Engine, ROCm/CUDA Provisioning & Cache
-- `electron/aiStems.ts` — `AVAILABLE_STEM_MODELS` (3 RoFormer models), `DEFAULT_STEM_MODEL`, `AI_DEREVERB_MODEL`, `getAiStemsPaths`, `computeStemTrackHash`, `buildRocmWheelChannels`, `buildSeparatorPerformanceArgs`, `parseWorkerProgressLine`, `normalizeAudioSeparatorVersion`, `computeLoudnessGainDb`, `measureTrackLoudness`, `aiStemsManager`; manages isolated Python `venv` + `tools-venv` (`uv`), NVIDIA CUDA / AMD ROCm 7.2 (including RDNA 4 `gfx1200`/`gfx1201`), `HSA_OVERRIDE_GFX_VERSION`, Python 3.12 auto-provisioning + Python 3.14 `beartype` prelude, CPU fallback, multi-mode stem caching (`fast`/`balanced`/`studio`), AI De-Reverb (`vocals_dry.flac`), `ffmpeg` EBU R128 loudness measurement, and worker cancellation/teardown.
+- `electron/aiStems.ts` — `AVAILABLE_STEM_MODELS` (3 RoFormer models), `DEFAULT_STEM_MODEL`, `AI_DEREVERB_MODEL`, `getAiStemsPaths`, `computeStemTrackHash`, `buildRocmWheelChannels`, `buildSeparatorPerformanceArgs`, `parseWorkerProgressLine`, `normalizeAudioSeparatorVersion`, `computeLoudnessGainDb`, `measureTrackLoudness`, `stopAllTransientProcesses`, `aiStemsManager`; manages isolated Python `venv` + `tools-venv` (`uv`), NVIDIA CUDA / AMD ROCm 7.2 (including RDNA 4 `gfx1200`/`gfx1201`), `HSA_OVERRIDE_GFX_VERSION`, Python 3.12 auto-provisioning + Python 3.14 `beartype` prelude, CPU fallback, multi-mode stem caching (`fast`/`balanced`/`studio`), AI De-Reverb (`vocals_dry.flac`), tracked transient `ffmpeg` EBU R128 loudness / CLI spawns, and worker/transient process cancellation & teardown.
 - `src/stores/useStemsStore.ts` — `useStemsStore`, `formatPerformanceModeLabel` (`studio` → `Studio Max`, `balanced` → `Balanced`, `fast` → `Fast`), `formatVocalCleanerLevelLabel`; renderer state for AI Stems setup, active separation/de-reverb jobs, sequential batch queue, cached stem versions, vocal volume, and live Vocal Cleaner DSP toggles.
 - `src/components/AiStemsSettingsPanel.tsx` — `AiStemsSettingsPanel`; one-click engine setup, model downloader, GPU/CPU status, performance mode, and stem cache size cap UI inside Settings.
 - `src/components/StemsVaultView.tsx` — `StemsVaultView`; dedicated view listing disk-cached stems, cached modes, De-Reverb status, freed-space deletion, and batch separation queue.
@@ -249,7 +250,7 @@
   - `src/components/VersionSwitcher.tsx` — `VersionSwitcher`; quick switcher between grouped local track versions.
   - `src/components/CoverDropZone.tsx` — `CoverDropZone`; drag-and-drop PNG/JPG/WebP/GIF cover art target.
   - `src/components/StarRating.tsx` — `StarRating`; interactive 1–5★ rating control.
-- **Modals**:
+- **Modals** *(also see domain-grouped modals above: `ClipMakerModal.tsx`, `StudioFxModal.tsx`, `LyricsSyncModal.tsx`, `LrcCreatorModal.tsx`, `LyricCardModal.tsx`, `AmbientLabModal.tsx`, `CustomRadioModal.tsx`, plus `GameStatsModal` inside `src/components/games/GameStatsPanel.tsx` — 20 modals + 3 drawers = 23 total)*:
   - `src/components/CommandSearchModal.tsx` — `CommandSearchModal`; `Ctrl+K` Command Palette supporting `>` studio commands, `#` era/producer/tag filters, and `"..."` full-text lyric search.
   - `src/components/ShortcutsModal.tsx` — `ShortcutsModal`; `?` searchable keyboard shortcuts cheat sheet & remapper.
   - `src/components/EqualizerModal.tsx` — `EqualizerModal`; 10-band parametric EQ & per-device audio profile modal.
@@ -323,7 +324,7 @@
 
 | Path | Managed By | Contents & Limits |
 | --- | --- | --- |
-| `<config>/vault-db.json` | `electron/storage.ts` | Atomic JSON store with allowlisted top-level keys: `library` (`folders`, `tracks` incl. `cuePoints`/`chapters`), `playlists`, `radios`, `settings` (nested `general`, `audio`, `eq`, `theme`, `karaoke`, `shortcuts`, `vocalCleaner`), `stats`, `games`, `session`, `pins`. *(Ambient state is in-memory only; note `useXpStore` writes `'xp-profile'`, currently outside `allowedStores` in Electron.)* |
+| `<config>/vault-db.json` | `electron/storage.ts` | Atomic JSON store with allowlisted top-level keys: `library` (`folders`, `tracks` incl. `cuePoints`/`chapters`), `playlists`, `radios`, `settings` (nested `general`, `audio`, `eq`, `theme`, `karaoke`, `shortcuts`, `vocalCleaner`), `stats`, `games`, `session`, `pins`, `xp-profile`. *(Ambient state is in-memory only.)* |
 | `<config>/lyrics/*.lrc` | `electron/storage.ts` | Cached synced `.lrc` files (sidecar `.lrc` next to audio takes read priority) |
 | `<config>/cache/covers/` | `electron/diskCache.ts` | Cover art cache (200 MB cap, oldest-atime pruned) |
 | `<config>/cache/api/` | `electron/diskCache.ts` | ETag API response cache (50 MB cap) |
@@ -335,27 +336,30 @@
 
 ### Test Mapping
 - **Covered by `src/__tests__/core.test.ts`**:
-  - **Core Utilities & Stores**: `LRUCache`, `fuzzyMatch`, `electron/protocol.ts` URL codec, `src/utils/format.ts` (`classifyTrackQuality`, `getTrackCoverCandidates`), `vaultHealth`, `filenameFormatter`, `vaultBackup`, `versionGrouping`, `useUndoStore`, `usePinsStore`, `useShortcutsStore`.
+  - **Core Utilities & Stores**: `LRUCache`, `fuzzyMatch`, `electron/protocol.ts` URL codec, `electron/storage.ts` (`readJsonStore`, `writeJsonStore`, `exportFullBackup`, `restoreFullBackup` allowlist & `xp-profile`), `src/utils/format.ts` (`classifyTrackQuality`, `getTrackCoverCandidates`), `vaultHealth`, `filenameFormatter`, `vaultBackup` (nested & legacy `theme`/`karaoke` + `xp-profile` merge), `versionGrouping`, `useUndoStore`, `usePinsStore`, `useShortcutsStore`.
   - **Audio, DSP & Queue**: `PlaySessionTracker`, `KaraokeClock`, `SilenceTrimStateMachine`, `vocalCleanerDsp`, `mashupMath`, `clipRenderer`, `bpmKeyAnalyzer`, `deviceProfiles`, `harmonicMix`, `smartShuffle`, `queueHelpers`, `playlistSort`, `sessionResume`, `usePlayerStore` (`playOrToggleTrack`).
   - **Lyrics & Karaoke**: `lrcParser` (verbatim preservation, word timing synthesis, `isCorruptedJuiceWrldCachedLrc`), `karaokeTiming` (`CriticallyDampedSpring`, frame evaluation), `sessionEdits`, `lyricSearch`, `KARAOKE_PRESETS`.
   - **UI Themes & Layout**: `THEME_PRESETS`, `LAYOUT_PRESETS`, `gridLayout`, `libraryFilters`.
   - **Archive, Games, XP & Integrations**: `ERA_STATIONS`/`MOOD_STATIONS`, `juicewrldApi` date filters & alternate-title matching, `electron/discordRpc.ts` validation & activity builder, `vaultleEngine`, `vaultArenaEngine`, `grailBracketEngine`, `vaultBingoEngine`, `xpEngine`, `useXpStore` reset, `achievements`, `statsHelpers`, `historyAnalytics`, `statsExport`, `mixtapeCanvas` (`reorderMixtapeTracks`), `vaultConstellation` (`buildVaultConstellationGraph`).
 - **Not Directly Tested / Runtime-Only**:
-  - React UI component rendering & DOM hooks (`src/components/*`, `src/hooks/*`), live Web Audio API node graphs (`AudioEngine`, `MashupEngine`, `AmbientSoundscapeEngine`), `waveformWorker.ts`, Electron main/IPC/window lifecycle (`electron/main.ts`, `preload.ts`, `scanner.ts`, `folderWatcher.ts`, `storage.ts`, `diskCache.ts`, `apiProxy.ts`, `mpris.ts`, `memorySweeper.ts`), and live Python/CUDA/ROCm `aiStems.ts` execution.
+  - React UI component rendering & DOM hooks (`src/components/*`, `src/hooks/*`), live Web Audio API node graphs (`AudioEngine`, `MashupEngine`, `AmbientSoundscapeEngine`), `waveformWorker.ts`, Electron main/IPC/window lifecycle (`electron/main.ts`, `preload.ts`, `scanner.ts`, `folderWatcher.ts`, `diskCache.ts`, `apiProxy.ts`, `mpris.ts`, `memorySweeper.ts`), and live Python/CUDA/ROCm `aiStems.ts` execution.
 
 ## 4. Quick-Lookup Routing ("Where to Edit")
 
 | Task | Primary Files (1–3) |
 | --- | --- |
 | Playback, Up Next queue, shuffle, Auto-Mix, or transitions | `src/stores/usePlayerStore.ts`, `src/audio/AudioEngine.ts`, `src/utils/queueHelpers.ts` |
-| 10-band EQ, Slowed+Reverb, Studio FX, or per-device profiles | `src/stores/useEqStore.ts`, `src/utils/deviceProfiles.ts`, `src/components/EqualizerModal.tsx` |
+| 10-band EQ & per-device audio profiles | `src/stores/useEqStore.ts`, `src/utils/deviceProfiles.ts`, `src/components/EqualizerModal.tsx` |
+| Studio FX, Slowed+Reverb & convolution reverb | `src/components/StudioFxModal.tsx`, `src/components/SlowedReverbControl.tsx`, `src/audio/ReverbSynthesizer.ts` |
 | AI Vocal Isolator, ROCm/CUDA setup, or AI De-Reverb | `electron/aiStems.ts`, `src/stores/useStemsStore.ts`, `src/components/AiStemsSettingsPanel.tsx` |
 | Stems Vault manager or Player Bar stem fader | `src/components/StemsVaultView.tsx`, `src/components/VocalIsolatorControl.tsx`, `src/audio/vocalCleanerDsp.ts` |
 | Mashup Studio dual-deck mixer | `src/audio/MashupEngine.ts`, `src/audio/mashupMath.ts`, `src/components/MashupStudioView.tsx` |
 | Clip Maker trimming & offline FLAC/MP3/WAV export | `src/audio/clipRenderer.ts`, `src/audio/wavExporter.ts`, `src/components/ClipMakerModal.tsx` |
 | 999 Tape Deck sequencer, Side A/B, or Cover/Poster PNG | `src/components/MixtapeBuilderView.tsx`, `src/utils/mixtapeCanvas.ts` |
 | Fullscreen Karaoke stage & DOM line rendering | `src/components/KaraokeViewer.tsx`, `src/components/KaraokeLineRenderer.tsx`, `src/audio/KaraokeClock.ts` |
-| `.lrc` parsing, timing math, retiming, or LRC Creator | `src/utils/lrcParser.ts`, `src/utils/karaokeTiming.ts`, `src/components/LrcCreatorModal.tsx` |
+| `.lrc` parsing, timing math, or LRC Creator | `src/utils/lrcParser.ts`, `src/utils/karaokeTiming.ts`, `src/components/LrcCreatorModal.tsx` |
+| Lyric retiming drawer & session-edit opt-out | `src/components/LyricRetimeDrawer.tsx`, `src/utils/sessionEdits.ts` |
+| `.lrc` batch sync & manual match modals | `src/components/LyricsSyncModal.tsx`, `src/components/ManualMatchModal.tsx` |
 | Bar Finder lyric concordance or Lyric Quote Cards | `src/components/BarFinderView.tsx`, `src/utils/lyricSearch.ts`, `src/components/LyricCardModal.tsx` |
 | Ambient Soundscape Lab | `src/audio/AmbientSoundscapeEngine.ts`, `src/stores/useAmbientStore.ts`, `src/components/AmbientLabModal.tsx` |
 | Cinema Visualizer (Vinyl / Cassette / Spectrum) | `src/components/CinemaVisualizer.tsx`, `src/components/AudioReactiveBackground.tsx` |
@@ -368,16 +372,21 @@
 | Snippets Vault & snippet preview playback | `src/components/SnippetsVault.tsx`, `src/components/SnippetPlayer.tsx`, `src/audio/PreviewAudioController.ts` |
 | Smart Era/Mood Radio & custom stations | `src/components/RadioView.tsx`, `src/stores/useRadioStore.ts`, `src/constants/eras.ts` |
 | Interactive Vault Constellation Map & Era/Producer explorer | `src/components/VaultMapView.tsx`, `src/utils/vaultConstellation.ts`, `src/utils/vaultExplorer.ts` |
-| `juicewrld.io` catalog, Auto-Tagger, Tracker, or Genius | `electron/apiProxy.ts`, `src/api/juicewrldApi.ts`, `src/api/autoTagger.ts` |
+| `juicewrld.io` catalog & Auto-Tagger API layer | `electron/apiProxy.ts`, `src/api/juicewrldApi.ts`, `src/api/autoTagger.ts` |
+| Chronological Tracker & Genius annotations | `src/components/TrackerView.tsx`, `src/api/geniusApi.ts`, `src/components/GeniusDrawer.tsx` |
 | Weekly 5×5 Bingo, Weekly Boss Milestone, or Bingo PNG | `src/utils/vaultBingoEngine.ts`, `src/utils/bingoCanvas.ts`, `src/components/VaultBingoPanel.tsx` |
-| 999 Vaultle, Vault Arena, or Grail Brackets / Tier Lists | `src/utils/vaultleEngine.ts`, `src/utils/vaultArenaEngine.ts`, `src/components/GrailArenaView.tsx` |
+| 999 Vaultle, Vault Arena, or Grail Brackets UI | `src/utils/vaultleEngine.ts`, `src/utils/vaultArenaEngine.ts`, `src/components/GrailArenaView.tsx` |
+| Games hub UI & Grail bracket engine | `src/components/GamesView.tsx`, `src/utils/grailBracketEngine.ts` |
 | XP levels, Prestige, Daily/Weekly Quests, Achievements, or Reset | `src/utils/xpEngine.ts`, `src/stores/useXpStore.ts`, `src/stores/useStatsStore.ts` |
 | Listening analytics, Wrapped cards, or Collector Passport PNG | `src/components/StatsView.tsx`, `src/components/WrappedCardModal.tsx`, `src/components/CollectorPassportModal.tsx` |
+| Settings workspace | `src/components/SettingsView.tsx`, `src/stores/useSettingsStore.ts` |
 | Vault Backup/Restore or Vault Health diagnostics | `src/utils/vaultBackup.ts`, `electron/storage.ts`, `src/components/VaultHealthPanel.tsx` |
 | Disk caches, waveform peaks, or RAM/GC memory sweeper | `electron/diskCache.ts`, `electron/memorySweeper.ts`, `src/utils/memoryManager.ts` |
+| Waveform decoding worker & renderer IPC bridge | `src/workers/waveformWorker.ts`, `src/utils/vaultBridge.ts` |
 | Command Palette (`Ctrl+K`) or remappable keyboard shortcuts | `src/components/CommandSearchModal.tsx`, `src/stores/useShortcutsStore.ts`, `src/hooks/useKeyboardShortcuts.ts` |
 | Undo stack or Sidebar Pins | `src/stores/useUndoStore.ts`, `src/stores/usePinsStore.ts`, `src/components/Sidebar.tsx` |
 | Home Hub, Sidebar Studio Dock, or Top Bar navigation | `src/components/HomeHub.tsx`, `src/components/SidebarStudioDock.tsx`, `src/components/TopBar.tsx` |
 | Themes, adaptive cover colors, or Player Dock styles | `src/constants/themes.ts`, `src/stores/useThemeStore.ts`, `src/hooks/useAdaptiveTheme.ts` |
-| Electron IPC, custom protocols, MPRIS2, or Discord RPC | `electron/main.ts`, `electron/preload.ts`, `electron/protocol.ts` |
+| Electron IPC & custom protocols | `electron/main.ts`, `electron/preload.ts`, `electron/protocol.ts` |
+| MPRIS2, Discord RPC & playback sync | `electron/mpris.ts`, `electron/discordRpc.ts`, `src/hooks/useMprisSync.ts` |
 | Build pipeline, icon generation, or Linux desktop installer | `scripts/build-electron.mjs`, `scripts/generate-icon.mjs`, `install.sh` |

@@ -33,15 +33,16 @@ Preserve these contracts whenever modifying code (see `CODEBASE_MAP.md` Section 
 3. **Large-Library Performance**: Keep library tables/grids virtualized (`@tanstack/react-virtual` in `src/components/LibraryView.tsx`), respect bounded `LRUCache` / `electron/diskCache.ts` caps (`CODEBASE_MAP.md` Section 3), and keep heavy waveform peak decoding off the UI thread (`src/workers/waveformWorker.ts`).
 4. **AI Stems GPU/CPU & ROCm Compatibility**: In `electron/aiStems.ts`, preserve NVIDIA CUDA, AMD ROCm channel ordering, `HSA_OVERRIDE_GFX_VERSION`, Python 3.12 provisioning, Python 3.14 `beartype` handling, safe CPU fallback, multi-mode stem caching, and `vocals_dry.flac` AI De-Reverb support (`CODEBASE_MAP.md` Section 3).
 5. **Electron Security & Allowlists**:
-   - Keep `contextIsolation: true`, `nodeIntegration: false`, and `sandbox: true` on `BrowserWindow` instances in `electron/main.ts`.
+   - Keep `contextIsolation: true`, `nodeIntegration: false`, and `sandbox: true` on both `BrowserWindow` instances (`mainWindow` and `miniWindow`) in `electron/main.ts`. `webviewTag: true` is retained on `mainWindow` specifically for `<webview>` snippet embeds in `src/components/SnippetsVault.tsx` and `src/components/SnippetPlayer.tsx`.
    - Expose main-process capabilities strictly via `electron/preload.ts` (`window.vaultApi`) and mirror browser fallbacks in `src/utils/vaultBridge.ts`.
    - Never bypass `isPathAllowed` in `electron/protocol.ts` or `ALLOWED_HOSTS` + atomic `juicewrld.io` slot pacing in `electron/apiProxy.ts`.
-6. **Clean Child-Process, Watcher & Socket Teardown**: Preserve `before-quit` cleanup in `electron/main.ts` (`folderWatcher.stop()`, `aiStemsManager.stopAllWorkers()`, `mprisService.stop()`, `discordRpc.disconnect()`), and ensure abort signals/streams close file descriptors cleanly.
-7. **Key Type & Styling Contracts**:
+6. **Clean Child-Process, Watcher & Socket Teardown**: Preserve `before-quit` cleanup in `electron/main.ts` (`folderWatcher.stop()`, `stopActiveExportProcesses()`, `aiStemsManager.stopAllWorkers()` including `stopAllTransientProcesses()`, `mprisService.stop()`, `discordRpc.disconnect()`), track transient `ffmpeg`/CLI child processes in a `Set`, and ensure abort signals/streams close file descriptors cleanly.
+7. **Storage Allowlist & Backup Schema Alignment**: Every `vaultApi.storage.read`/`write` and `readJsonStore`/`writeJsonStore` key must be present in `allowedStores` (`electron/storage.ts`). Keep backup export/restore/merge (`electron/storage.ts`, `src/utils/vaultBackup.ts`, `src/components/SettingsView.tsx`) aligned with allowlisted top-level keys and nested `settings.*` sub-objects (`theme`, `karaoke`, `eq`, etc.) while maintaining backward-compatible read/merge defaults for older backups.
+8. **Key Type & Styling Contracts**:
    - `AudioTrack.producers` is `CreditPerson[]` (`{ name: string }`), not `string[]`.
    - `usePlayerStore` exposes `currentTrackId: string | null` (not `currentTrack`).
    - Do not reference undefined `--*` CSS variables; use only tokens defined in `src/index.css` or synced by `src/hooks/useAdaptiveTheme.ts`.
-8. **Open-Source Privacy Hygiene**: Never commit personal usernames, hardcoded local home paths, API keys, tokens, `.env*`, `.aistudio/`, or uploaded chat assets (`public/assets/aistudio/`).
+9. **Open-Source Privacy Hygiene**: Never commit personal usernames, hardcoded local home paths, API keys, tokens, `.env*`, `.aistudio/`, or uploaded chat assets (`public/assets/aistudio/`).
 
 ## 4. Commit Conventions
 

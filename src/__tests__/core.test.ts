@@ -21,7 +21,17 @@ import { THEME_PRESETS, LAYOUT_PRESETS } from '../constants/themes';
 import { computeResponsiveGridMetrics } from '../utils/gridLayout';
 import { filterCatalogByDate, filterStrictOnThisDaySongs } from '../api/juicewrldApi';
 import { ERA_STATIONS, MOOD_STATIONS, matchTracksForStation } from '../constants/eras';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { encodeVaultAudioUrl, extractVaultAudioPath } from '../../electron/protocol';
+import {
+  setStorageRootDir,
+  readJsonStore,
+  writeJsonStore,
+  exportFullBackup,
+  restoreFullBackup,
+} from '../../electron/storage';
 import { KaraokeClock } from '../audio/KaraokeClock';
 import {
   countSyllables,
@@ -4445,6 +4455,144 @@ describe('54-Tile Vault Bingo Tiers, Weekly Boss Milestone, Tape Deck DnD & Cons
     expect(unsurfacedGraph.nodes.find((n) => n.eraCode === 'GBGR')?.lensActive).toBe(false);
   });
 });
+
+describe('Electron Storage allowlist & Vault Backup B-01 / B-02 safeguards', () => {
+  it('accepts xp-profile in readJsonStore/writeJsonStore, rejects unknown keys, and handles older backups lacking xp-profile', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), '999-vault-storage-test-'));
+    try {
+      setStorageRootDir(tmpDir);
+
+      const sampleProfile = {
+        version: 3,
+        collectorHandle: 'Vault999',
+        claimedQuestIds: { 'daily-spins-1': 1700000000000 },
+        bonusBoosterXp: 250,
+      };
+      await writeJsonStore('xp-profile', sampleProfile);
+      const loaded = await readJsonStore<typeof sampleProfile | null>('xp-profile', null);
+      expect(loaded).toEqual(sampleProfile);
+
+      // Unknown / legacy top-level keys must be rejected
+      await expect(readJsonStore('theme', null)).rejects.toThrow(/Invalid store name/i);
+      await expect(readJsonStore('karaoke', null)).rejects.toThrow(/Invalid store name/i);
+      await expect(writeJsonStore('unknown-store-key', {})).rejects.toThrow(/Invalid store name/i);
+
+      // Full backup export includes xp-profile
+      const exported = await exportFullBackup();
+      expect(exported.stores['xp-profile']).toEqual(sampleProfile);
+
+      // Older backup lacking xp-profile restores safely without throwing and falls back cleanly
+      const legacyRestore = await restoreFullBackup({
+        app: '999-vault-linux',
+        version: 1,
+        exportedAt: Date.now(),
+        stores: {
+          settings: { general: { compactMode: true } },
+        },
+        lyrics: {},
+      });
+      expect(legacyRestore.ok).toBe(true);
+      expect(legacyRestore.storesRestored).toBe(1);
+      const afterLegacy = await readJsonStore<Record<string, unknown> | null>('xp-profile', null);
+      expect(afterLegacy).toBeNull();
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('merges nested settings.theme and settings.karaoke, folds legacy flat top-level keys, and handles missing or present xp-profile', () => {
+    // 1. Legacy backup with flat top-level theme & karaoke and NO xp-profile
+    const legacyIncoming = {
+      app: '999-vault-linux',
+      version: 1,
+      exportedAt: 1700000000000,
+      stores: {
+        settings: {
+          general: { language: 'en' },
+          theme: undefined,
+        },
+        theme: { presetId: 'gbgr-neon', customAccent: '#ff2a85' },
+        karaoke: { fontSize: 34, showRomaji: false },
+      },
+      lyrics: {},
+    };
+
+    const legacyPreview = inspectBackupBundle(legacyIncoming);
+    expect(legacyPreview.valid).toBe(true);
+    expect(legacyPreview.hasXpProfile).toBe(false);
+
+    const localXp = { version: 3, collectorHandle: 'Local999', claimedQuestIds: { qLocal: 1 } };
+    const mergedFromLegacy = mergeBackupBundle(
+      {
+        settings: {
+          theme: { presetId: 'obsidian-gold' },
+          karaoke: { fontSize: 28 },
+        },
+        'xp-profile': localXp,
+      },
+      legacyPreview.bundle!
+    );
+
+    const mergedSettings = mergedFromLegacy.stores.settings as Record<string, Record<string, unknown>>;
+    expect(mergedSettings.theme).toEqual({
+      presetId: 'obsidian-gold',
+      customAccent: '#ff2a85',
+    });
+    expect(mergedSettings.karaoke).toEqual({
+      fontSize: 28,
+      showRomaji: false,
+    });
+    // Non-allowlisted top-level keys must not leak into merged output
+    expect('theme' in mergedFromLegacy.stores).toBe(false);
+    expect('karaoke' in mergedFromLegacy.stores).toBe(false);
+    // Local xp-profile preserved intact when older backup lacks it
+    expect(mergedFromLegacy.stores['xp-profile']).toEqual(localXp);
+
+    // 2. Modern backup with nested settings.theme/karaoke and xp-profile
+    const modernIncoming = {
+      app: '999-vault-linux',
+      version: 1,
+      exportedAt: 1700000100000,
+      stores: {
+        settings: {
+          theme: { presetId: 'drfl-crimson', glassBlur: 18 },
+          karaoke: { lyricAlign: 'center', glowEnabled: true },
+        },
+        'xp-profile': {
+          version: 3,
+          collectorHandle: 'Backup999',
+          claimedQuestIds: { qBackup: 2 },
+        },
+      },
+      lyrics: {},
+    };
+
+    const modernPreview = inspectBackupBundle(modernIncoming);
+    expect(modernPreview.valid).toBe(true);
+    expect(modernPreview.hasXpProfile).toBe(true);
+
+    const mergedModern = mergeBackupBundle(
+      {
+        settings: {
+          theme: { presetId: 'obsidian-gold' },
+          karaoke: { lyricAlign: 'left' },
+        },
+        'xp-profile': localXp,
+      },
+      modernPreview.bundle!
+    );
+
+    const modernSettings = mergedModern.stores.settings as Record<string, Record<string, unknown>>;
+    expect(modernSettings.theme).toEqual({ presetId: 'obsidian-gold', glassBlur: 18 });
+    expect(modernSettings.karaoke).toEqual({ lyricAlign: 'left', glowEnabled: true });
+    expect(mergedModern.stores['xp-profile']).toEqual({
+      version: 3,
+      collectorHandle: 'Local999',
+      claimedQuestIds: { qBackup: 2, qLocal: 1 },
+    });
+  });
+});
+
 
 
 
