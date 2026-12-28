@@ -54,7 +54,7 @@
     │   └── core.test.ts              # Vitest unit & integration suite covering core engines/utils/stores
     ├── api/                          # juicewrld.io catalog/lyrics/covers, auto-tagger & Genius API
     ├── audio/                        # Web Audio engine, DSP, KaraokeClock, Mashup, Clip/WAV export, BPM/Key
-    ├── components/                   # All UI views, 19 modals, 3 drawers, controls & components/games/*
+    ├── components/                   # All UI views, 20 modals (incl. GameStatsModal), 3 drawers, controls & components/games/*
     ├── constants/                    # 12 Era & 8 Mood radio stations, 16 Karaoke presets & 16 UI themes
     ├── hooks/                        # Adaptive theme CSS sync, global shortcuts, MPRIS/Discord, enrichment
     ├── stores/                       # 18 Zustand state stores (library, player, stems, xp, stats, etc.)
@@ -70,7 +70,7 @@
 ## 2. File-by-File Module Index
 
 ### Core Shell, Electron Main & IPC
-- `electron/main.ts` — Electron entry point; creates sandboxed `BrowserWindow` (`webviewTag: true` retained for `SnippetsVault` / `SnippetPlayer` embeds) + floating mini-player (`?mode=mini`), registers protocols & all `ipcMain` handlers (including tracked transient `ffmpeg` export processes), hydrates allowed roots/watcher, and runs `before-quit` teardown (`stopActiveExportProcesses`, `aiStemsManager.stopAllWorkers`, `folderWatcher`, MPRIS2, Discord RPC).
+- `electron/main.ts` — Electron entry point; creates sandboxed `BrowserWindow` (`webviewTag: true` retained for `SnippetsVault` / `SnippetPlayer` embeds, guarded by `will-attach-webview`) + floating mini-player (`?mode=mini`), registers protocols & all `ipcMain` handlers (including tracked transient `ffmpeg` export processes), hydrates allowed roots/watcher, and runs `before-quit` teardown (`stopActiveExportProcesses`, `aiStemsManager.stopAllWorkers`, `folderWatcher`, MPRIS2, Discord RPC).
 - `electron/preload.ts` — Sandboxed `contextBridge.exposeInMainWorld('vaultApi', ...)` exposing typed renderer API namespaces (`dialogs`, `audio`, `storage`, `backup`, `notifications`, `library`, `lyrics`, `shell`, `api`, `waveform`, `mpris`, `discord`, `memory`, `mini`, `stems`).
 - `electron/protocol.ts` — `registerVaultScheme`, `registerVaultProtocolHandlers`, `setAllowedLibraryRoots`, `allowExtraAudioFile`, `isPathAllowed`, `encodeVaultAudioUrl`, `extractVaultAudioPath`, `getAudioMimeType`; streams local audio via `fs.createReadStream` with HTTP Range (`206`) support (`vault-audio://`), serves cached cover art & allowlisted remote media (`vault-media://`).
 - `electron/storage.ts` — `setStorageRootDir`, `getAppConfigDir`, `getVaultDbPath`, `getLyricsDir`, `getCacheDir`, `ensureAppDirs`, `readJsonStore`, `writeJsonStore`, `exportFullBackup`, `restoreFullBackup`, `readLyricsFile`, `writeLyricsFile`, `deleteLyricsFile`, `listLyricsEntries`, `searchLocalLyricsFiles`; atomic lock-serialized `vault-db.json` persistence and sidecar/vault `.lrc` storage.
@@ -300,6 +300,8 @@
   - `vault-audio://stream?path=<encoded>` (plus `vault-audio://file/<encoded>` & legacy forms) — Direct local streaming via Node `fs.createReadStream` with HTTP `206` Range support, restricted by `isPathAllowed` to `allowedRoots`, `allowedExtraFiles`, and `~/.cache/999-vault/stems`.
   - `vault-media://art/<cacheKey>` — Serves cached cover artwork from `<config>/cache/covers/` with magic-byte MIME detection and path-traversal protection.
   - `vault-media://proxy?url=<httpsUrl>` — Proxies remote audio/media strictly from allowlisted hosts.
+- **`<webview>` Embed Guard (`electron/main.ts`)**:
+  - `webviewTag: true` is retained intentionally on `mainWindow` for `<webview>` snippet embeds in `src/components/SnippetsVault.tsx` and `src/components/SnippetPlayer.tsx`. A `will-attach-webview` handler strips `preload`, forces `nodeIntegration: false`, `contextIsolation: true`, and `sandbox: true`, and restricts guest `src` URLs strictly to `http:` / `https:` (blocking `file:`, `vault-audio:`, `vault-media:`, `javascript:`, etc.).
 - **Renderer `window.vaultApi` Namespaces (`electron/preload.ts` & `src/utils/vaultBridge.ts`)**:
   - Exposed namespaces: `dialogs`, `audio`, `storage`, `backup`, `notifications`, `library`, `lyrics`, `shell`, `api`, `waveform`, `mpris`, `discord`, `memory`, `mini`, `stems` plus URL helpers `toAudioUrl`, `toArtUrl`, `toRemoteAudioProxyUrl`.
 - **Raw `ipcMain` Invoke/Send Channels (`electron/main.ts`)**:

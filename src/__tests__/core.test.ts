@@ -4525,6 +4525,11 @@ describe('Electron Storage allowlist & Vault Backup B-01 / B-02 safeguards', () 
     const mergedFromLegacy = mergeBackupBundle(
       {
         settings: {
+          general: { compactMode: true },
+          audio: { crossfadeSec: 4 },
+          eq: { enabled: true, bands: [0, 1, 0], customPresets: [{ id: 'p-local' }], deviceProfiles: [] },
+          shortcuts: { playPause: 'Space' },
+          vocalCleaner: { enabled: true, level: 'studio' },
           theme: { presetId: 'obsidian-gold' },
           karaoke: { fontSize: 28 },
         },
@@ -4542,6 +4547,12 @@ describe('Electron Storage allowlist & Vault Backup B-01 / B-02 safeguards', () 
       fontSize: 28,
       showRomaji: false,
     });
+    // Sibling keys inside settings must not be clobbered
+    expect(mergedSettings.general).toEqual({ compactMode: true });
+    expect(mergedSettings.audio).toEqual({ crossfadeSec: 4 });
+    expect(mergedSettings.eq?.enabled).toBe(true);
+    expect(mergedSettings.shortcuts).toEqual({ playPause: 'Space' });
+    expect(mergedSettings.vocalCleaner).toEqual({ enabled: true, level: 'studio' });
     // Non-allowlisted top-level keys must not leak into merged output
     expect('theme' in mergedFromLegacy.stores).toBe(false);
     expect('karaoke' in mergedFromLegacy.stores).toBe(false);
@@ -4555,6 +4566,11 @@ describe('Electron Storage allowlist & Vault Backup B-01 / B-02 safeguards', () 
       exportedAt: 1700000100000,
       stores: {
         settings: {
+          general: { folderWatcherEnabled: true },
+          audio: { normalizeLoudness: true },
+          eq: { customPresets: [{ id: 'p-backup' }], deviceProfiles: [] },
+          shortcuts: { nextTrack: 'ArrowRight' },
+          vocalCleaner: { enabled: false, level: 'light' },
           theme: { presetId: 'drfl-crimson', glassBlur: 18 },
           karaoke: { lyricAlign: 'center', glowEnabled: true },
         },
@@ -4574,6 +4590,11 @@ describe('Electron Storage allowlist & Vault Backup B-01 / B-02 safeguards', () 
     const mergedModern = mergeBackupBundle(
       {
         settings: {
+          general: { compactMode: false },
+          audio: { crossfadeSec: 6 },
+          eq: { enabled: true, customPresets: [{ id: 'p-local' }], deviceProfiles: [] },
+          shortcuts: { playPause: 'Space' },
+          vocalCleaner: { enabled: true, level: 'ultra' },
           theme: { presetId: 'obsidian-gold' },
           karaoke: { lyricAlign: 'left' },
         },
@@ -4585,6 +4606,14 @@ describe('Electron Storage allowlist & Vault Backup B-01 / B-02 safeguards', () 
     const modernSettings = mergedModern.stores.settings as Record<string, Record<string, unknown>>;
     expect(modernSettings.theme).toEqual({ presetId: 'obsidian-gold', glassBlur: 18 });
     expect(modernSettings.karaoke).toEqual({ lyricAlign: 'left', glowEnabled: true });
+    expect(modernSettings.general).toEqual({ compactMode: false });
+    expect(modernSettings.audio).toEqual({ crossfadeSec: 6 });
+    expect(((modernSettings.eq?.customPresets as Array<{ id: string }>) ?? []).map((p) => p.id).sort()).toEqual([
+      'p-backup',
+      'p-local',
+    ]);
+    expect(modernSettings.shortcuts).toEqual({ playPause: 'Space' });
+    expect(modernSettings.vocalCleaner).toEqual({ enabled: true, level: 'ultra' });
     expect(mergedModern.stores['xp-profile']).toEqual({
       version: 3,
       collectorHandle: 'Local999',

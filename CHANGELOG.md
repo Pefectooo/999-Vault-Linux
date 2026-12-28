@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **999 Tape Deck Styling**: Eliminated undefined CSS variable borders in `src/components/MixtapeBuilderView.tsx`.
 
 ### Security
+- **Hardened `<webview>` Attachment (`electron/main.ts`)**: Added a `will-attach-webview` guard on `mainWindow.webContents` that strips `preload`, enforces `nodeIntegration: false`, `contextIsolation: true`, and `sandbox: true`, and allows only `http:` / `https:` guest URLs while preserving `webviewTag: true` for snippet embeds in `src/components/SnippetsVault.tsx` and `src/components/SnippetPlayer.tsx`.
 - **Open-Source Repository Hygiene**: Hardened `.gitignore` to exclude `.aistudio/`, `public/assets/aistudio/`, and `.env*` files so internal artifacts, uploaded chat screenshots, and local environment secrets are not committed.
 
 ## [1.0.0] - Undated Baseline

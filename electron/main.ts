@@ -160,6 +160,25 @@ function createMainWindow(): void {
     return { action: 'deny' };
   });
 
+  mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
+    // Strip any preload and enforce strict guest isolation for snippet embeds
+    delete webPreferences.preload;
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
+
+    let allowed = false;
+    try {
+      const parsed = new URL(params.src);
+      allowed = parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    } catch {
+      allowed = false;
+    }
+    if (!allowed) {
+      event.preventDefault();
+    }
+  });
+
   mainWindow.on('closed', () => {
     mainWindow = null;
     if (miniWindow && !miniWindow.isDestroyed()) {
