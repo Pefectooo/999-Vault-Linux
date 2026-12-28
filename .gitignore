@@ -5,3 +5,8 @@ release/
 .vite/
 .DS_Store
 *.log
+.aistudio/
+public/assets/aistudio/
+.env
+.env.local
+.env.*.local
