@@ -43,12 +43,12 @@ class AmbientSoundscapeEngine {
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
-    if (!this.ctx) {
+    if (!this.ctx || this.ctx.state === 'closed') {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return null;
-      this.ctx = new AudioCtx();
+      this.ctx = new AudioCtx({ latencyHint: 'playback' });
       this.masterGain = this.ctx.createGain();
       this.fadeGain = this.ctx.createGain();
       this.masterGain.gain.value = this.masterVolume;
@@ -313,6 +313,14 @@ class AmbientSoundscapeEngine {
   public stop(): void {
     if (!this.running) return;
     this.running = false;
+    if (this.ctx && this.fadeGain) {
+      try {
+        this.fadeGain.gain.cancelScheduledValues(this.ctx.currentTime);
+        this.fadeGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.01);
+      } catch {
+        // ignore
+      }
+    }
     for (const ch of this.channels.values()) {
       for (const s of ch.sources) {
         try {
@@ -336,6 +344,24 @@ class AmbientSoundscapeEngine {
       }
     }
     this.channels.clear();
+    if (this.ctx && this.ctx.state === 'running') {
+      void this.ctx.suspend().catch(() => {});
+    }
+  }
+
+  public async dispose(): Promise<void> {
+    this.stop();
+    const ctx = this.ctx;
+    this.ctx = null;
+    this.masterGain = null;
+    this.fadeGain = null;
+    if (ctx && ctx.state !== 'closed') {
+      try {
+        await ctx.close();
+      } catch {
+        // ignore
+      }
+    }
   }
 
   public isRunning(): boolean {

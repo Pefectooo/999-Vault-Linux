@@ -43,6 +43,7 @@ Preserve these contracts whenever modifying code (see `CODEBASE_MAP.md` Section 
    - `usePlayerStore` exposes `currentTrackId: string | null` (not `currentTrack`).
    - Do not reference undefined `--*` CSS variables; use only tokens defined in `src/index.css` or synced by `src/hooks/useAdaptiveTheme.ts`.
 9. **Open-Source Privacy Hygiene**: Never commit personal usernames, hardcoded local home paths, API keys, tokens, `.env*`, `.aistudio/`, or uploaded chat assets (`public/assets/aistudio/`).
+10. **Linux PipeWire / Web Audio Stability**: Route output sinks exclusively via `AudioContext.setSinkId` (never on `MediaElementAudioSourceNode`-captured `<audio>` elements), let `AudioContext` inherit the native PipeWire graph sample rate with `latencyHint: 'playback'`, keep inactive heavy DSP nodes (EQ, Lo-Fi, Convolver, 8D LFO) dynamically bypassed/stopped, keep `preampDb` active when EQ is bypassed, never run periodic stop-the-world `gc()` while audio is actively playing, and close all `AudioContext` instances cleanly on teardown.
 
 ## 4. Commit Conventions
 

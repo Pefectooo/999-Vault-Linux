@@ -320,7 +320,8 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
 
   cleanRamNow: async (aggressive = true) => {
-    runRendererMemorySweep(aggressive);
+    const skipGc = !aggressive && audioEngine.isActivelyPlaying();
+    runRendererMemorySweep(aggressive, skipGc);
     const res = await vaultApi.memory.sweep();
     set({ memoryStats: res.after, lastSweepResult: res });
     return res;

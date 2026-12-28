@@ -138,13 +138,13 @@ fi
 if [ -n "${PACKAGED_BIN}" ]; then
   cat > "${LAUNCHER_PATH}" <<EOF
 #!/usr/bin/env bash
-exec "${PACKAGED_BIN}" --ozone-platform-hint=auto --enable-features=WaylandWindowDecorations --js-flags="--expose-gc" "\$@"
+exec "${PACKAGED_BIN}" --ozone-platform-hint=auto --enable-features=WaylandWindowDecorations --disable-renderer-backgrounding --disable-background-timer-throttling --js-flags="--expose-gc" "\$@"
 EOF
 else
   cat > "${LAUNCHER_PATH}" <<EOF
 #!/usr/bin/env bash
 cd "${PROJECT_DIR}"
-exec npx electron --ozone-platform-hint=auto --enable-features=WaylandWindowDecorations --js-flags="--expose-gc" . "\$@"
+exec npx electron --ozone-platform-hint=auto --enable-features=WaylandWindowDecorations --disable-renderer-backgrounding --disable-background-timer-throttling --js-flags="--expose-gc" . "\$@"
 EOF
 fi
 chmod +x "${LAUNCHER_PATH}"

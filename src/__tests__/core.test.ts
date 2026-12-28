@@ -99,6 +99,20 @@ import {
   findBindingConflict,
 } from '../stores/useShortcutsStore';
 import {
+  computeEffectivePreampDb,
+  computeEffectivePreampLinear,
+  computeLoudnessGainLinear,
+  createDeviceSignature,
+  createSoftCeilingCurve,
+  dbToLinear,
+  isEqFlatOrBypassed,
+  normalizeSinkId,
+  resolveTargetSinkId,
+  sanitizeLoudnessGainDb,
+  shouldApplySinkSwitch,
+} from '../audio/audioPipelineUtils';
+import { runRendererMemorySweep } from '../utils/memoryManager';
+import {
   computeDailyGoalProgress,
   computeVaultAchievements,
   summarizeVaultAchievements,
@@ -4619,6 +4633,120 @@ describe('Electron Storage allowlist & Vault Backup B-01 / B-02 safeguards', () 
       collectorHandle: 'Local999',
       claimedQuestIds: { qBackup: 2, qLocal: 1 },
     });
+  });
+});
+
+describe('Audio Pipeline DSP Bypass, Headroom, Soft Ceiling & Sink Routing (Linux PipeWire Stability)', () => {
+  it('sanitizes missing, NaN, Infinity, and extreme ReplayGain tags safely', () => {
+    expect(sanitizeLoudnessGainDb(undefined, true)).toBe(0);
+    expect(sanitizeLoudnessGainDb(null, true)).toBe(0);
+    expect(sanitizeLoudnessGainDb(Number.NaN, true)).toBe(0);
+    expect(sanitizeLoudnessGainDb(Number.POSITIVE_INFINITY, true)).toBe(0);
+    expect(sanitizeLoudnessGainDb(Number.NEGATIVE_INFINITY, true)).toBe(0);
+    expect(sanitizeLoudnessGainDb(24, true)).toBe(6);
+    expect(sanitizeLoudnessGainDb(-30, true)).toBe(-12);
+    expect(sanitizeLoudnessGainDb(-4.5, true)).toBe(-4.5);
+    expect(sanitizeLoudnessGainDb(-4.5, false)).toBe(0);
+    expect(computeLoudnessGainLinear(Number.NaN, true)).toBe(1);
+    expect(computeLoudnessGainLinear(-6, true)).toBeCloseTo(dbToLinear(-6), 5);
+  });
+
+  it('preserves preamp headroom (-5 dB) even when 10-band EQ is bypassed and trims heavy positive EQ boosts', () => {
+    const bypassedWithPreamp = {
+      enabled: false,
+      preampDb: -5,
+      bandsDb: [6, 5, 4, 0, 0, 0, 0, 0, 0, 0],
+      bassBoostDb: 4,
+      limiterEnabled: true,
+    };
+    expect(isEqFlatOrBypassed(bypassedWithPreamp)).toBe(true);
+    expect(computeEffectivePreampDb(bypassedWithPreamp)).toBe(-5);
+    expect(computeEffectivePreampLinear(bypassedWithPreamp)).toBeCloseTo(Math.pow(10, -5 / 20), 5);
+
+    const flatEnabled = {
+      enabled: true,
+      preampDb: -3,
+      bandsDb: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      bassBoostDb: 0,
+      limiterEnabled: true,
+    };
+    expect(isEqFlatOrBypassed(flatEnabled)).toBe(true);
+    expect(computeEffectivePreampDb(flatEnabled)).toBe(-3);
+
+    const heavyBoostWithLimiter = {
+      enabled: true,
+      preampDb: 0,
+      bandsDb: [7.5, 7, 4.5, 0, 0, 0, 0, 0, 0, 0],
+      bassBoostDb: 5,
+      limiterEnabled: true,
+    };
+    expect(isEqFlatOrBypassed(heavyBoostWithLimiter)).toBe(false);
+    // Automatic peak-safety trim pulls preamp down below 0 dB when heavy boosts would clip
+    expect(computeEffectivePreampDb(heavyBoostWithLimiter)).toBeLessThan(-3);
+  });
+
+  it('builds a zero-makeup-gain, C1-continuous soft-knee ceiling curve strictly bounded below 0 dBFS', () => {
+    const curve = createSoftCeilingCurve(4097);
+    expect(curve.length).toBe(4097);
+    const mid = (curve.length - 1) / 2;
+    // Exact zero DC offset
+    expect(curve[mid]).toBe(0);
+
+    // Unity gain (zero coloration / zero automatic makeup gain) below -2 dBFS (~0.794)
+    const idxHalf = Math.round(((0.5 + 1) / 2) * (curve.length - 1));
+    const xHalf = (idxHalf * 2) / (curve.length - 1) - 1;
+    expect(curve[idxHalf]).toBeCloseTo(xHalf, 6);
+
+    // Strictly monotonic and bounded below -0.3 dBFS (~0.9661) across entire [-1, 1] domain
+    for (let i = 1; i < curve.length; i++) {
+      expect(curve[i]!).toBeGreaterThanOrEqual(curve[i - 1]!);
+      expect(Math.abs(curve[i]!)).toBeLessThan(0.97);
+    }
+    expect(curve[curve.length - 1]!).toBeGreaterThan(0.9);
+    expect(curve[0]!).toBeLessThan(-0.9);
+  });
+
+  it('normalizes, deduplicates, and recovers missing PipeWire output sinks without rebind loops', () => {
+    expect(normalizeSinkId('')).toBe('');
+    expect(normalizeSinkId('default')).toBe('');
+    expect(normalizeSinkId('  alsa_output.pci  ')).toBe('alsa_output.pci');
+
+    // Initial default '' does not trigger a redundant sink switch
+    expect(shouldApplySinkSwitch(null, '')).toBe(false);
+    expect(shouldApplySinkSwitch(null, 'default')).toBe(false);
+    expect(shouldApplySinkSwitch(null, 'usb-dac-1')).toBe(true);
+    expect(shouldApplySinkSwitch('usb-dac-1', 'usb-dac-1')).toBe(false);
+    expect(shouldApplySinkSwitch('usb-dac-1', 'default')).toBe(true);
+
+    // Missing saved sink falls back cleanly to system default ''
+    expect(resolveTargetSinkId('usb-dac-1', ['default', 'usb-dac-1'])).toEqual({
+      targetSinkId: 'usb-dac-1',
+      fellBackToDefault: false,
+    });
+    expect(resolveTargetSinkId('usb-dac-1', ['default', 'hdmi-out'])).toEqual({
+      targetSinkId: '',
+      fellBackToDefault: true,
+    });
+
+    // Stable devicechange deduplication signature
+    expect(createDeviceSignature('default', 'Headphones (PipeWire)')).toBe(
+      createDeviceSignature('', '  headphones (pipewire)  ')
+    );
+  });
+
+  it('skips stop-the-world V8 gc() during renderer memory sweep when skipGc is true', () => {
+    const gcSpy = vi.fn();
+    const prevGc = (globalThis as { gc?: () => void }).gc;
+    (globalThis as { gc?: () => void }).gc = gcSpy;
+    try {
+      runRendererMemorySweep(false, true);
+      expect(gcSpy).not.toHaveBeenCalled();
+
+      runRendererMemorySweep(false, false);
+      expect(gcSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      (globalThis as { gc?: () => void }).gc = prevGc;
+    }
   });
 });
 

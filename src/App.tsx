@@ -18,7 +18,12 @@ import { useUIStore } from './stores/useUIStore';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useAdaptiveTheme } from './hooks/useAdaptiveTheme';
 import { useMprisSync } from './hooks/useMprisSync';
-import { configurePeriodicGc } from './utils/memoryManager';
+import { configurePeriodicGc, scheduleIdleGc } from './utils/memoryManager';
+import { audioEngine } from './audio/AudioEngine';
+import { ambientSoundscapeEngine } from './audio/AmbientSoundscapeEngine';
+import { gameAudioController } from './audio/GameAudioController';
+import { previewAudioController } from './audio/PreviewAudioController';
+import { createDeviceSignature, resolveTargetSinkId } from './audio/audioPipelineUtils';
 import { getEffectiveCoverUrl } from './utils/format';
 import { formatBackupAge, isBackupOverdue } from './utils/vaultBackup';
 import { vaultApi } from './utils/vaultBridge';
@@ -206,6 +211,7 @@ const MainWorkspace: React.FC = () => {
   const topBarStyle = useThemeStore((s) => s.layout.topBarStyle);
   const setLayoutConfig = useThemeStore((s) => s.setLayoutConfig);
   const currentTrackId = usePlayerStore((s) => s.currentTrackId);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
 
   useKeyboardShortcuts();
   useAdaptiveTheme();
@@ -280,14 +286,23 @@ const MainWorkspace: React.FC = () => {
       void useSettingsStore.getState().refreshWatcherStatus();
     });
 
-    const handleBeforeUnload = () => {
+    let unloaded = false;
+    const handleTeardown = () => {
+      if (unloaded) return;
+      unloaded = true;
       void usePlayerStore.getState().persistPlaybackSession();
+      previewAudioController.stop();
+      void ambientSoundscapeEngine.dispose();
+      void gameAudioController.closeContext();
+      void audioEngine.dispose();
     };
-    window.addEventListener('beforeunload', handleBeforeUnload);
+    window.addEventListener('beforeunload', handleTeardown);
+    window.addEventListener('pagehide', handleTeardown);
 
     return () => {
       unsubWatcher();
-      window.removeEventListener('beforeunload', handleBeforeUnload);
+      window.removeEventListener('beforeunload', handleTeardown);
+      window.removeEventListener('pagehide', handleTeardown);
     };
   }, []);
 
@@ -297,23 +312,49 @@ const MainWorkspace: React.FC = () => {
 
   useEffect(() => {
     configurePeriodicGc(gcIntervalMinutes, (aggressive) => {
+      // Never trigger stop-the-world GC or main-process memory sweeps while audio is actively streaming
+      if (!aggressive && audioEngine.isActivelyPlaying()) return;
       void useSettingsStore.getState().cleanRamNow(aggressive);
     });
   }, [gcIntervalMinutes]);
 
-  // Auto-apply saved per-device EQ/Audio profile when headphones/speakers hot-plug
+  useEffect(() => {
+    scheduleIdleGc(isPlaying, (aggressive) => {
+      if (audioEngine.isActivelyPlaying()) return;
+      void useSettingsStore.getState().cleanRamNow(aggressive);
+    });
+  }, [isPlaying]);
+
+  // Debounced & deduplicated PipeWire/OS devicechange handler:
+  // prevents sink rebind loops during rapid stream setup bursts and recovers cleanly to default sink if a device disappears
   useEffect(() => {
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.addEventListener) return;
-    const handleDeviceChange = async () => {
+    let debounceTimer: number | null = null;
+    let lastDeviceSig = '';
+
+    const processDeviceChange = async () => {
       try {
         const devices = await navigator.mediaDevices.enumerateDevices();
         const outputs = devices.filter((d) => d.kind === 'audiooutput');
-        const currentSinkId = useSettingsStore.getState().outputDeviceId || 'default';
+        const outputIds = outputs.map((d) => d.deviceId);
+        const savedSinkId = useSettingsStore.getState().outputDeviceId || '';
+        const { targetSinkId, fellBackToDefault } = resolveTargetSinkId(savedSinkId, outputIds);
+
+        if (fellBackToDefault) {
+          void audioEngine.setOutputDevice('');
+        }
+
+        const lookupId = targetSinkId || 'default';
         const activeOut =
-          outputs.find((d) => d.deviceId === currentSinkId) ??
+          outputs.find((d) => d.deviceId === lookupId) ??
           outputs.find((d) => d.deviceId === 'default') ??
           outputs[0];
         if (!activeOut) return;
+
+        const sig = createDeviceSignature(activeOut.deviceId, activeOut.label);
+        if (sig === lastDeviceSig) return;
+        lastDeviceSig = sig;
+
         const matched = useEqStore.getState().applyProfileForDevice(activeOut.deviceId, activeOut.label);
         if (matched) {
           if (typeof matched.outputVolume === 'number') {
@@ -325,8 +366,22 @@ const MainWorkspace: React.FC = () => {
         // ignore permission/enumeration failures
       }
     };
+
+    const handleDeviceChange = () => {
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        void processDeviceChange();
+      }, 350);
+    };
+
     navigator.mediaDevices.addEventListener('devicechange', handleDeviceChange);
     return () => {
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
       navigator.mediaDevices.removeEventListener('devicechange', handleDeviceChange);
     };
   }, []);

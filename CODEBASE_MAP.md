@@ -83,14 +83,15 @@
 - `src/index.css` — Tailwind CSS v4 entry (`@import "tailwindcss";`), base theme CSS custom properties, scrollbar styling, and Liquid Glass utility classes.
 
 ### Audio Engine, DSP, Loudness, Export & Vocal Cleaner
-- `src/audio/AudioEngine.ts` — `audioEngine`, `EQ_FREQUENCIES`, `EQ_PRESETS` (6), `TRANSITION_STYLES` (6); dual-deck Web Audio playback graph with 10-band EQ, Slowed + Reverb, 8D/Nightcore/Vinyl Studio FX, equal-power crossfades, phase-locked dual-stem playback (`Vocals` + `Instrumental`), `-14 LUFS` loudness gain compensation, and 60fps analyser bands.
+- `src/audio/AudioEngine.ts` — `audioEngine`, `EQ_FREQUENCIES`, `EQ_PRESETS` (6), `TRANSITION_STYLES` (6); dual-deck Web Audio playback graph (`latencyHint: 'playback'`) with dynamic true-bypass 10-band EQ/Lo-Fi/Reverb/8D LFO stages, bypass-safe preamp/headroom, unity-gain soft-knee peak ceiling (`WaveShaperNode`), click-free transport envelopes (`loadAndPlay`, `play`, `pause`, `seek`, `stop`), equal-power crossfades, phase-locked dual-stem playback, single-owner `AudioContext.setSinkId` routing, PipeWire `statechange` recovery, and `dispose()` teardown.
+- `src/audio/audioPipelineUtils.ts` — `sanitizeLoudnessGainDb`, `computeLoudnessGainLinear`, `isEqFlatOrBypassed`, `computeEffectivePreampDb`, `computeEffectivePreampLinear`, `createSoftCeilingCurve`, `normalizeSinkId`, `resolveTargetSinkId`, `shouldApplySinkSwitch`, `createDeviceSignature`; pure, unit-tested DSP headroom, soft ceiling, ReplayGain safety, and PipeWire sink routing helpers.
 - `src/audio/ReverbSynthesizer.ts` — `getSyntheticImpulseResponse`, `clearImpulseCache`; procedural stereo convolution reverb IR generator with cache.
 - `src/audio/vocalCleanerDsp.ts` — `VocalCleanerDspParams`, `getVocalCleanerParams`; pure DSP parameter profiles (`light` / `studio` / `ultra`) for the isolated vocal bus (HPF, bleed notch, presence, de-esser, gate, limiter).
 - `src/audio/silenceTrimmer.ts` — `SILENCE_THRESHOLD_DB` (`-55`), `MIN_SILENCE_MS` (`1500`), `SilenceTrimStateMachine`; leading/trailing silence auto-skip state machine.
 - `src/audio/bpmKeyAnalyzer.ts` — `downsampleMono`, `detectBpmFromPcm`, `detectKeyFromPcm`, `analyzeAudioTrackBpmAndKey`; offline PCM onset-autocorrelation BPM detector + Goertzel chromagram / Krumhansl-Schmuckler musical key detector.
 - `src/audio/wavExporter.ts` — `encodePcmChannelsToWav`, `encodeAudioBufferToWav`, `renderTrackMixToWav`; offline `OfflineAudioContext` mix/stem renderer with active DSP chain to WAV bytes (transcoded by Electron `ffmpeg` to FLAC or 320 kbps MP3).
 - `src/audio/PreviewAudioController.ts` — `previewAudioController`; standalone snippet/track preview audio controller isolated from main deck state.
-- `src/audio/GameAudioController.ts` — `GameAudioController`, `gameAudioController`; dedicated short-clip audio engine for 999 Vaultle and Vault Arena rounds.
+- `src/audio/GameAudioController.ts` — `GameAudioController`, `gameAudioController`; dedicated short-clip audio engine (`latencyHint: 'playback'`, context suspend/close teardown) for 999 Vaultle and Vault Arena rounds.
 - `src/utils/deviceProfiles.ts` — `normalizeDeviceLabel`, `findMatchingDeviceProfile`; matches PipeWire/PulseAudio output devices to saved per-device EQ/volume profiles.
 - `src/utils/harmonicMix.ts` — `parseMusicalKeyToCamelot`, `computeCamelotDistance`, `computeEffectiveBpmDelta`, `sortTracksHarmonically`, `scoreAutoMixPair`, `pickBestAutoMixCandidate`, `evaluateSmartPlaylist`; Camelot Wheel harmonic sorting, Auto-Mix DJ scoring, and dynamic Smart Playlist rule evaluation.
 - `electron/waveformHelper.ts` — `getWaveformSample`, `saveComputedWaveformPeaks`; byte-sampling waveform fallback and disk peak cache bridge.
@@ -333,13 +334,13 @@
 | `<config>/cache/waveforms/` | `electron/diskCache.ts` | Quantized `.wf` peak caches (20 MB cap) |
 | `~/.config/999-vault-linux/{venv,tools-venv,models,ai-stems-config.json}` | `electron/aiStems.ts` | Hardcoded under `os.homedir()` (ignores `$XDG_CONFIG_HOME`/`userData`): Python venv, `uv` tools-venv, RoFormer `.ckpt` weights & AI stems config |
 | `~/.cache/999-vault/stems/` | `electron/aiStems.ts` | Hardcoded under `os.homedir()` (omits `-linux`, ignores `$XDG_CACHE_HOME`): cached FLAC vocals, instrumentals & `vocals_dry.flac` stems (user-configurable GB cap) |
-| `~/.local/share/999-vault-linux/` & `~/.local/bin/999-vault` | `install.sh` | Installed Linux Electron bundle & CLI launcher (`--ozone-platform-hint=auto --enable-features=WaylandWindowDecorations`) |
+| `~/.local/share/999-vault-linux/` & `~/.local/bin/999-vault` | `install.sh` | Installed Linux Electron bundle & CLI launcher (`--ozone-platform-hint=auto --enable-features=WaylandWindowDecorations --disable-renderer-backgrounding --disable-background-timer-throttling`) |
 | `~/.local/share/applications/999-vault.desktop` & `${XDG_DESKTOP_DIR:-~/Desktop}/999-vault.desktop` | `install.sh` | Linux application menu & desktop shortcuts + hicolor icons (`~/.local/share/icons/hicolor/`) |
 
 ### Test Mapping
 - **Covered by `src/__tests__/core.test.ts`**:
-  - **Core Utilities & Stores**: `LRUCache`, `fuzzyMatch`, `electron/protocol.ts` URL codec, `electron/storage.ts` (`readJsonStore`, `writeJsonStore`, `exportFullBackup`, `restoreFullBackup` allowlist & `xp-profile`), `src/utils/format.ts` (`classifyTrackQuality`, `getTrackCoverCandidates`), `vaultHealth`, `filenameFormatter`, `vaultBackup` (nested & legacy `theme`/`karaoke` + `xp-profile` merge), `versionGrouping`, `useUndoStore`, `usePinsStore`, `useShortcutsStore`.
-  - **Audio, DSP & Queue**: `PlaySessionTracker`, `KaraokeClock`, `SilenceTrimStateMachine`, `vocalCleanerDsp`, `mashupMath`, `clipRenderer`, `bpmKeyAnalyzer`, `deviceProfiles`, `harmonicMix`, `smartShuffle`, `queueHelpers`, `playlistSort`, `sessionResume`, `usePlayerStore` (`playOrToggleTrack`).
+  - **Core Utilities & Stores**: `LRUCache`, `fuzzyMatch`, `electron/protocol.ts` URL codec, `electron/storage.ts` (`readJsonStore`, `writeJsonStore`, `exportFullBackup`, `restoreFullBackup` allowlist & `xp-profile`), `src/utils/format.ts` (`classifyTrackQuality`, `getTrackCoverCandidates`), `vaultHealth`, `filenameFormatter`, `vaultBackup` (nested & legacy `theme`/`karaoke` + `xp-profile` merge), `versionGrouping`, `memoryManager` (`runRendererMemorySweep` GC skip guard), `useUndoStore`, `usePinsStore`, `useShortcutsStore`.
+  - **Audio, DSP & Queue**: `PlaySessionTracker`, `KaraokeClock`, `SilenceTrimStateMachine`, `audioPipelineUtils` (ReplayGain sanitization, bypass-safe preamp/headroom, unity-gain soft-knee ceiling curve, PipeWire sink routing dedupe/fallback), `vocalCleanerDsp`, `mashupMath`, `clipRenderer`, `bpmKeyAnalyzer`, `deviceProfiles`, `harmonicMix`, `smartShuffle`, `queueHelpers`, `playlistSort`, `sessionResume`, `usePlayerStore` (`playOrToggleTrack`).
   - **Lyrics & Karaoke**: `lrcParser` (verbatim preservation, word timing synthesis, `isCorruptedJuiceWrldCachedLrc`), `karaokeTiming` (`CriticallyDampedSpring`, frame evaluation), `sessionEdits`, `lyricSearch`, `KARAOKE_PRESETS`.
   - **UI Themes & Layout**: `THEME_PRESETS`, `LAYOUT_PRESETS`, `gridLayout`, `libraryFilters`.
   - **Archive, Games, XP & Integrations**: `ERA_STATIONS`/`MOOD_STATIONS`, `juicewrldApi` date filters & alternate-title matching, `electron/discordRpc.ts` validation & activity builder, `vaultleEngine`, `vaultArenaEngine`, `grailBracketEngine`, `vaultBingoEngine`, `xpEngine`, `useXpStore` reset, `achievements`, `statsHelpers`, `historyAnalytics`, `statsExport`, `mixtapeCanvas` (`reorderMixtapeTracks`), `vaultConstellation` (`buildVaultConstellationGraph`).
@@ -351,7 +352,7 @@
 | Task | Primary Files (1–3) |
 | --- | --- |
 | Playback, Up Next queue, shuffle, Auto-Mix, or transitions | `src/stores/usePlayerStore.ts`, `src/audio/AudioEngine.ts`, `src/utils/queueHelpers.ts` |
-| 10-band EQ & per-device audio profiles | `src/stores/useEqStore.ts`, `src/utils/deviceProfiles.ts`, `src/components/EqualizerModal.tsx` |
+| 10-band EQ, headroom, soft ceiling & PipeWire sink routing | `src/audio/audioPipelineUtils.ts`, `src/audio/AudioEngine.ts`, `src/stores/useEqStore.ts` |
 | Studio FX, Slowed+Reverb & convolution reverb | `src/components/StudioFxModal.tsx`, `src/components/SlowedReverbControl.tsx`, `src/audio/ReverbSynthesizer.ts` |
 | AI Vocal Isolator, ROCm/CUDA setup, or AI De-Reverb | `electron/aiStems.ts`, `src/stores/useStemsStore.ts`, `src/components/AiStemsSettingsPanel.tsx` |
 | Stems Vault manager or Player Bar stem fader | `src/components/StemsVaultView.tsx`, `src/components/VocalIsolatorControl.tsx`, `src/audio/vocalCleanerDsp.ts` |

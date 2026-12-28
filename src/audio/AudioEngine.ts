@@ -9,6 +9,17 @@ import { getSyntheticImpulseResponse, clearImpulseCache } from './ReverbSynthesi
 import { SilenceTrimStateMachine } from './silenceTrimmer';
 import { registerCleanupHook } from '../utils/memoryManager';
 import { getVocalCleanerParams, type VocalCleanerDspParams } from './vocalCleanerDsp';
+import {
+  CLICK_FREE_RAMP_SEC,
+  DSP_PARAM_TC_SEC,
+  computeEffectivePreampLinear,
+  computeLoudnessGainLinear,
+  createSoftCeilingCurve,
+  isEqFlatOrBypassed,
+  normalizeSinkId,
+  sanitizeLoudnessGainDb,
+  shouldApplySinkSwitch,
+} from './audioPipelineUtils';
 export { getVocalCleanerParams, type VocalCleanerDspParams };
 
 function createEqualPowerCurves(steps = 128): {
@@ -83,10 +94,15 @@ interface DeckSlot {
 }
 
 /**
- * Glitch-free dual-deck Web Audio API DSP chain:
- * MediaElementAudioSourceNode -> Deck Filter -> Deck Gain -> Preamp -> 10-Band EQ -> Bass Shelf
- *   -> DynamicsCompressor (ReplayGain / Soft Limiter)
- *   -> Parallel Dry/Wet ConvolverNode (Reverb) -> StereoPannerNode -> Master Gain -> AnalyserNode -> Destination
+ * Glitch-free dual-deck Web Audio API DSP chain with dynamic true-bypass:
+ * MediaElementAudioSourceNode -> Deck Filter -> Deck Gain -> LoudnessNorm (ReplayGain)
+ *   -> Preamp (always active, even when EQ bypassed)
+ *   -> [Dynamic True-Bypass: 10-Band EQ -> Bass Shelf]
+ *   -> [Dynamic True-Bypass: Vinyl/Cassette Lo-Fi Rack + On-Demand Crackle]
+ *   -> Unity-Gain Soft-Knee Peak Ceiling (WaveShaperNode, zero auto makeup gain)
+ *   -> [Dynamic True-Bypass Parallel ConvolverNode (Reverb)]
+ *   -> StereoPannerNode (+ On-Demand 8D Spatial Orbit LFO)
+ *   -> Transport Click-Free Envelope Gain -> Master Gain -> AnalyserNode -> Destination
  */
 class AudioEngineImpl {
   private ctx: AudioContext | null = null;
@@ -96,6 +112,11 @@ class AudioEngineImpl {
   private loudnessNormGain: GainNode | null = null;
   private trackLoudnessGainDb = 0;
   private preampNode: GainNode | null = null;
+  private eqBypassGain: GainNode | null = null;
+  private eqWetGain: GainNode | null = null;
+  private postEqBus: GainNode | null = null;
+  private eqChainConnected = false;
+  private eqDisconnectTimer: number | null = null;
   private eqNodes: BiquadFilterNode[] = [];
   private bassBoostNode: BiquadFilterNode | null = null;
   // Synchronized AI Stems dual-track playback (Vocals + Instrumental -> LoudnessNorm -> Preamp)
@@ -132,21 +153,34 @@ class AudioEngineImpl {
   private stemSwapInFlight = false;
   private stemSwapIntendedPlaying: boolean | null = null;
   private stemSwapCapturedPos: number | null = null;
-  // Studio FX Lab DSP nodes
+  // Studio FX Lab DSP nodes (dynamically bypassed/disconnected when inactive)
+  private lofiBypassGain: GainNode | null = null;
+  private lofiWetGain: GainNode | null = null;
+  private postLofiBus: GainNode | null = null;
+  private lofiChainConnected = false;
+  private lofiDisconnectTimer: number | null = null;
   private lofiHighPass: BiquadFilterNode | null = null;
   private lofiLowPass: BiquadFilterNode | null = null;
   private lofiShaper: WaveShaperNode | null = null;
   private lofiNoiseGain: GainNode | null = null;
   private lofiNoiseSource: AudioBufferSourceNode | null = null;
+  private lofiCrackleBuffer: AudioBuffer | null = null;
   private spatialLfo: OscillatorNode | null = null;
   private spatialLfoGain: GainNode | null = null;
-  private limiterNode: DynamicsCompressorNode | null = null;
+  private spatialLfoStopTimer: number | null = null;
+  // Unity-gain soft-knee peak ceiling (replaces DynamicsCompressorNode to prevent auto-makeup clipping)
+  private softLimiterNode: WaveShaperNode | null = null;
+  private softCeilingCurve: Float32Array<ArrayBuffer> = createSoftCeilingCurve();
   private dryGain: GainNode | null = null;
   private wetGain: GainNode | null = null;
   private convolverNode: ConvolverNode | null = null;
+  private convolverConnected = false;
+  private convolverDisconnectTimer: number | null = null;
   private pannerNode: StereoPannerNode | null = null;
+  private transportGain: GainNode | null = null;
   private masterGain: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
+  private vuSplitter: ChannelSplitterNode | null = null;
   private analyserL: AnalyserNode | null = null;
   private analyserR: AnalyserNode | null = null;
   private vuBufL: Float32Array<ArrayBuffer> = new Float32Array(new ArrayBuffer(256 * 4));
@@ -171,6 +205,16 @@ class AudioEngineImpl {
   private transitionTimer: number | null = null;
   private brakeInterval: number | null = null;
   private currentSinkId = '';
+  private appliedSinkId: string | null = null;
+  private sinkSwitchChain: Promise<boolean> = Promise.resolve(true);
+  private transportToken = 0;
+  private pauseFadeTimer: number | null = null;
+  private seekToken = 0;
+  private seekFadeTimer: number | null = null;
+  private loadToken = 0;
+  private ctxRecoveryTimer: number | null = null;
+  private ctxRecoveryAttempts = 0;
+  private disposed = false;
 
   private eqConfig: EqualizerConfig = {
     enabled: true,
@@ -432,10 +476,30 @@ class AudioEngineImpl {
   }
 
   private ensureGraph(): AudioContext {
-    if (this.ctx) return this.ctx;
+    if (this.ctx && this.ctx.state !== 'closed') return this.ctx;
+    this.disposed = false;
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    // Match native PipeWire/OS graph sample rate with xrun-resistant playback latency buffering
     const ctx = new AudioCtx({ latencyHint: 'playback' });
     this.ctx = ctx;
+    this.appliedSinkId = '';
+    this.ctxRecoveryAttempts = 0;
+
+    // Recover gracefully if PipeWire transiently restarts or suspends the sink mid-playback
+    ctx.addEventListener('statechange', () => {
+      if (this.disposed || this.ctx !== ctx) return;
+      if (ctx.state === 'running') {
+        this.ctxRecoveryAttempts = 0;
+        if (this.ctxRecoveryTimer !== null) {
+          window.clearTimeout(this.ctxRecoveryTimer);
+          this.ctxRecoveryTimer = null;
+        }
+        return;
+      }
+      if ((ctx.state === 'suspended' || (ctx.state as string) === 'interrupted') && this.isActivelyPlaying()) {
+        this.scheduleContextRecovery(ctx);
+      }
+    });
 
     // Dual Deck sources -> per-deck low-pass filter (for DJ Filter Sweep) -> per-deck gain
     const wireDeck = (deck: DeckSlot, initialGain: number) => {
@@ -526,8 +590,18 @@ class AudioEngineImpl {
     this.stemInstGain.connect(this.stemBusGain);
     this.stemBusGain.connect(this.loudnessNormGain);
 
-    // 10-Band Equalizer
-    let chainNode: AudioNode = this.preampNode;
+    // Dynamic True-Bypass 10-Band Equalizer + Bass Shelf
+    // Default path routes preamp -> eqBypassGain -> postEqBus so 11 biquads consume zero audio-thread CPU when flat/bypassed
+    this.eqBypassGain = ctx.createGain();
+    this.eqBypassGain.gain.value = 1;
+    this.eqWetGain = ctx.createGain();
+    this.eqWetGain.gain.value = 0;
+    this.postEqBus = ctx.createGain();
+    this.postEqBus.gain.value = 1;
+
+    this.preampNode.connect(this.eqBypassGain);
+    this.eqBypassGain.connect(this.postEqBus);
+
     this.eqNodes = EQ_FREQUENCIES.map((freq, idx) => {
       const filter = ctx.createBiquadFilter();
       if (idx === 0) filter.type = 'lowshelf';
@@ -536,19 +610,33 @@ class AudioEngineImpl {
       filter.frequency.value = freq;
       filter.Q.value = idx === 0 || idx === EQ_FREQUENCIES.length - 1 ? 0.7 : 1.35;
       filter.gain.value = 0;
-      chainNode.connect(filter);
-      chainNode = filter;
       return filter;
     });
+    for (let i = 0; i < this.eqNodes.length - 1; i++) {
+      this.eqNodes[i]!.connect(this.eqNodes[i + 1]!);
+    }
 
-    // Dedicated subtle Bass Shelf
+    // Dedicated subtle Bass Shelf (wired at tail of EQ chain only when EQ is active)
     this.bassBoostNode = ctx.createBiquadFilter();
     this.bassBoostNode.type = 'lowshelf';
     this.bassBoostNode.frequency.value = 85;
     this.bassBoostNode.gain.value = 0;
-    chainNode.connect(this.bassBoostNode);
+    this.eqNodes[this.eqNodes.length - 1]!.connect(this.bassBoostNode);
+    this.bassBoostNode.connect(this.eqWetGain);
+    this.eqChainConnected = false;
 
-    // Vinyl / Cassette Lo-Fi rack (band-limit + warm tape saturation + procedural crackle)
+    // Dynamic True-Bypass Vinyl / Cassette Lo-Fi rack
+    // Disconnected by default so WaveShaper 2x oversampling & noise buffer never run when Lo-Fi is off
+    this.lofiBypassGain = ctx.createGain();
+    this.lofiBypassGain.gain.value = 1;
+    this.lofiWetGain = ctx.createGain();
+    this.lofiWetGain.gain.value = 0;
+    this.postLofiBus = ctx.createGain();
+    this.postLofiBus.gain.value = 1;
+
+    this.postEqBus.connect(this.lofiBypassGain);
+    this.lofiBypassGain.connect(this.postLofiBus);
+
     this.lofiHighPass = ctx.createBiquadFilter();
     this.lofiHighPass.type = 'highpass';
     this.lofiHighPass.frequency.value = 20;
@@ -558,88 +646,64 @@ class AudioEngineImpl {
     this.lofiLowPass.Q.value = 0.7;
     this.lofiShaper = ctx.createWaveShaper();
     this.lofiShaper.curve = null;
-    this.lofiShaper.oversample = '2x';
-
-    this.bassBoostNode.connect(this.lofiHighPass);
+    this.lofiShaper.oversample = 'none';
     this.lofiHighPass.connect(this.lofiLowPass);
     this.lofiLowPass.connect(this.lofiShaper);
+    this.lofiShaper.connect(this.lofiWetGain);
+    this.lofiChainConnected = false;
 
-    // Procedural subtle vinyl crackle & tape hiss generator (zero external asset files)
-    const crackleLen = Math.floor(ctx.sampleRate * 4);
-    const crackleBuf = ctx.createBuffer(2, crackleLen, ctx.sampleRate);
-    for (let ch = 0; ch < 2; ch++) {
-      const data = crackleBuf.getChannelData(ch);
-      for (let i = 0; i < crackleLen; i++) {
-        const hiss = (Math.random() * 2 - 1) * 0.024;
-        const pop = Math.random() < 0.00032 ? (Math.random() * 2 - 1) * 0.55 : 0;
-        data[i] = hiss + pop;
-      }
-    }
     this.lofiNoiseGain = ctx.createGain();
     this.lofiNoiseGain.gain.value = 0;
-    this.lofiNoiseSource = ctx.createBufferSource();
-    this.lofiNoiseSource.buffer = crackleBuf;
-    this.lofiNoiseSource.loop = true;
-    this.lofiNoiseSource.connect(this.lofiNoiseGain);
-    this.lofiNoiseSource.start();
 
-    // ReplayGain / Soft Limiter
-    this.limiterNode = ctx.createDynamicsCompressor();
-    this.limiterNode.threshold.value = -1.5;
-    this.limiterNode.knee.value = 6;
-    this.limiterNode.ratio.value = 12;
-    this.limiterNode.attack.value = 0.003;
-    this.limiterNode.release.value = 0.14;
-    this.lofiShaper.connect(this.limiterNode);
-    this.lofiNoiseGain.connect(this.limiterNode);
+    // Unity-gain Soft-Knee Peak Ceiling (WaveShaperNode, linear below -2 dBFS, smooth cap at -0.3 dBFS, zero auto makeup gain)
+    this.softLimiterNode = ctx.createWaveShaper();
+    this.softLimiterNode.oversample = 'none';
+    this.softLimiterNode.curve =
+      this.eqConfig.limiterEnabled || this.eqConfig.replayGainEnabled ? this.softCeilingCurve : null;
+    this.postLofiBus.connect(this.softLimiterNode);
 
-    // Parallel Dry/Wet ConvolverNode (Concert Hall Reverb + Slowed+Reverb + 8D Ambient)
+    // Parallel Dry/Wet ConvolverNode (connected ONLY when effective wet mix > 0)
     this.dryGain = ctx.createGain();
     this.wetGain = ctx.createGain();
     this.convolverNode = ctx.createConvolver();
     this.convolverNode.normalize = true;
     this.dryGain.gain.value = 1;
     this.wetGain.gain.value = 0;
+    this.convolverConnected = false;
 
-    this.limiterNode.connect(this.dryGain);
-    this.limiterNode.connect(this.convolverNode);
-    this.convolverNode.connect(this.wetGain);
+    this.softLimiterNode.connect(this.dryGain);
 
-    // True Stereo Balance Pan (L — C — R) + 8D Spatial Orbit LFO
+    // True Stereo Balance Pan (L — C — R) + On-Demand 8D Spatial Orbit LFO
     this.pannerNode = ctx.createStereoPanner();
     this.pannerNode.pan.value = 0;
     this.dryGain.connect(this.pannerNode);
-    this.wetGain.connect(this.pannerNode);
 
-    this.spatialLfo = ctx.createOscillator();
-    this.spatialLfo.type = 'sine';
-    this.spatialLfo.frequency.value = this.studioFx.spatial8DSpeed;
     this.spatialLfoGain = ctx.createGain();
     this.spatialLfoGain.gain.value = 0;
-    this.spatialLfo.connect(this.spatialLfoGain);
-    this.spatialLfoGain.connect(this.pannerNode.pan);
-    this.spatialLfo.start();
 
-    // Master Gain -> AnalyserNode -> Destination (+ Stereo L/R splitters for Cinema VU)
+    // Click-Free Transport Envelope -> Master Gain -> AnalyserNode -> Destination
+    this.transportGain = ctx.createGain();
+    this.transportGain.gain.value = 1;
     this.masterGain = ctx.createGain();
-    this.masterGain.gain.value = this.muted ? 0 : this.volume;
-    this.pannerNode.connect(this.masterGain);
+    this.masterGain.gain.value = this.muted ? 0 : this.volume * this.fadeMultiplier * this.previewDuckMultiplier;
+    this.pannerNode.connect(this.transportGain);
+    this.transportGain.connect(this.masterGain);
 
     this.analyser = ctx.createAnalyser();
     this.analyser.fftSize = 512;
     this.analyser.smoothingTimeConstant = 0.82;
     this.freqData = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount));
 
-    const vuSplitter = ctx.createChannelSplitter(2);
+    this.vuSplitter = ctx.createChannelSplitter(2);
     this.analyserL = ctx.createAnalyser();
     this.analyserL.fftSize = 256;
     this.analyserR = ctx.createAnalyser();
     this.analyserR.fftSize = 256;
 
     this.masterGain.connect(this.analyser);
-    this.masterGain.connect(vuSplitter);
-    vuSplitter.connect(this.analyserL, 0);
-    vuSplitter.connect(this.analyserR, 1);
+    this.masterGain.connect(this.vuSplitter);
+    this.vuSplitter.connect(this.analyserL, 0);
+    this.vuSplitter.connect(this.analyserR, 1);
     this.analyser.connect(ctx.destination);
 
     this.applyEqToNodes();
@@ -655,6 +719,125 @@ class AudioEngineImpl {
     }
 
     return ctx;
+  }
+
+  private scheduleContextRecovery(ctx: AudioContext): void {
+    if (this.ctxRecoveryTimer !== null || this.ctxRecoveryAttempts >= 3) return;
+    const delays = [120, 320, 750];
+    const delayMs = delays[this.ctxRecoveryAttempts] ?? 750;
+    this.ctxRecoveryAttempts += 1;
+    this.ctxRecoveryTimer = window.setTimeout(() => {
+      this.ctxRecoveryTimer = null;
+      if (this.disposed || this.ctx !== ctx || !this.isActivelyPlaying()) return;
+      if (ctx.state !== 'running') {
+        void ctx.resume().catch(() => {});
+      }
+    }, delayMs);
+  }
+
+  private getOrCreateLofiCrackleBuffer(ctx: AudioContext): AudioBuffer {
+    if (this.lofiCrackleBuffer && this.lofiCrackleBuffer.sampleRate === ctx.sampleRate) {
+      return this.lofiCrackleBuffer;
+    }
+    const crackleLen = Math.floor(ctx.sampleRate * 4);
+    const crackleBuf = ctx.createBuffer(2, crackleLen, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = crackleBuf.getChannelData(ch);
+      for (let i = 0; i < crackleLen; i++) {
+        const hiss = (Math.random() * 2 - 1) * 0.024;
+        const pop = Math.random() < 0.00032 ? (Math.random() * 2 - 1) * 0.55 : 0;
+        data[i] = hiss + pop;
+      }
+    }
+    this.lofiCrackleBuffer = crackleBuf;
+    return crackleBuf;
+  }
+
+  private ensureLofiNoiseRunning(): void {
+    if (!this.ctx || !this.lofiNoiseGain || !this.postLofiBus || this.lofiNoiseSource) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.getOrCreateLofiCrackleBuffer(this.ctx);
+    src.loop = true;
+    src.connect(this.lofiNoiseGain);
+    try {
+      this.lofiNoiseGain.connect(this.postLofiBus);
+    } catch {
+      // already connected
+    }
+    src.start();
+    this.lofiNoiseSource = src;
+  }
+
+  private stopLofiNoiseSource(): void {
+    if (this.lofiNoiseSource) {
+      try {
+        this.lofiNoiseSource.stop();
+        this.lofiNoiseSource.disconnect();
+      } catch {
+        // ignore already stopped
+      }
+      this.lofiNoiseSource = null;
+    }
+    if (this.lofiNoiseGain && this.postLofiBus) {
+      try {
+        this.lofiNoiseGain.disconnect(this.postLofiBus);
+      } catch {
+        // ignore if not connected
+      }
+    }
+  }
+
+  private ensureSpatialLfoRunning(): void {
+    if (!this.ctx || !this.spatialLfoGain || !this.pannerNode) return;
+    if (this.spatialLfoStopTimer !== null) {
+      window.clearTimeout(this.spatialLfoStopTimer);
+      this.spatialLfoStopTimer = null;
+    }
+    if (!this.spatialLfo) {
+      const lfo = this.ctx.createOscillator();
+      lfo.type = 'sine';
+      lfo.frequency.value = Math.max(0.05, Math.min(0.5, this.studioFx.spatial8DSpeed));
+      lfo.connect(this.spatialLfoGain);
+      try {
+        this.spatialLfoGain.connect(this.pannerNode.pan);
+      } catch {
+        // already connected
+      }
+      lfo.start();
+      this.spatialLfo = lfo;
+    }
+  }
+
+  private scheduleStopSpatialLfo(): void {
+    if (!this.spatialLfo || this.spatialLfoStopTimer !== null) return;
+    this.spatialLfoStopTimer = window.setTimeout(() => {
+      this.spatialLfoStopTimer = null;
+      if (this.studioFx.spatial8DEnabled) return;
+      this.stopSpatialLfoImmediate();
+    }, 140);
+  }
+
+  private stopSpatialLfoImmediate(): void {
+    if (this.spatialLfoStopTimer !== null) {
+      window.clearTimeout(this.spatialLfoStopTimer);
+      this.spatialLfoStopTimer = null;
+    }
+    if (this.spatialLfo) {
+      try {
+        this.spatialLfo.stop();
+        this.spatialLfo.disconnect();
+      } catch {
+        // ignore
+      }
+      this.spatialLfo = null;
+    }
+    if (this.spatialLfoGain && this.pannerNode) {
+      try {
+        this.spatialLfoGain.disconnect(this.pannerNode.pan);
+      } catch {
+        // ignore
+      }
+    }
   }
 
   private getActiveDeck(): DeckSlot {
@@ -885,15 +1068,12 @@ class AudioEngineImpl {
   private applyLoudnessNormToNode(): void {
     if (!this.ctx || !this.loudnessNormGain) return;
     const now = this.ctx.currentTime;
-    const effectiveDb = this.eqConfig.replayGainEnabled
-      ? Math.max(-12, Math.min(9, this.trackLoudnessGainDb))
-      : 0;
-    const linear = Math.pow(10, effectiveDb / 20);
-    this.loudnessNormGain.gain.setTargetAtTime(linear, now, 0.04);
+    const linear = computeLoudnessGainLinear(this.trackLoudnessGainDb, this.eqConfig.replayGainEnabled);
+    this.safeSetTarget(this.loudnessNormGain.gain, linear, now, 0.035);
   }
 
   public setTrackLoudnessGainDb(gainDb: number): void {
-    this.trackLoudnessGainDb = Number.isFinite(gainDb) ? Math.max(-12, Math.min(9, gainDb)) : 0;
+    this.trackLoudnessGainDb = sanitizeLoudnessGainDb(gainDb, true);
     this.applyLoudnessNormToNode();
   }
 
@@ -1380,11 +1560,11 @@ class AudioEngineImpl {
     if (this.ctx) {
       const now = this.ctx.currentTime;
       if (this.stemBusGain) {
-        this.safeSetValue(this.stemBusGain.gain, 0, now);
+        this.safeSetTarget(this.stemBusGain.gain, 0, now, CLICK_FREE_RAMP_SEC * 0.5);
       }
       const activeDeck = this.getActiveDeck();
       if (activeDeck.gain && activeDeck.loadedUrl) {
-        this.safeSetValue(activeDeck.gain.gain, 1, now);
+        this.safeSetTarget(activeDeck.gain.gain, 1, now, CLICK_FREE_RAMP_SEC * 0.5);
       }
     }
   }
@@ -1409,36 +1589,81 @@ class AudioEngineImpl {
   }
 
   private applyEqToNodes(): void {
-    if (!this.ctx || !this.preampNode || !this.bassBoostNode || !this.limiterNode || !this.pannerNode) return;
+    if (
+      !this.ctx ||
+      !this.preampNode ||
+      !this.eqBypassGain ||
+      !this.eqWetGain ||
+      !this.postEqBus ||
+      !this.bassBoostNode ||
+      !this.softLimiterNode ||
+      !this.pannerNode
+    ) {
+      return;
+    }
     const now = this.ctx.currentTime;
-    const active = this.eqConfig.enabled;
-    const preampLinear = active ? Math.pow(10, this.eqConfig.preampDb / 20) : 1;
-    this.preampNode.gain.setTargetAtTime(preampLinear, now, 0.02);
 
-    this.eqNodes.forEach((filter, idx) => {
-      const gainDb = active ? (this.eqConfig.bandsDb[idx] ?? 0) : 0;
-      filter.gain.setTargetAtTime(gainDb, now, 0.02);
-    });
+    // Preamp ALWAYS applies (even when 10-band EQ is bypassed) so -5 dB headroom stays intact
+    const preampLinear = computeEffectivePreampLinear(this.eqConfig);
+    this.safeSetTarget(this.preampNode.gain, preampLinear, now, DSP_PARAM_TC_SEC);
 
-    this.bassBoostNode.gain.setTargetAtTime(active ? this.eqConfig.bassBoostDb : 0, now, 0.02);
-
-    // ReplayGain / Soft Limiter dynamic protection + LUFS loudness gain node
-    this.applyLoudnessNormToNode();
-    if (this.eqConfig.replayGainEnabled) {
-      this.limiterNode.threshold.setTargetAtTime(-2.0, now, 0.02);
-      this.limiterNode.knee.setTargetAtTime(10, now, 0.02);
-      this.limiterNode.ratio.setTargetAtTime(8, now, 0.02);
-    } else if (this.eqConfig.limiterEnabled) {
-      this.limiterNode.threshold.setTargetAtTime(-1.5, now, 0.02);
-      this.limiterNode.knee.setTargetAtTime(6, now, 0.02);
-      this.limiterNode.ratio.setTargetAtTime(12, now, 0.02);
+    const bypassEq = isEqFlatOrBypassed(this.eqConfig);
+    if (bypassEq) {
+      this.eqNodes.forEach((filter) => {
+        this.safeSetTarget(filter.gain, 0, now, DSP_PARAM_TC_SEC);
+      });
+      this.safeSetTarget(this.bassBoostNode.gain, 0, now, DSP_PARAM_TC_SEC);
+      this.safeSetTarget(this.eqBypassGain.gain, 1, now, CLICK_FREE_RAMP_SEC);
+      this.safeSetTarget(this.eqWetGain.gain, 0, now, CLICK_FREE_RAMP_SEC);
+      if (this.eqChainConnected && this.eqDisconnectTimer === null) {
+        this.eqDisconnectTimer = window.setTimeout(() => {
+          this.eqDisconnectTimer = null;
+          if (!isEqFlatOrBypassed(this.eqConfig) || !this.eqChainConnected) return;
+          if (this.preampNode && this.eqNodes[0] && this.eqWetGain && this.postEqBus) {
+            try {
+              this.preampNode.disconnect(this.eqNodes[0]);
+            } catch {
+              // ignore
+            }
+            try {
+              this.eqWetGain.disconnect(this.postEqBus);
+            } catch {
+              // ignore
+            }
+            this.eqChainConnected = false;
+          }
+        }, 70);
+      }
     } else {
-      this.limiterNode.threshold.setTargetAtTime(0, now, 0.02);
-      this.limiterNode.ratio.setTargetAtTime(1, now, 0.02);
+      if (this.eqDisconnectTimer !== null) {
+        window.clearTimeout(this.eqDisconnectTimer);
+        this.eqDisconnectTimer = null;
+      }
+      if (!this.eqChainConnected && this.eqNodes[0]) {
+        this.preampNode.connect(this.eqNodes[0]);
+        this.eqWetGain.connect(this.postEqBus);
+        this.eqChainConnected = true;
+      }
+      this.eqNodes.forEach((filter, idx) => {
+        const gainDb = this.eqConfig.bandsDb[idx] ?? 0;
+        this.safeSetTarget(filter.gain, Number.isFinite(gainDb) ? Math.max(-12, Math.min(12, gainDb)) : 0, now, DSP_PARAM_TC_SEC);
+      });
+      const bassDb = Number.isFinite(this.eqConfig.bassBoostDb) ? Math.max(-6, Math.min(12, this.eqConfig.bassBoostDb)) : 0;
+      this.safeSetTarget(this.bassBoostNode.gain, bassDb, now, DSP_PARAM_TC_SEC);
+      this.safeSetTarget(this.eqWetGain.gain, 1, now, CLICK_FREE_RAMP_SEC);
+      this.safeSetTarget(this.eqBypassGain.gain, 0, now, CLICK_FREE_RAMP_SEC);
+    }
+
+    // ReplayGain LUFS loudness gain + Unity-Gain Soft-Knee Peak Ceiling (zero automatic makeup gain)
+    this.applyLoudnessNormToNode();
+    const usePeakCeiling = Boolean(this.eqConfig.limiterEnabled || this.eqConfig.replayGainEnabled);
+    const targetCurve = usePeakCeiling ? this.softCeilingCurve : null;
+    if (this.softLimiterNode.curve !== targetCurve) {
+      this.softLimiterNode.curve = targetCurve;
     }
 
     const basePan = this.studioFx.spatial8DEnabled ? 0 : Math.max(-1, Math.min(1, this.eqConfig.stereoPan));
-    this.pannerNode.pan.setTargetAtTime(basePan, now, 0.02);
+    this.safeSetTarget(this.pannerNode.pan, basePan, now, DSP_PARAM_TC_SEC);
   }
 
   private getEffectiveWetMix(): number {
@@ -1454,26 +1679,66 @@ class AudioEngineImpl {
     this.applyDeckPlaybackRate(this.stemVocalsAudio);
     this.applyDeckPlaybackRate(this.stemInstAudio);
 
-    if (!this.ctx || !this.dryGain || !this.wetGain || !this.convolverNode) return;
+    if (!this.ctx || !this.softLimiterNode || !this.dryGain || !this.wetGain || !this.convolverNode || !this.pannerNode) {
+      return;
+    }
     const now = this.ctx.currentTime;
     const wet = boostWet !== undefined ? Math.max(0, Math.min(1, boostWet)) : this.getEffectiveWetMix();
 
     if (wet <= 0.001) {
-      this.dryGain.gain.setTargetAtTime(1.0, now, 0.05);
-      this.wetGain.gain.setTargetAtTime(0.0, now, 0.05);
+      this.safeSetTarget(this.dryGain.gain, 1.0, now, 0.03);
+      this.safeSetTarget(this.wetGain.gain, 0.0, now, 0.03);
+      if (this.convolverConnected && this.convolverDisconnectTimer === null) {
+        this.convolverDisconnectTimer = window.setTimeout(() => {
+          this.convolverDisconnectTimer = null;
+          if (this.getEffectiveWetMix() > 0.001 || !this.convolverConnected) return;
+          if (this.softLimiterNode && this.convolverNode && this.wetGain && this.pannerNode) {
+            try {
+              this.softLimiterNode.disconnect(this.convolverNode);
+            } catch {
+              // ignore
+            }
+            try {
+              this.convolverNode.disconnect(this.wetGain);
+            } catch {
+              // ignore
+            }
+            try {
+              this.wetGain.disconnect(this.pannerNode);
+            } catch {
+              // ignore
+            }
+            this.convolverConnected = false;
+          }
+        }, 160);
+      }
       return;
+    }
+
+    if (this.convolverDisconnectTimer !== null) {
+      window.clearTimeout(this.convolverDisconnectTimer);
+      this.convolverDisconnectTimer = null;
     }
 
     const decay = this.slowedReverb.enabled ? this.slowedReverb.decay : Math.max(2.2, 1.4 + wet * 3.4);
     const impulse = getSyntheticImpulseResponse(this.ctx, decay);
     if (this.convolverNode.buffer !== impulse) {
+      // Briefly duck wet gain before swapping convolver buffer to prevent impulse swap clicks
+      this.safeSetValue(this.wetGain.gain, 0.0001, now);
       this.convolverNode.buffer = impulse;
+    }
+
+    if (!this.convolverConnected) {
+      this.softLimiterNode.connect(this.convolverNode);
+      this.convolverNode.connect(this.wetGain);
+      this.wetGain.connect(this.pannerNode);
+      this.convolverConnected = true;
     }
 
     const dryLevel = Math.cos(wet * Math.PI * 0.42);
     const wetLevel = Math.sin(wet * Math.PI * 0.5) * 0.92;
-    this.dryGain.gain.setTargetAtTime(dryLevel, now, 0.05);
-    this.wetGain.gain.setTargetAtTime(wetLevel, now, 0.05);
+    this.safeSetTarget(this.dryGain.gain, dryLevel, now, 0.04);
+    this.safeSetTarget(this.wetGain.gain, wetLevel, now, 0.04);
   }
 
   private applyStudioFxToNodes(): void {
@@ -1484,43 +1749,99 @@ class AudioEngineImpl {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
 
-    // 1. Vinyl / Cassette Lo-Fi
-    if (this.lofiHighPass && this.lofiLowPass && this.lofiShaper && this.lofiNoiseGain) {
+    // 1. Dynamic True-Bypass Vinyl / Cassette Lo-Fi
+    if (
+      this.postEqBus &&
+      this.lofiBypassGain &&
+      this.lofiWetGain &&
+      this.postLofiBus &&
+      this.lofiHighPass &&
+      this.lofiLowPass &&
+      this.lofiShaper &&
+      this.lofiNoiseGain
+    ) {
       if (this.studioFx.lofiEnabled) {
+        if (this.lofiDisconnectTimer !== null) {
+          window.clearTimeout(this.lofiDisconnectTimer);
+          this.lofiDisconnectTimer = null;
+        }
+        if (!this.lofiChainConnected) {
+          this.postEqBus.connect(this.lofiHighPass);
+          this.lofiWetGain.connect(this.postLofiBus);
+          this.lofiChainConnected = true;
+        }
         const w = Math.max(0, Math.min(1, this.studioFx.lofiWarmth));
-        this.lofiHighPass.frequency.setTargetAtTime(45 + w * 210, now, 0.03);
-        this.lofiLowPass.frequency.setTargetAtTime(14000 - w * 10200, now, 0.03);
-        this.lofiLowPass.Q.setTargetAtTime(0.85, now, 0.03);
+        this.safeSetTarget(this.lofiHighPass.frequency, 45 + w * 210, now, 0.03);
+        this.safeSetTarget(this.lofiLowPass.frequency, 14000 - w * 10200, now, 0.03);
+        this.safeSetTarget(this.lofiLowPass.Q, 0.85, now, 0.03);
+        this.lofiShaper.oversample = '2x';
         this.lofiShaper.curve = createTapeSaturationCurve(w * 0.65);
+        this.safeSetTarget(this.lofiWetGain.gain, 1, now, CLICK_FREE_RAMP_SEC);
+        this.safeSetTarget(this.lofiBypassGain.gain, 0, now, CLICK_FREE_RAMP_SEC);
+
         const playingNow = !this.getMasterAudio().paused;
         const crackleTarget = playingNow ? Math.max(0, Math.min(0.45, this.studioFx.lofiCrackle)) * 0.35 : 0;
-        this.lofiNoiseGain.gain.setTargetAtTime(crackleTarget, now, 0.06);
+        if (crackleTarget > 0.001) {
+          this.ensureLofiNoiseRunning();
+          this.safeSetTarget(this.lofiNoiseGain.gain, crackleTarget, now, 0.05);
+        } else {
+          this.safeSetTarget(this.lofiNoiseGain.gain, 0, now, 0.03);
+          this.stopLofiNoiseSource();
+        }
       } else {
-        this.lofiHighPass.frequency.setTargetAtTime(20, now, 0.03);
-        this.lofiLowPass.frequency.setTargetAtTime(20000, now, 0.03);
-        this.lofiLowPass.Q.setTargetAtTime(0.7, now, 0.03);
-        this.lofiShaper.curve = null;
-        this.lofiNoiseGain.gain.setTargetAtTime(0, now, 0.04);
+        this.safeSetTarget(this.lofiBypassGain.gain, 1, now, CLICK_FREE_RAMP_SEC);
+        this.safeSetTarget(this.lofiWetGain.gain, 0, now, CLICK_FREE_RAMP_SEC);
+        this.safeSetTarget(this.lofiNoiseGain.gain, 0, now, 0.02);
+        if ((this.lofiChainConnected || this.lofiNoiseSource) && this.lofiDisconnectTimer === null) {
+          this.lofiDisconnectTimer = window.setTimeout(() => {
+            this.lofiDisconnectTimer = null;
+            if (this.studioFx.lofiEnabled) return;
+            this.stopLofiNoiseSource();
+            if (this.lofiShaper) {
+              this.lofiShaper.curve = null;
+              this.lofiShaper.oversample = 'none';
+            }
+            if (this.lofiChainConnected && this.postEqBus && this.lofiHighPass && this.lofiWetGain && this.postLofiBus) {
+              try {
+                this.postEqBus.disconnect(this.lofiHighPass);
+              } catch {
+                // ignore
+              }
+              try {
+                this.lofiWetGain.disconnect(this.postLofiBus);
+              } catch {
+                // ignore
+              }
+              this.lofiChainConnected = false;
+            }
+          }, 70);
+        }
       }
     }
 
-    // 2. 8D Spatial Orbit LFO
-    if (this.spatialLfo && this.spatialLfoGain && this.pannerNode) {
+    // 2. On-Demand 8D Spatial Orbit LFO
+    if (this.spatialLfoGain && this.pannerNode) {
       if (this.studioFx.spatial8DEnabled) {
-        this.pannerNode.pan.setTargetAtTime(0, now, 0.04);
-        this.spatialLfo.frequency.setTargetAtTime(
-          Math.max(0.05, Math.min(0.5, this.studioFx.spatial8DSpeed)),
-          now,
-          0.04
-        );
-        this.spatialLfoGain.gain.setTargetAtTime(
+        this.ensureSpatialLfoRunning();
+        this.safeSetTarget(this.pannerNode.pan, 0, now, 0.04);
+        if (this.spatialLfo) {
+          this.safeSetTarget(
+            this.spatialLfo.frequency,
+            Math.max(0.05, Math.min(0.5, this.studioFx.spatial8DSpeed)),
+            now,
+            0.04
+          );
+        }
+        this.safeSetTarget(
+          this.spatialLfoGain.gain,
           Math.max(0, Math.min(0.92, this.studioFx.spatial8DDepth)),
           now,
           0.05
         );
       } else {
-        this.spatialLfoGain.gain.setTargetAtTime(0, now, 0.05);
-        this.pannerNode.pan.setTargetAtTime(Math.max(-1, Math.min(1, this.eqConfig.stereoPan)), now, 0.04);
+        this.safeSetTarget(this.spatialLfoGain.gain, 0, now, 0.03);
+        this.safeSetTarget(this.pannerNode.pan, Math.max(-1, Math.min(1, this.eqConfig.stereoPan)), now, 0.04);
+        this.scheduleStopSpatialLfo();
       }
     }
   }
@@ -1533,11 +1854,25 @@ class AudioEngineImpl {
     }
   }
 
+  private clearPendingTransportFades(): void {
+    this.transportToken++;
+    if (this.pauseFadeTimer !== null) {
+      window.clearTimeout(this.pauseFadeTimer);
+      this.pauseFadeTimer = null;
+    }
+    if (this.seekFadeTimer !== null) {
+      window.clearTimeout(this.seekFadeTimer);
+      this.seekFadeTimer = null;
+    }
+  }
+
   public async loadAndPlay(url: string, startPosition = 0, allowTransition = false): Promise<void> {
     const ctx = this.ensureGraph();
     if (ctx.state !== 'running') {
       await ctx.resume().catch(() => {});
     }
+    this.clearPendingTransportFades();
+    const myLoadToken = ++this.loadToken;
 
     const wasStems = this.stemsActive;
     const stemsWerePlaying = wasStems && !this.stemInstAudio.paused;
@@ -1550,6 +1885,7 @@ class AudioEngineImpl {
       this.transitionLengthSec > 0;
 
     if (canTransitionFromStems) {
+      if (this.transportGain) this.safeSetTarget(this.transportGain.gain, 1, ctx.currentTime, CLICK_FREE_RAMP_SEC);
       await this.transitionFromStemsTo(url, startPosition);
       return;
     }
@@ -1569,6 +1905,7 @@ class AudioEngineImpl {
       !this.getActiveDeck().audio.paused;
 
     if (canTransition) {
+      if (this.transportGain) this.safeSetTarget(this.transportGain.gain, 1, ctx.currentTime, CLICK_FREE_RAMP_SEC);
       await this.transitionTo(url, startPosition);
       return;
     }
@@ -1576,6 +1913,15 @@ class AudioEngineImpl {
     this.cancelTransition();
     const active = this.getActiveDeck();
     const inactive = this.getInactiveDeck();
+
+    // Short 12ms click-free fade-out before hard track cut when switching mid-playback
+    if (!active.audio.paused && this.transportGain && ctx.state === 'running') {
+      const fadeNow = ctx.currentTime;
+      this.safeCancelParam(this.transportGain.gain, fadeNow);
+      this.transportGain.gain.linearRampToValueAtTime(0.0001, fadeNow + 0.012);
+      await new Promise((r) => window.setTimeout(r, 15));
+      if (myLoadToken !== this.loadToken || this.disposed) return;
+    }
 
     this.unloadDeck(inactive);
     this.resetDeckFilter(active);
@@ -1589,6 +1935,9 @@ class AudioEngineImpl {
     }
     if (active.gain) {
       this.safeSetValue(active.gain.gain, 1, now);
+    }
+    if (this.transportGain) {
+      this.safeSetValue(this.transportGain.gain, 0.0001, now);
     }
 
     active.audio.pause();
@@ -1612,7 +1961,16 @@ class AudioEngineImpl {
 
     try {
       await this.playMediaReliable(active.audio);
+      if (myLoadToken !== this.loadToken || this.disposed) return;
+      if (this.transportGain && this.ctx) {
+        const playNow = this.ctx.currentTime;
+        this.safeCancelParam(this.transportGain.gain, playNow);
+        this.transportGain.gain.linearRampToValueAtTime(1, playNow + CLICK_FREE_RAMP_SEC);
+      }
     } catch (err) {
+      if (this.transportGain && this.ctx) {
+        this.safeSetTarget(this.transportGain.gain, 1, this.ctx.currentTime, CLICK_FREE_RAMP_SEC);
+      }
       if (err instanceof DOMException && err.name === 'AbortError') return;
       this.callbacks.onError?.(err instanceof Error ? err.message : 'Playback failed');
     }
@@ -1916,13 +2274,20 @@ class AudioEngineImpl {
     if (ctx.state !== 'running') {
       await ctx.resume().catch(() => {});
     }
+    this.clearPendingTransportFades();
     if (this.stemSwapInFlight) {
       this.stemSwapIntendedPlaying = true;
     }
     const now = ctx.currentTime;
+    if (this.transportGain) {
+      if (this.getMasterAudio().paused) {
+        this.safeSetValue(this.transportGain.gain, 0.0001, now);
+      }
+      this.safeSetTarget(this.transportGain.gain, 1, now, CLICK_FREE_RAMP_SEC * 0.6);
+    }
     if (this.masterGain) {
       const targetVol = this.muted ? 0 : this.volume * this.fadeMultiplier * this.previewDuckMultiplier;
-      this.safeSetTarget(this.masterGain.gain, targetVol, now, 0.015);
+      this.safeSetTarget(this.masterGain.gain, targetVol, now, CLICK_FREE_RAMP_SEC);
     }
     if (!this.vocalCleaner.enabled && this.vocalGateGainNode) {
       this.safeSetValue(this.vocalGateGainNode.gain, 1, now);
@@ -1999,18 +2364,44 @@ class AudioEngineImpl {
     if (this.stemSwapInFlight) {
       this.stemSwapIntendedPlaying = false;
     }
-    if (this.stemsActive) {
-      this.stemInstAudio.pause();
-      this.stemVocalsAudio.pause();
+    const doPause = () => {
+      if (this.stemsActive) {
+        this.stemInstAudio.pause();
+        this.stemVocalsAudio.pause();
+        return;
+      }
+      this.getActiveDeck().audio.pause();
+      if (this.isTransitioning) {
+        this.getInactiveDeck().audio.pause();
+      }
+    };
+
+    if (!this.isActivelyPlaying() || !this.ctx || !this.transportGain || this.ctx.state !== 'running') {
+      doPause();
       return;
     }
-    this.getActiveDeck().audio.pause();
-    if (this.isTransitioning) {
-      this.getInactiveDeck().audio.pause();
+
+    const token = ++this.transportToken;
+    if (this.pauseFadeTimer !== null) {
+      window.clearTimeout(this.pauseFadeTimer);
+      this.pauseFadeTimer = null;
     }
+    const now = this.ctx.currentTime;
+    this.safeCancelParam(this.transportGain.gain, now);
+    this.transportGain.gain.linearRampToValueAtTime(0.0001, now + 0.012);
+    this.pauseFadeTimer = window.setTimeout(() => {
+      this.pauseFadeTimer = null;
+      if (token !== this.transportToken) return;
+      doPause();
+    }, 16);
   }
 
   public stop(): void {
+    this.clearPendingTransportFades();
+    this.loadToken++;
+    if (this.ctx && this.transportGain && this.ctx.state === 'running') {
+      this.safeSetTarget(this.transportGain.gain, 0.0001, this.ctx.currentTime, 0.006);
+    }
     this.disableStems(true);
     this.cancelTransition();
     this.stopSilenceMonitor();
@@ -2029,30 +2420,62 @@ class AudioEngineImpl {
       void this.ctx.resume().catch(() => {});
     }
     if (!Number.isFinite(seconds)) return;
-    if (this.stemsActive) {
-      const dur = Number.isFinite(this.stemInstAudio.duration) ? this.stemInstAudio.duration : seconds;
+
+    const applySeekNow = () => {
+      if (this.stemsActive) {
+        const dur = Number.isFinite(this.stemInstAudio.duration) ? this.stemInstAudio.duration : seconds;
+        const clamped = Math.max(0, Math.min(dur, seconds));
+        this.stemInstAudio.currentTime = clamped;
+        this.stemVocalsAudio.currentTime = clamped;
+        this.emitClock('seeked', clamped, this.stemInstAudio.playbackRate || 1);
+        this.callbacks.onTimeUpdate?.(
+          clamped,
+          Number.isFinite(this.stemInstAudio.duration) ? this.stemInstAudio.duration : 0
+        );
+        return;
+      }
+      const audio = this.getActiveDeck().audio;
+      const dur = Number.isFinite(audio.duration) ? audio.duration : seconds;
       const clamped = Math.max(0, Math.min(dur, seconds));
-      this.stemInstAudio.currentTime = clamped;
-      this.stemVocalsAudio.currentTime = clamped;
-      this.emitClock('seeked', clamped, this.stemInstAudio.playbackRate || 1);
-      this.callbacks.onTimeUpdate?.(clamped, Number.isFinite(this.stemInstAudio.duration) ? this.stemInstAudio.duration : 0);
+      audio.currentTime = clamped;
+      this.emitClock('seeked', clamped, audio.playbackRate || 1);
+      this.callbacks.onTimeUpdate?.(audio.currentTime, Number.isFinite(audio.duration) ? audio.duration : 0);
+    };
+
+    if (!this.isActivelyPlaying() || !this.ctx || !this.transportGain || this.ctx.state !== 'running') {
+      applySeekNow();
       return;
     }
-    const audio = this.getActiveDeck().audio;
-    const dur = Number.isFinite(audio.duration) ? audio.duration : seconds;
-    const clamped = Math.max(0, Math.min(dur, seconds));
-    audio.currentTime = clamped;
-    this.emitClock('seeked', clamped, audio.playbackRate || 1);
-    this.callbacks.onTimeUpdate?.(audio.currentTime, Number.isFinite(audio.duration) ? audio.duration : 0);
+
+    // 10ms click-free micro-duck around live seek discontinuity
+    const mySeek = ++this.seekToken;
+    if (this.seekFadeTimer !== null) {
+      window.clearTimeout(this.seekFadeTimer);
+      this.seekFadeTimer = null;
+    }
+    const now = this.ctx.currentTime;
+    this.safeCancelParam(this.transportGain.gain, now);
+    this.transportGain.gain.linearRampToValueAtTime(0.0001, now + 0.01);
+    this.seekFadeTimer = window.setTimeout(() => {
+      this.seekFadeTimer = null;
+      if (mySeek !== this.seekToken || this.disposed) return;
+      applySeekNow();
+      if (this.ctx && this.transportGain) {
+        const restoreNow = this.ctx.currentTime;
+        this.safeCancelParam(this.transportGain.gain, restoreNow);
+        this.transportGain.gain.linearRampToValueAtTime(1, restoreNow + CLICK_FREE_RAMP_SEC);
+      }
+    }, 12);
   }
 
   public setVolume(vol: number): void {
     this.volume = Math.max(0, Math.min(1, vol));
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(
+      this.safeSetTarget(
+        this.masterGain.gain,
         this.muted ? 0 : this.volume * this.fadeMultiplier * this.previewDuckMultiplier,
         this.ctx.currentTime,
-        0.015
+        CLICK_FREE_RAMP_SEC
       );
     }
   }
@@ -2060,7 +2483,8 @@ class AudioEngineImpl {
   public setFadeMultiplier(mult: number): void {
     this.fadeMultiplier = Math.max(0, Math.min(1, mult));
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(
+      this.safeSetTarget(
+        this.masterGain.gain,
         this.muted ? 0 : this.volume * this.fadeMultiplier * this.previewDuckMultiplier,
         this.ctx.currentTime,
         0.03
@@ -2071,7 +2495,8 @@ class AudioEngineImpl {
   public setPreviewDuckMultiplier(mult: number): void {
     this.previewDuckMultiplier = Math.max(0, Math.min(1, mult));
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(
+      this.safeSetTarget(
+        this.masterGain.gain,
         this.muted ? 0 : this.volume * this.fadeMultiplier * this.previewDuckMultiplier,
         this.ctx.currentTime,
         0.045
@@ -2082,10 +2507,11 @@ class AudioEngineImpl {
   public setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(
+      this.safeSetTarget(
+        this.masterGain.gain,
         muted ? 0 : this.volume * this.fadeMultiplier * this.previewDuckMultiplier,
         this.ctx.currentTime,
-        0.015
+        CLICK_FREE_RAMP_SEC
       );
     }
   }
@@ -2160,33 +2586,133 @@ class AudioEngineImpl {
     return out;
   }
 
+  /**
+   * Routes output strictly through the single owning AudioContext (never calling setSinkId on
+   * MediaElementAudioSourceNode-captured HTMLAudioElements, which causes PipeWire stream conflicts/xruns).
+   * Deduplicates unchanged sink IDs, serializes concurrent changes, applies a click-free dip,
+   * and falls back cleanly to system default ('') if a requested sink disappeared.
+   */
   public async setOutputDevice(sinkId: string): Promise<boolean> {
-    this.currentSinkId = sinkId;
-    let ok = true;
-    const targets: Array<HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }> = [
-      this.deckA.audio,
-      this.deckB.audio,
-      this.stemVocalsAudio,
-      this.stemInstAudio,
-    ];
-    for (const el of targets) {
-      if (typeof el.setSinkId === 'function') {
-        try {
-          await el.setSinkId(sinkId);
-        } catch {
-          ok = false;
-        }
+    const normalized = normalizeSinkId(sinkId);
+    this.currentSinkId = normalized;
+
+    const runSwitch = async (): Promise<boolean> => {
+      if (this.disposed) return false;
+      const ctxWithSink = this.ctx as (AudioContext & { setSinkId?: (id: string) => Promise<void> }) | null;
+      if (!ctxWithSink || typeof ctxWithSink.setSinkId !== 'function') {
+        return true;
       }
-    }
-    const ctxWithSink = this.ctx as (AudioContext & { setSinkId?: (id: string) => Promise<void> }) | null;
-    if (ctxWithSink && typeof ctxWithSink.setSinkId === 'function') {
+      if (!shouldApplySinkSwitch(this.appliedSinkId, normalized)) {
+        return true;
+      }
+
+      const wasPlaying = this.isActivelyPlaying() && ctxWithSink.state === 'running';
+      if (wasPlaying && this.transportGain) {
+        const now = ctxWithSink.currentTime;
+        this.safeCancelParam(this.transportGain.gain, now);
+        this.transportGain.gain.linearRampToValueAtTime(0.0001, now + 0.012);
+        await new Promise((r) => window.setTimeout(r, 15));
+      }
+
+      let ok = true;
       try {
-        await ctxWithSink.setSinkId(sinkId);
+        await ctxWithSink.setSinkId(normalized);
+        this.appliedSinkId = normalized;
       } catch {
         ok = false;
+        // Gracefully recover to system default PipeWire sink if saved sink is gone
+        if (normalized !== '') {
+          try {
+            await ctxWithSink.setSinkId('');
+            this.appliedSinkId = '';
+            this.currentSinkId = '';
+          } catch {
+            // ignore fallback failure
+          }
+        }
+      }
+
+      if (wasPlaying && this.transportGain && this.ctx === ctxWithSink && !this.disposed) {
+        const restoreNow = ctxWithSink.currentTime;
+        this.safeCancelParam(this.transportGain.gain, restoreNow);
+        this.transportGain.gain.linearRampToValueAtTime(1, restoreNow + CLICK_FREE_RAMP_SEC);
+      }
+      return ok;
+    };
+
+    const next = this.sinkSwitchChain.then(runSwitch, runSwitch);
+    this.sinkSwitchChain = next;
+    return next;
+  }
+
+  public isActivelyPlaying(): boolean {
+    if (this.disposed) return false;
+    return !this.getMasterAudio().paused;
+  }
+
+  /**
+   * Clean stream, timer, media element, and AudioContext teardown on app exit
+   * so zero orphaned PipeWire audio nodes remain.
+   */
+  public async dispose(): Promise<void> {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.clearPendingTransportFades();
+    this.loadToken++;
+    this.cancelTransition();
+    this.stopSilenceMonitor();
+    this.stopStemSyncGuard();
+    this.stopVocalGateMonitor();
+    this.stopLofiNoiseSource();
+    this.stopSpatialLfoImmediate();
+
+    if (this.eqDisconnectTimer !== null) {
+      window.clearTimeout(this.eqDisconnectTimer);
+      this.eqDisconnectTimer = null;
+    }
+    if (this.lofiDisconnectTimer !== null) {
+      window.clearTimeout(this.lofiDisconnectTimer);
+      this.lofiDisconnectTimer = null;
+    }
+    if (this.convolverDisconnectTimer !== null) {
+      window.clearTimeout(this.convolverDisconnectTimer);
+      this.convolverDisconnectTimer = null;
+    }
+    if (this.ctxRecoveryTimer !== null) {
+      window.clearTimeout(this.ctxRecoveryTimer);
+      this.ctxRecoveryTimer = null;
+    }
+
+    if (this.ctx && this.transportGain) {
+      this.safeSetValue(this.transportGain.gain, 0, this.ctx.currentTime);
+    }
+    if (this.ctx && this.masterGain) {
+      this.safeSetValue(this.masterGain.gain, 0, this.ctx.currentTime);
+    }
+
+    this.disableStems(true);
+    this.unloadDeck(this.deckA);
+    this.unloadDeck(this.deckB);
+
+    if (this.convolverNode) {
+      try {
+        this.convolverNode.buffer = null;
+      } catch {
+        // ignore
       }
     }
-    return ok;
+    clearImpulseCache();
+
+    const ctxToClose = this.ctx;
+    this.ctx = null;
+    this.appliedSinkId = null;
+    if (ctxToClose && ctxToClose.state !== 'closed') {
+      try {
+        await ctxToClose.close();
+      } catch {
+        // ignore close errors on unload
+      }
+    }
   }
 
   public getPreciseCurrentTime(): number {

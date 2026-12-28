@@ -121,7 +121,7 @@ export class GameAudioController {
     try {
       const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!Ctx) return;
-      this.audioCtx = new Ctx();
+      this.audioCtx = new Ctx({ latencyHint: 'playback' });
       this.sourceNode = this.audioCtx.createMediaElementSource(el);
       this.analyser = this.audioCtx.createAnalyser();
       this.analyser.fftSize = 128;
@@ -377,6 +377,9 @@ export class GameAudioController {
     if (this.audio) {
       this.audio.pause();
     }
+    if (this.audioCtx && this.audioCtx.state === 'running') {
+      void this.audioCtx.suspend().catch(() => {});
+    }
     if (this.state.playing || this.state.level > 0) {
       this.emit({
         playing: false,
@@ -394,6 +397,9 @@ export class GameAudioController {
       this.audio.removeAttribute('src');
       this.audio.load();
     }
+    if (this.audioCtx && this.audioCtx.state === 'running') {
+      void this.audioCtx.suspend().catch(() => {});
+    }
     this.emit({
       loading: false,
       ready: false,
@@ -402,6 +408,21 @@ export class GameAudioController {
       level: 0,
       bars: [...DEFAULT_BARS],
     });
+  }
+
+  public async closeContext(): Promise<void> {
+    this.dispose();
+    const ctx = this.audioCtx;
+    this.audioCtx = null;
+    this.analyser = null;
+    this.sourceNode = null;
+    if (ctx && ctx.state !== 'closed') {
+      try {
+        await ctx.close();
+      } catch {
+        // ignore
+      }
+    }
   }
 }
 

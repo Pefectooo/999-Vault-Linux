@@ -92,7 +92,10 @@ export function getRendererHeapMB(): number | null {
   return null;
 }
 
-export function runRendererMemorySweep(aggressive = false): { evictedEntries: number; revokedUrls: number } {
+export function runRendererMemorySweep(
+  aggressive = false,
+  skipGc = false
+): { evictedEntries: number; revokedUrls: number } {
   let evictedEntries = 0;
   for (const cache of registeredCaches.values()) {
     evictedEntries += cache.prune(aggressive);
@@ -106,12 +109,14 @@ export function runRendererMemorySweep(aggressive = false): { evictedEntries: nu
   }
   const revokedUrls = aggressive ? objectUrlRegistry.releaseAll() : 0;
 
-  const maybeGc = (globalThis as { gc?: () => void }).gc;
-  if (typeof maybeGc === 'function') {
-    try {
-      maybeGc();
-    } catch {
-      // ignore
+  if (!skipGc) {
+    const maybeGc = (globalThis as { gc?: () => void }).gc;
+    if (typeof maybeGc === 'function') {
+      try {
+        maybeGc();
+      } catch {
+        // ignore
+      }
     }
   }
 

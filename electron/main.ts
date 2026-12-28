@@ -49,10 +49,12 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const APP_ROOT = path.resolve(__dirname, '..');
 
-// Configure Linux Wayland/X11 compatibility, audio playback & active GC
+// Configure Linux Wayland/X11 compatibility, uninterrupted audio scheduling & active GC
 app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
 app.commandLine.appendSwitch('enable-features', 'WaylandWindowDecorations');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('js-flags', '--expose-gc');
 
 registerVaultScheme();
@@ -1039,6 +1041,13 @@ if (!gotLock) {
 
   app.on('before-quit', () => {
     isQuitting = true;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        mainWindow.webContents.setAudioMuted(true);
+      } catch {
+        // ignore audio mute errors during teardown
+      }
+    }
     folderWatcher.stop();
     stopActiveExportProcesses();
     aiStemsManager.stopAllWorkers();

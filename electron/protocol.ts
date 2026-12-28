@@ -137,7 +137,7 @@ function createAbortableWebStream(
 ): ReadableStream<Uint8Array> {
   const nodeStream = fs.createReadStream(filePath, {
     ...options,
-    highWaterMark: 128 * 1024,
+    highWaterMark: 512 * 1024,
   });
 
   const cleanup = () => {
@@ -153,29 +153,7 @@ function createAbortableWebStream(
     }
   }
 
-  const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
-  const reader = webStream.getReader();
-
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        const { done, value } = await reader.read();
-        if (done) {
-          controller.close();
-          cleanup();
-          return;
-        }
-        controller.enqueue(value);
-      } catch (err) {
-        cleanup();
-        controller.error(err);
-      }
-    },
-    cancel() {
-      cleanup();
-      void reader.cancel().catch(() => {});
-    },
-  });
+  return Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
 }
 
 async function handleAudioFileStream(
@@ -241,7 +219,7 @@ async function handleAudioFileStream(
           'Content-Length': String(chunkSize),
           'Content-Range': `bytes ${start}-${end}/${totalSize}`,
           'Accept-Ranges': 'bytes',
-          'Cache-Control': 'no-cache',
+          'Cache-Control': 'private, max-age=60',
         },
       });
     }
