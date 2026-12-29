@@ -3,7 +3,14 @@ vi.mock('electron', () => ({
   protocol: { registerSchemesAsPrivileged: vi.fn(), handle: vi.fn() },
 }));
 import { LRUCache } from '../utils/lruCache';
-import { cleanTrackTitle, extractAlternateTitles, extractVersionHint, scoreTitleMatch } from '../utils/fuzzyMatch';
+import {
+  cleanTrackTitle,
+  extractAlternateTitles,
+  extractMeaningfulSubtitles,
+  extractVersionHint,
+  scoreCatalogCandidate,
+  scoreTitleMatch,
+} from '../utils/fuzzyMatch';
 import {
   parseLrc,
   parseJuiceWrldLyrics,
@@ -20,7 +27,20 @@ import { KARAOKE_PRESETS } from '../constants/karaokePresets';
 import { THEME_PRESETS, LAYOUT_PRESETS } from '../constants/themes';
 import { computeResponsiveGridMetrics } from '../utils/gridLayout';
 import { filterCatalogByDate, filterStrictOnThisDaySongs } from '../api/juicewrldApi';
-import { ERA_STATIONS, MOOD_STATIONS, matchTracksForStation } from '../constants/eras';
+import {
+  ERA_STATIONS,
+  MOOD_STATIONS,
+  matchTracksForStation,
+  resolveCanonicalEra,
+} from '../constants/eras';
+import { extractTrackVersionTags } from '../utils/trackVersions';
+import { applyKaraokeLineDomFrame, resolveKaraokePalette } from '../components/KaraokeLineRenderer';
+import type {
+  KaraokeConfig,
+  KaraokeHighlightEffect,
+  KaraokeVisualMode,
+  KaraokeWordAnimation,
+} from '../types';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -4912,6 +4932,430 @@ describe('AI Stems Warm Worker, Throttling & Diagnostics', () => {
     expect(h1).toBe(h2);
     expect(h1).toMatch(/^[a-f0-9]{20}$/);
     expect(h1).not.toBe(hStudio);
+  });
+});
+
+describe('Era mapping: What Is Love? (WIL 2015) vs JUICED UP THE EP (JUTE 2016)', () => {
+  it('maps Lost My Mind (Freestyle) from What Is Love? (February 10, 2015) to WIL even when upstream tags JUTE', () => {
+    const resolved = resolveCanonicalEra({
+      eraCode: 'JUTE',
+      eraName: 'JUICED UP THE EP (JUTE)',
+      projectName: 'What Is Love?',
+      album: 'What Is Love?',
+      artist: 'JuiceTheKidd',
+      title: 'Lost My Mind (Freestyle)',
+      releasedDate: 'February 10, 2015',
+    });
+    expect(resolved.eraCode).toBe('WIL');
+    expect(resolved.eraName).toBe('What Is Love?');
+  });
+
+  it('maps early 2015 JuiceTheKidd tracks by date to WIL without collapsing into JUTE', () => {
+    const resolved = resolveCanonicalEra({
+      eraCode: 'JUTE',
+      artist: 'JuiceTheKidd',
+      title: 'Too Smooth',
+      releasedDate: '2015-04-12',
+    });
+    expect(resolved.eraCode).toBe('WIL');
+    expect(resolved.eraName).toBe('What Is Love?');
+  });
+
+  it('keeps genuine JUICED UP THE EP (2016) tracks mapped to JUTE', () => {
+    const resolved = resolveCanonicalEra({
+      eraCode: 'JUTE',
+      projectName: 'JUICED UP THE EP',
+      artist: 'JuiceTheKidd',
+      title: 'Runaway Freestyle',
+      releasedDate: 'January 31, 2016',
+    });
+    expect(resolved.eraCode).toBe('JUTE');
+    expect(resolved.eraName).toBe('JUICED UP THE EP');
+  });
+
+  it('keeps WIL (2015) and JUTE (2016) distinct in the Vault Constellation graph with timeline markers and top producers', () => {
+    const makeTrack = (overrides: Partial<AudioTrack>): AudioTrack => ({
+      id: 't-1',
+      filePath: '/music/test.mp3',
+      fileName: 'test.mp3',
+      folderPath: '/music',
+      title: 'Test',
+      artist: 'JuiceTheKidd',
+      album: '',
+      year: null,
+      duration: 180,
+      codec: 'mp3',
+      bitrate: 320,
+      sampleRate: 44100,
+      channels: 2,
+      lossless: false,
+      fileSize: 1_000_000,
+      mtimeMs: 1,
+      embeddedCoverKey: null,
+      customCoverKey: null,
+      customCoverUrl: null,
+      coverCandidates: [],
+      lrcPath: null,
+      hasSyncedLyrics: false,
+      juicewrldId: null,
+      juicewrldUrl: null,
+      eraCode: null,
+      eraName: null,
+      projectName: null,
+      status: 'released',
+      statusLabel: 'Released',
+      altTitles: [],
+      producers: [],
+      engineers: [],
+      recordedDate: null,
+      releasedDate: null,
+      surfacedDate: null,
+      bpm: null,
+      musicalKey: null,
+      quality: 'CDQ',
+      location: null,
+      notes: [],
+      timestampNotes: [],
+      snippetCount: 0,
+      customSnippets: [],
+      autoTaggedAt: null,
+      addedAt: 1,
+      playCount: 0,
+      lastPlayedAt: null,
+      ...overrides,
+    });
+
+    const localTracks: AudioTrack[] = [
+      makeTrack({
+        id: 'wil-1',
+        title: 'Lost My Mind (Freestyle)',
+        album: 'What Is Love?',
+        projectName: 'What Is Love?',
+        eraCode: 'JUTE',
+        releasedDate: 'February 10, 2015',
+        producers: [{ name: 'Nick Mira', slug: 'nick-mira' }],
+      }),
+      makeTrack({
+        id: 'jute-1',
+        title: 'JUICED UP',
+        album: 'JUICED UP THE EP',
+        projectName: 'JUICED UP THE EP',
+        eraCode: 'JUTE',
+        releasedDate: 'January 31, 2016',
+        producers: [{ name: 'Sidepce', slug: 'sidepce' }],
+      }),
+    ];
+    const completion = computeVaultCompletion(localTracks, []);
+    const graph = buildVaultConstellationGraph({
+      completion,
+      tracks: localTracks,
+      trackPlays: {},
+      lens: 'all',
+    });
+
+    const wilStar = graph.nodes.find((n) => n.kind === 'era' && n.eraCode === 'WIL');
+    const juteStar = graph.nodes.find((n) => n.kind === 'era' && n.eraCode === 'JUTE');
+    expect(wilStar).toBeDefined();
+    expect(juteStar).toBeDefined();
+    expect(wilStar?.yearTag).toBe('2015');
+    expect(juteStar?.yearTag).toBe('2016');
+    expect(wilStar?.localCount).toBe(1);
+    expect(juteStar?.localCount).toBe(1);
+    expect(wilStar?.notableTracks[0]?.title).toBe('Lost My Mind (Freestyle)');
+    expect(wilStar?.topProducers[0]?.name).toBe('Nick Mira');
+    expect(graph.timelineMarkers.length).toBeGreaterThanOrEqual(5);
+  });
+});
+
+describe('Tape Deck version & variant badge extraction', () => {
+  it('extracts exact decimal versions and variant labels without mutating track titles', () => {
+    const v1 = extractTrackVersionTags({ title: '10 Feet', fileName: '10 Feet (v1).mp3' });
+    const v11 = extractTrackVersionTags({ title: '10 Feet', fileName: '10 Feet [v1.1].flac' });
+    const v12 = extractTrackVersionTags({ title: '10 Feet (v1.2 OG)', fileName: '10_feet_v1.2_og.wav' });
+    const v15 = extractTrackVersionTags({ title: '10 Feet', versionLabel: 'v1.5 Demo' });
+    const v2 = extractTrackVersionTags({ title: '10 Feet v2', fileName: '10 Feet v2.mp3' });
+    const v5 = extractTrackVersionTags({ title: '10 Feet [v5 Alt]', fileName: '10_feet.mp3' });
+    const sessionEdit = extractTrackVersionTags({
+      title: '10 Feet (Session Edit)',
+      fileName: '10 Feet Studio Session.mp3',
+      status: 'session',
+    });
+    const stem = extractTrackVersionTags({
+      title: '10 Feet',
+      fileName: '10 Feet (Stem Edit).wav',
+    });
+
+    expect(v1.map((b) => b.label)).toEqual(['v1']);
+    expect(v11.map((b) => b.label)).toEqual(['v1.1']);
+    expect(v12.map((b) => b.label)).toEqual(['v1.2', 'OG']);
+    expect(v15.map((b) => b.label)).toEqual(['v1.5', 'Demo']);
+    expect(v2.map((b) => b.label)).toEqual(['v2']);
+    expect(v5.map((b) => b.label)).toEqual(['v5', 'Alt']);
+    expect(sessionEdit.map((b) => b.label)).toContain('Session Edit');
+    expect(stem.map((b) => b.label)).toEqual(['Stem Edit']);
+  });
+});
+
+describe('Strict shared Lyrics & API candidate matching (scoreCatalogCandidate)', () => {
+  it('extracts meaningful parenthetical subtitles while ignoring noise tags', () => {
+    expect(extractMeaningfulSubtitles('Obsessed (Cerebral) [prod. Nick Mira] (CDQ) (v1.2)')).toEqual(['Cerebral']);
+    expect(extractMeaningfulSubtitles('Track Name (aka True Title) [320kbps]')).toEqual(['True Title']);
+  });
+
+  it('caps wrong-song partial title overlap with large duration mismatch (2:30 vs 5:10) at <= 60% and blocks auto-apply', () => {
+    const res = scoreCatalogCandidate(
+      {
+        title: 'Love You Always',
+        durationSec: 150,
+        artist: 'Juice WRLD',
+      },
+      {
+        title: 'Love You Always (Starfire) [Full Session]',
+        durationSec: 310,
+        artist: 'Juice WRLD',
+      }
+    );
+    expect(res.durationGuardStatus).toBe('mismatch');
+    expect(res.durationDeltaSec).toBe(160);
+    expect(res.confidence).toBeLessThanOrEqual(0.6);
+    expect(res.autoApplySafe).toBe(false);
+  });
+
+  it('awards high confidence (>= 95%) for exact alias match (Obsessed <-> Cerebral) with matching duration', () => {
+    const res = scoreCatalogCandidate(
+      {
+        title: 'Obsessed',
+        durationSec: 185,
+        artist: 'Juice WRLD',
+      },
+      {
+        title: 'Cerebral',
+        altTitles: ['Obsessed'],
+        durationSec: 183,
+        artist: 'Juice WRLD',
+      }
+    );
+    expect(res.aliasMatched).toBe(true);
+    expect(res.durationGuardStatus).toBe('match');
+    expect(res.confidence).toBeGreaterThanOrEqual(0.95);
+    expect(res.confidence).toBe(1);
+    expect(res.autoApplySafe).toBe(true);
+  });
+
+  it('prevents multi-minute session edit from auto-syncing against a standard single even with identical title', () => {
+    const res = scoreCatalogCandidate(
+      {
+        title: 'Rental (Session Edit)',
+        fileName: 'Rental (Studio Session).mp3',
+        durationSec: 450,
+        artist: 'Juice WRLD',
+      },
+      {
+        title: 'Rental',
+        durationSec: 175,
+        artist: 'Juice WRLD',
+      }
+    );
+    expect(res.durationGuardStatus).toBe('mismatch');
+    expect(res.confidence).toBeLessThanOrEqual(0.6);
+    expect(res.autoApplySafe).toBe(false);
+  });
+
+  it('reserves 100% strictly for exact match + within-tolerance duration (warning band 6-20s stays < 95%)', () => {
+    const warn = scoreCatalogCandidate(
+      { title: 'Rental', durationSec: 200, artist: 'Juice WRLD' },
+      { title: 'Rental', durationSec: 214, artist: 'Juice WRLD' }
+    );
+    expect(warn.durationGuardStatus).toBe('warn');
+    expect(warn.confidence).toBeLessThan(0.95);
+    expect(warn.confidence).toBeGreaterThanOrEqual(0.8);
+  });
+});
+
+describe('Karaoke anti-flicker palette & DOM frame consistency across all modes and effects', () => {
+  const baseKaraoke: KaraokeConfig = {
+    presetId: 'default',
+    highlightEffect: 'neon-glow',
+    transitionEffect: 'spring-slide',
+    visualMode: 'word',
+    motionCurve: 'smooth',
+    activeBadge: 'none',
+    backgroundStyle: 'blurred-cover',
+    wordAnimationStyle: 'color-fill',
+    activeCardStyle: 'subtle-glass',
+    scrollSpringStiffness: 0.14,
+    visibleLinesMode: 'full',
+    fontFamily: 'Inter',
+    fontWeight: 700,
+    textTransform: 'none',
+    alignment: 'center',
+    fontSizePx: 40,
+    lineSpacing: 1.35,
+    lineGapPx: 20,
+    letterSpacingEm: -0.01,
+    maxLineWidthPx: 920,
+    maxLineWidthPct: 86,
+    activeScale: 1.06,
+    activeWordScale: 1.09,
+    activePaddingX: 16,
+    activeGlowPx: 16,
+    dropShadowPx: 10,
+    outlineStrokePx: 0,
+    pillOpacity: 0.25,
+    pillRadiusPx: 16,
+    inactiveOpacity: 0.34,
+    pastLineOpacity: 0.3,
+    upcomingLineOpacity: 0.42,
+    inactiveBlurPx: 1.4,
+    scrollVignette: true,
+    backdropBlurPx: 42,
+    bgDimOpacity: 0.55,
+    coverBackdropOpacity: 0.35,
+    coverGlowIntensity: 0.45,
+    verticalFocusPct: 46,
+    sidebarFontScale: 1,
+    fullscreenCoverSize: 'standard',
+    showInstrumentalDots: true,
+    autoHideControls: true,
+    showHoverTimestamps: true,
+    lookaheadPrewarm: true,
+    adaptiveColor: true,
+    glowIntensity: 0.5,
+    blurAmountPx: 1.4,
+    activeTextColor: '#fbbf24',
+    gradientEndColor: '#ec4899',
+    gradientAngleDeg: 90,
+    shadowColor: '#000000',
+    shadowOffsetY: 4,
+    wordHighlightColor: '#f59e0b',
+    inactiveTextColor: '#94a3b8',
+    pillBgColor: '#111827',
+    strokeColor: '#000000',
+    showSectionTags: true,
+    showTimestamps: false,
+    hideAdlibs: false,
+    timingOffsetMs: 0,
+    vocalPacingMultiplier: 1,
+  };
+
+  it('never produces stark white (#ffffff / #fff / #e5e7eb / rgba(255,255,255,...)) fallback tokens across all visual modes, highlight effects, and word animations', () => {
+    const modes: KaraokeVisualMode[] = ['verse', 'word', 'pop', 'letter', 'fill', 'spotlight', 'bounce'];
+    const effects: KaraokeHighlightEffect[] = [
+      'gradient-wipe',
+      'neon-glow',
+      'scale-pop',
+      'bold-lift',
+      'underline-sweep',
+      'soft-halo',
+      'chromatic-shine',
+    ];
+    const wordAnims: KaraokeWordAnimation[] = [
+      'color-fill',
+      'scale-pop',
+      'glow-lift',
+      'underline-sweep',
+      'soft-float',
+      'bright-pulse',
+      'gradient-shift',
+    ];
+    const forbiddenWhite = /^(#fff(?:fff)?|#e5e7eb|rgba\(\s*255\s*,\s*255\s*,\s*255)/i;
+
+    for (const adaptiveColor of [true, false]) {
+      for (const compact of [false, true]) {
+        for (const visualMode of modes) {
+          for (const highlightEffect of effects) {
+            for (const wordAnimationStyle of wordAnims) {
+              const palette = resolveKaraokePalette(
+                {
+                  ...baseKaraoke,
+                  adaptiveColor,
+                  visualMode,
+                  highlightEffect,
+                  wordAnimationStyle,
+                  inactiveTextColor: adaptiveColor ? '' : '#94a3b8',
+                  pillBgColor: adaptiveColor ? 'invalid' : '#111827',
+                },
+                compact
+              );
+              for (const token of [
+                palette.activeColor,
+                palette.wordColor,
+                palette.inactiveColor,
+                palette.pendingActiveColor,
+                palette.endStop,
+                palette.leadCharColor,
+                palette.pillFill,
+              ]) {
+                expect(token).not.toMatch(forbiddenWhite);
+              }
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('maintains deterministic monotonic word and character DOM states across rapid timestamp ticks and synchronous snapshot reads', () => {
+    const makeMockEl = (attrs: Record<string, string>) => {
+      const styleMap = new Map<string, string>();
+      const dataset: Record<string, string> = {};
+      return {
+        attrs,
+        dataset,
+        style: {
+          setProperty: (k: string, v: string) => {
+            styleMap.set(k, v);
+          },
+          getPropertyValue: (k: string) => styleMap.get(k) ?? '',
+        },
+      };
+    };
+
+    const words = [makeMockEl({ 'data-word-idx': '0' }), makeMockEl({ 'data-word-idx': '1' }), makeMockEl({ 'data-word-idx': '2' })];
+    const chars = [makeMockEl({ 'data-char-idx': '0' }), makeMockEl({ 'data-char-idx': '1' }), makeMockEl({ 'data-char-idx': '2' }), makeMockEl({ 'data-char-idx': '3' })];
+    const lineStyle = new Map<string, string>();
+    const mockLine = {
+      style: {
+        setProperty: (k: string, v: string) => lineStyle.set(k, v),
+        getPropertyValue: (k: string) => lineStyle.get(k) ?? '',
+      },
+      querySelectorAll: (sel: string) => (sel.includes('data-word-idx') ? words : chars),
+    } as unknown as HTMLElement;
+
+    const timeline = prepareKaraokeTimeline(
+      [
+        { index: 0, startMs: 1000, endMs: 3900, text: 'I still see' },
+        { index: 1, startMs: 4000, endMs: 7000, text: 'your shadows here' },
+      ],
+      { bpm: 120 }
+    );
+
+    const clock = new KaraokeClock();
+    clock.anchor(1.5, 1000, 1);
+    const snap = clock.getSnapshotFrame();
+    expect(snap.smoothTimeSec).toBeCloseTo(1.5, 2);
+
+    const timestamps = [1100, 1600, 2200, 2900, 3400];
+    let prevActiveOrPassedCount = 0;
+    for (const ms of timestamps) {
+      const frame = evaluateKaraokeFrame(timeline, ms);
+      expect(frame.activeLineIndex).toBe(0);
+      applyKaraokeLineDomFrame(mockLine, frame, true, 'word', 1);
+      const progressed = words.filter((w) => w.dataset.wState === 'passed' || w.dataset.wState === 'active').length;
+      expect(progressed).toBeGreaterThanOrEqual(prevActiveOrPassedCount);
+      expect(progressed).toBeGreaterThan(0);
+      prevActiveOrPassedCount = progressed;
+    }
+
+    let prevLitOrLead = 0;
+    for (const ms of timestamps) {
+      const frame = evaluateKaraokeFrame(timeline, ms);
+      applyKaraokeLineDomFrame(mockLine, frame, true, 'letter', 1);
+      const litOrLead = chars.filter((c) => c.dataset.cState === 'lit' || c.dataset.cState === 'lead').length;
+      expect(litOrLead).toBeGreaterThanOrEqual(prevLitOrLead);
+      expect(litOrLead).toBeGreaterThan(0);
+      prevLitOrLead = litOrLead;
+    }
   });
 });
 

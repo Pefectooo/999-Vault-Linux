@@ -219,9 +219,9 @@ export const BarFinderView: React.FC = () => {
   }, [searchResults]);
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[var(--bg-primary)]">
+    <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-transparent">
       {/* Header */}
-      <div className="px-6 py-4 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-4 shrink-0">
+      <div className="px-6 py-4 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-4 shrink-0">
         <div>
           <div className="flex items-center gap-2.5">
             <TextQuote size={20} style={{ color: 'var(--accent)' }} />
@@ -235,7 +235,7 @@ export const BarFinderView: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-3">
-          <div className="hidden sm:flex items-center gap-4 text-xs text-[var(--text-secondary)] font-mono tabular-nums pr-3 border-r border-[var(--border)]">
+          <div className="hidden sm:flex items-center gap-4 text-xs text-[var(--text-secondary)] font-mono tabular-nums pr-3 border-r border-white/[0.08]">
             <span>{indexedEntries.length} Indexed</span>
             <span>{barFinderSearches} Searches</span>
             <span>{barFinderJumps} Jumps</span>
@@ -244,7 +244,7 @@ export const BarFinderView: React.FC = () => {
           <button
             onClick={() => void buildIndex()}
             disabled={indexing}
-            className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border)] flex items-center gap-1.5 disabled:opacity-50 transition"
+            className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white/[0.05] hover:bg-white/[0.09] text-[var(--text-primary)] border border-white/[0.08] hover:border-[var(--accent)]/40 flex items-center gap-1.5 disabled:opacity-50 transition"
           >
             <RefreshCw size={13} className={indexing ? 'animate-spin' : ''} />
             {indexing
@@ -255,7 +255,7 @@ export const BarFinderView: React.FC = () => {
       </div>
 
       {/* Search & Controls Panel */}
-      <div className="px-6 py-4 border-b border-[var(--border)] bg-[var(--bg-secondary)]/25 space-y-3 shrink-0">
+      <div className="px-6 py-4 border-b border-white/[0.08] bg-white/[0.015] space-y-3 shrink-0">
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="relative flex-1 min-w-[240px]">
             <Search
@@ -272,12 +272,12 @@ export const BarFinderView: React.FC = () => {
                     ? 'Enter words that appear together in any bar...'
                     : 'Search any lyric phrase or bar across your vault...'
               }
-              className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border)] text-sm text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
+              className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white/[0.03] border border-white/[0.08] text-sm text-[var(--text-primary)] placeholder:text-white/30 focus:outline-none focus:border-[var(--accent)]/60 focus:ring-1 focus:ring-[var(--accent)]/25 transition"
             />
           </div>
 
           {/* Search Mode Switcher */}
-          <div className="flex items-center bg-[var(--bg-card)] border border-[var(--border)] rounded-xl p-1">
+          <div className="flex items-center bg-white/[0.03] border border-white/[0.08] rounded-xl p-1">
             {(
               [
                 { id: 'phrase', label: 'Exact Phrase' },
@@ -290,8 +290,8 @@ export const BarFinderView: React.FC = () => {
                 onClick={() => setMode(opt.id)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
                   mode === opt.id
-                    ? 'bg-[var(--accent)] text-white'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    ? 'bg-[var(--accent)] text-white shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.04]'
                 }`}
               >
                 {opt.label}
@@ -302,7 +302,7 @@ export const BarFinderView: React.FC = () => {
           <select
             value={eraFilter}
             onChange={(e) => setEraFilter(e.target.value)}
-            className="px-3 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
+            className="px-3 py-2 rounded-xl bg-[#11131c] border border-white/[0.08] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]/60 transition"
           >
             <option value="ALL">All Eras</option>
             {availableEras.map((era) => (
@@ -312,7 +312,7 @@ export const BarFinderView: React.FC = () => {
             ))}
           </select>
 
-          <label className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border)] text-xs text-[var(--text-secondary)] cursor-pointer select-none">
+          <label className="flex items-center gap-2 px-3 py-2 rounded-xl bg-white/[0.03] border border-white/[0.08] hover:border-white/[0.14] text-xs text-[var(--text-secondary)] cursor-pointer select-none transition">
             <input
               type="checkbox"
               checked={syncedOnly}
@@ -351,8 +351,8 @@ export const BarFinderView: React.FC = () => {
               onClick={() => setQuery(motif.word)}
               className={`px-2.5 py-1 rounded-lg text-xs border shrink-0 transition flex items-center gap-1.5 ${
                 query.trim().toLowerCase() === motif.word
-                  ? 'bg-[var(--accent)]/15 border-[var(--accent)] text-[var(--text-primary)]'
-                  : 'bg-[var(--bg-card)]/70 border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-white/25'
+                  ? 'bg-[var(--accent)]/15 border-[var(--accent)]/60 ring-1 ring-[var(--accent)]/25 text-[var(--text-primary)]'
+                  : 'bg-white/[0.03] border-white/[0.08] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--accent)]/45 hover:bg-white/[0.05]'
               }`}
             >
               <span>{motif.word}</span>
@@ -369,7 +369,7 @@ export const BarFinderView: React.FC = () => {
       {/* Results Body */}
       <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5">
         {indexedEntries.length === 0 && !indexing ? (
-          <div className="max-w-lg mx-auto my-12 p-6 rounded-2xl border border-[var(--border)] bg-[var(--bg-card)] text-center space-y-3">
+          <div className="max-w-lg mx-auto my-12 p-6 rounded-2xl border border-white/[0.08] bg-white/[0.03] text-center space-y-3">
             <Sparkles size={28} className="mx-auto text-[var(--accent)]" />
             <h2 className="text-base font-bold text-[var(--text-primary)]">
               No Local Lyrics Indexed Yet
@@ -403,7 +403,7 @@ export const BarFinderView: React.FC = () => {
                   <button
                     key={item.word}
                     onClick={() => setQuery(item.word)}
-                    className="p-3.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border)] hover:border-[var(--accent)]/60 text-left transition group"
+                    className="p-3.5 rounded-xl bg-white/[0.03] border border-white/[0.08] hover:bg-white/[0.05] hover:border-[var(--accent)]/45 hover:ring-1 hover:ring-[var(--accent)]/20 text-left transition group"
                   >
                     <div className="text-sm font-bold text-[var(--text-primary)] group-hover:text-[var(--accent)] transition">
                       {item.word}
@@ -416,7 +416,7 @@ export const BarFinderView: React.FC = () => {
                 ))}
               </div>
             ) : (
-              <div className="p-6 rounded-xl border border-dashed border-[var(--border)] text-center text-xs text-[var(--text-muted)]">
+              <div className="p-6 rounded-xl border border-dashed border-white/[0.10] bg-white/[0.02] text-center text-xs text-[var(--text-muted)]">
                 Type at least 2 characters above to search across your indexed bars.
               </div>
             )}
@@ -449,11 +449,11 @@ export const BarFinderView: React.FC = () => {
               return (
                 <div
                   key={rowKey}
-                  className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border)] hover:border-[var(--accent)]/50 transition flex flex-col sm:flex-row sm:items-center gap-4"
+                  className="p-4 rounded-2xl bg-white/[0.03] border border-white/[0.08] hover:bg-white/[0.045] hover:border-[var(--accent)]/45 hover:ring-1 hover:ring-[var(--accent)]/20 transition flex flex-col sm:flex-row sm:items-center gap-4"
                 >
                   {/* Track Meta + Bar Context */}
                   <div className="flex items-start gap-3.5 flex-1 min-w-0">
-                    <div className="w-12 h-12 rounded-xl overflow-hidden bg-white/5 shrink-0 flex items-center justify-center border border-white/10">
+                    <div className="w-12 h-12 rounded-xl overflow-hidden bg-white/[0.05] shrink-0 flex items-center justify-center border border-white/[0.08]">
                       {artUrl ? (
                         <img src={artUrl} alt="" className="w-full h-full object-cover" loading="lazy" />
                       ) : (
@@ -528,7 +528,7 @@ export const BarFinderView: React.FC = () => {
                         className={`p-1.5 rounded-lg border transition ${
                           isSaved
                             ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                            : 'border-[var(--border)] bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'
+                            : 'border-white/[0.08] bg-white/[0.05] hover:bg-white/[0.10] hover:border-[var(--accent)]/40 text-[var(--text-secondary)]'
                         }`}
                       >
                         {isSaved ? <BookmarkCheck size={14} /> : <BookmarkPlus size={14} />}

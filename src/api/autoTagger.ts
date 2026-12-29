@@ -10,8 +10,9 @@ import {
 } from './juicewrldApi';
 import { vaultApi } from '../utils/vaultBridge';
 import { serializeLrc } from '../utils/lrcParser';
-import { extractAlternateTitles } from '../utils/fuzzyMatch';
+import { extractAlternateTitles, type CatalogMatchScore } from '../utils/fuzzyMatch';
 import { isSessionEditTrack } from '../utils/sessionEdits';
+import { resolveCanonicalEra } from '../constants/eras';
 import type { AlternateCover, AudioTrack, AutoTagDiffItem, JuiceWrldSongDetail } from '../types';
 
 export function buildTrackPatchFromDetail(
@@ -59,14 +60,26 @@ export function buildTrackPatchFromDetail(
     }
   }
 
+  const canonicalEra = resolveCanonicalEra({
+    eraCode: detail.era ?? track.eraCode,
+    eraName: detail.eraName ?? track.eraName,
+    projectName: detail.projectName ?? detail.project ?? track.projectName,
+    album: track.album,
+    artist: detail.artists ?? track.artist,
+    title: detail.title ?? track.title,
+    releasedDate: detail.dates?.released?.date ?? detail.dates?.released?.text ?? track.releasedDate,
+    recordedDate: detail.dates?.recorded?.date ?? detail.dates?.recorded?.text ?? track.recordedDate,
+    year: track.year,
+  });
+
   return {
     title: detail.title || track.title,
     artist: detail.artists || track.artist,
-    album: detail.projectName || detail.eraName || track.album,
+    album: detail.projectName || canonicalEra.eraName || detail.eraName || track.album,
     juicewrldId: detail.id,
     juicewrldUrl: detail.url,
-    eraCode: detail.era ?? track.eraCode,
-    eraName: detail.eraName ?? track.eraName,
+    eraCode: canonicalEra.eraCode ?? detail.era ?? track.eraCode,
+    eraName: canonicalEra.eraName ?? detail.eraName ?? track.eraName,
     projectName: detail.projectName ?? track.projectName,
     status: detail.status ?? track.status,
     statusLabel: detail.statusLabel ?? track.statusLabel,
@@ -132,6 +145,7 @@ export async function autoTagSingleTrack(
 ): Promise<{
   ok: boolean;
   confidence: number;
+  matchScore?: CatalogMatchScore;
   patch?: Partial<AudioTrack>;
   detail?: JuiceWrldSongDetail;
   error?: string;
@@ -139,6 +153,15 @@ export async function autoTagSingleTrack(
   const match = await matchLocalTrackToJuiceWrld(track, { forceSearch });
   if (!match) {
     return { ok: false, confidence: 0, error: 'No confident match found on juicewrld.io.' };
+  }
+  if (!match.matchScore.autoApplySafe) {
+    return {
+      ok: false,
+      confidence: match.confidence,
+      matchScore: match.matchScore,
+      detail: match.detail,
+      error: `Blocked auto-apply for "${match.detail.title}" (${Math.round(match.confidence * 100)}% · ${match.matchScore.reason}). Use Manual Match to confirm.`,
+    };
   }
   const covers = await fetchJuiceWrldCovers(match.detail.id);
   const patch = buildTrackPatchFromDetail(track, match.detail, covers);
@@ -157,6 +180,7 @@ export async function autoTagSingleTrack(
   return {
     ok: true,
     confidence: match.confidence,
+    matchScore: match.matchScore,
     patch,
     detail: match.detail,
   };
@@ -177,7 +201,7 @@ export async function syncSingleTrackLrc(
 
   if (!songId && catalogIndex) {
     const fast = matchTrackInCatalogIndex(track, catalogIndex);
-    if (fast && fast.confidence >= 0.72) {
+    if (fast && fast.matchScore.autoApplySafe && fast.confidence >= 0.72) {
       if (!fast.hit.hasLyrics) {
         return { ok: false, songId: fast.hit.id, error: 'No lyrics available' };
       }
@@ -195,6 +219,13 @@ export async function syncSingleTrackLrc(
   if (!songId) {
     const match = await matchLocalTrackToJuiceWrld(track, { catalogIndex });
     if (!match) return { ok: false, error: 'No song match' };
+    if (!match.matchScore.autoApplySafe) {
+      return {
+        ok: false,
+        songId: match.detail.id,
+        error: `Skipped (${match.matchScore.reason})`,
+      };
+    }
     if (!match.detail.hasLyrics) return { ok: false, songId: match.detail.id, error: 'No lyrics available' };
     songId = match.detail.id;
     metaTitle = match.detail.title;
@@ -282,7 +313,16 @@ export async function buildAutoTagDryRun(
   await runConcurrentBatch(tracks, controller, 4, async (track) => {
     try {
       const match = await matchLocalTrackToJuiceWrld(track, { forceSearch: false, catalogIndex });
-      if (match && match.confidence >= 0.5) {
+      if (match && match.confidence >= 0.45) {
+        const canonicalEra = resolveCanonicalEra({
+          eraCode: match.detail.era,
+          eraName: match.detail.eraName,
+          projectName: match.detail.projectName ?? match.detail.project,
+          artist: match.detail.artists,
+          title: match.detail.title,
+          releasedDate: match.detail.dates?.released?.date ?? match.detail.dates?.released?.text,
+          recordedDate: match.detail.dates?.recorded?.date ?? match.detail.dates?.recorded?.text,
+        });
         matched++;
         items.push({
           trackId: track.id,
@@ -291,13 +331,13 @@ export async function buildAutoTagDryRun(
           matchedId: match.detail.id,
           matchedTitle: match.detail.title,
           confidence: match.confidence,
-          eraCode: match.detail.era,
-          eraName: match.detail.eraName,
+          eraCode: canonicalEra.eraCode ?? match.detail.era,
+          eraName: canonicalEra.eraName ?? match.detail.eraName,
           status: match.detail.status,
           producers: match.detail.credits.producers.map((p) => p.name),
           coverUrl: match.detail.cover,
           detail: match.detail,
-          apply: match.confidence >= 0.68,
+          apply: match.matchScore.autoApplySafe && match.confidence >= 0.72,
         });
       } else {
         failed++;

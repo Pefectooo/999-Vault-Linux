@@ -1,4 +1,4 @@
-import { ERA_STATIONS } from '../constants/eras';
+import { ERA_STATIONS, normalizeEraCode, resolveCanonicalEra } from '../constants/eras';
 import { buildCatalogMatchIndex, matchTrackInCatalogIndex } from '../api/juicewrldApi';
 import type {
   AudioTrack,
@@ -257,15 +257,6 @@ export interface VaultCompletionSummary {
   producers: ProducerVaultSummary[];
 }
 
-function normalizeEraCode(raw: string | null | undefined): string {
-  const up = (raw ?? '').trim().toUpperCase();
-  if (up === 'HIH999' || up === 'HIH 999') return 'HIH';
-  if (up === 'JW 999') return 'JW999';
-  if (up === 'GB&GR') return 'GBGR';
-  if (up === 'ND </3') return 'ND';
-  return up;
-}
-
 export function computeVaultCompletion(
   localTracks: AudioTrack[],
   catalogSongs: TrackerCatalogSong[]
@@ -284,14 +275,25 @@ export function computeVaultCompletion(
     }
   }
 
-  // Count local tracks per era directly (works even offline when catalogSongs is empty)
+  // Count local tracks per canonical era directly (works even offline when catalogSongs is empty)
   const localCountByEra = new Map<string, number>();
   for (const t of localTracks) {
-    const code = normalizeEraCode(t.eraCode);
+    const resolved = resolveCanonicalEra({
+      eraCode: t.eraCode,
+      eraName: t.eraName,
+      projectName: t.projectName,
+      album: t.album,
+      artist: t.artist,
+      title: t.title,
+      releasedDate: t.releasedDate,
+      recordedDate: t.recordedDate,
+      year: t.year,
+    });
+    const code = normalizeEraCode(resolved.eraCode);
     if (code) localCountByEra.set(code, (localCountByEra.get(code) ?? 0) + 1);
   }
 
-  // Group catalog songs by era
+  // Group catalog songs by canonical era
   const catalogByEra = new Map<string, TrackerCatalogSong[]>();
   let releasedTotal = 0;
   let releasedOwned = 0;
@@ -310,7 +312,14 @@ export function computeVaultCompletion(
     } else if (s.status === 'unsurfaced') {
       unsurfacedTotal++;
     }
-    const era = normalizeEraCode(s.era);
+    const resolved = resolveCanonicalEra({
+      eraCode: s.era,
+      projectName: s.project,
+      title: s.title,
+      releasedDate: s.dates?.released?.date ?? s.dates?.released?.text ?? null,
+      recordedDate: s.dates?.recorded?.date ?? s.dates?.recorded?.text ?? null,
+    });
+    const era = normalizeEraCode(resolved.eraCode);
     if (!era) continue;
     const arr = catalogByEra.get(era);
     if (arr) arr.push(s);
@@ -401,7 +410,21 @@ export function computeVaultCompletion(
       }
       entry.trackCount++;
       entry.totalPlays += t.playCount ?? 0;
-      if (t.eraCode) entry.eras.add(normalizeEraCode(t.eraCode));
+      if (t.eraCode || t.projectName) {
+        const resolved = resolveCanonicalEra({
+          eraCode: t.eraCode,
+          eraName: t.eraName,
+          projectName: t.projectName,
+          album: t.album,
+          artist: t.artist,
+          title: t.title,
+          releasedDate: t.releasedDate,
+          recordedDate: t.recordedDate,
+          year: t.year,
+        });
+        const norm = normalizeEraCode(resolved.eraCode);
+        if (norm) entry.eras.add(norm);
+      }
       if (!entry.topTrack || (t.playCount ?? 0) > (entry.topTrack.playCount ?? 0)) {
         entry.topTrack = t;
       }

@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { AMBIENT_PRESETS, useAmbientStore } from '../stores/useAmbientStore';
 import { useUIStore } from '../stores/useUIStore';
-import { getEraAccent } from '../constants/eras';
+import { getEraAccent, resolveCanonicalEra } from '../constants/eras';
 import { TrackCover } from './TrackCover';
 import type {
   AudioTrack,
@@ -166,114 +166,131 @@ export const HomeDailyAndAmbientBento: React.FC<HomeDailyAndAmbientBentoProps> =
                   });
                 }
               }}
-              className="min-w-0 flex flex-col justify-between gap-4 @xl:pr-5 @xl:border-r border-white/[0.07]"
+              className="min-w-0 flex flex-col gap-3 @xl:pr-5 @xl:border-r border-white/[0.07]"
             >
-              <div className="space-y-3">
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span
-                    className="inline-flex items-center gap-1.5 font-semibold"
-                    style={{ color: 'var(--accent)' }}
-                  >
-                    <Sparkles size={13} /> Song of the Day
-                  </span>
-                  {daily?.era && (
-                    <span
-                      className="text-[11px] font-mono font-semibold"
-                      style={{ color: getEraAccent(daily.era) }}
-                    >
-                      {daily.era}
-                    </span>
-                  )}
-                </div>
-
-                {daily ? (
-                  <div className="flex items-center gap-3.5">
-                    <div className="w-16 h-16 rounded-xl overflow-hidden shrink-0 border border-white/[0.08] bg-white/[0.04]">
-                      <TrackCover
-                        src={daily.song?.cover}
-                        eraCode={daily.era}
-                        title={daily.title}
-                        iconSize={22}
-                        loading="eager"
-                      />
+              {(() => {
+                const resolvedDailyEra = daily
+                  ? resolveCanonicalEra({
+                      eraCode: daily.era ?? daily.song?.era,
+                      projectName: daily.song?.project,
+                      releasedDate: daily.song?.dates?.released?.date ?? daily.song?.dates?.released?.text,
+                      recordedDate: daily.song?.dates?.recorded?.date ?? daily.song?.dates?.recorded?.text,
+                      title: daily.title,
+                    })
+                  : null;
+                const dailyEraCode = resolvedDailyEra?.eraCode ?? daily?.era;
+                const dailyEraColor = dailyEraCode ? getEraAccent(dailyEraCode) : 'var(--accent)';
+                return (
+                  <>
+                    <div className="shrink-0 flex items-center justify-between gap-2 text-xs">
+                      <span
+                        className="inline-flex items-center gap-1.5 font-semibold"
+                        style={{ color: 'var(--accent)' }}
+                      >
+                        <Sparkles size={13} /> Song of the Day
+                      </span>
+                      {dailyEraCode && (
+                        <span
+                          className="text-[11px] font-mono font-semibold"
+                          style={{ color: dailyEraColor }}
+                        >
+                          {dailyEraCode}
+                        </span>
+                      )}
                     </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="text-sm font-bold text-white truncate">{daily.title}</div>
-                      <div className="text-xs text-[var(--text-secondary)] truncate mt-0.5">
-                        {daily.song?.dates?.recorded?.text ?? daily.day}
-                      </div>
-                      <div className="text-[11px] text-[var(--text-muted)] mt-1">
-                        {dailyLocal ? 'Available in your local vault' : 'Archive entry · juicewrld.io'}
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="py-5 text-xs text-[var(--text-muted)] flex items-center gap-2">
-                    {loadingApi && <RefreshCw size={13} className="animate-spin" />}
-                    <span>
-                      {loadingApi
-                        ? 'Fetching Song of the Day...'
-                        : 'Connect online to sync daily archive highlights.'}
-                    </span>
-                  </div>
-                )}
-              </div>
 
-              {daily && (
-                <div className="flex items-center gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (dailyLocal) {
-                        onPlayOrToggleTrack(dailyLocal, tracks);
-                      } else {
-                        pushToast(
-                          'Not in local vault',
-                          'Inspect archive details or scan the folder containing this track.',
-                          'info'
-                        );
-                        openCatalogSongInfo(daily.song.id);
-                      }
-                    }}
-                    className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-semibold bg-white text-[#0a0b0e] hover:bg-white/90 transition whitespace-nowrap"
-                  >
-                    {dailyLocal && currentTrackId === dailyLocal.id && isPlaying ? (
-                      <>
-                        <Pause size={13} fill="currentColor" /> Pause
-                      </>
-                    ) : (
-                      <>
-                        <Play size={13} fill="currentColor" /> {dailyLocal ? 'Play Local' : 'Inspect'}
-                      </>
+                    <div className="flex-1 flex items-center py-1">
+                      {daily ? (
+                        <div className="w-full flex items-center gap-3.5">
+                          <div className="w-16 h-16 rounded-xl overflow-hidden shrink-0 border border-white/[0.08] bg-white/[0.04]">
+                            <TrackCover
+                              src={daily.song?.cover}
+                              eraCode={dailyEraCode}
+                              title={daily.title}
+                              iconSize={22}
+                              loading="eager"
+                            />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-sm font-bold text-white truncate">{daily.title}</div>
+                            <div className="text-xs text-[var(--text-secondary)] truncate mt-0.5">
+                              {daily.song?.dates?.recorded?.text ?? daily.day}
+                            </div>
+                            <div className="text-[11px] text-[var(--text-muted)] mt-1">
+                              {dailyLocal ? 'Available in your local vault' : 'Archive entry · juicewrld.io'}
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="py-3 text-xs text-[var(--text-muted)] flex items-center gap-2">
+                          {loadingApi && <RefreshCw size={13} className="animate-spin" />}
+                          <span>
+                            {loadingApi
+                              ? 'Fetching Song of the Day...'
+                              : 'Connect online to sync daily archive highlights.'}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    {daily && (
+                      <div className="shrink-0 flex items-center gap-2 pt-2 border-t border-white/[0.06]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (dailyLocal) {
+                              onPlayOrToggleTrack(dailyLocal, tracks);
+                            } else {
+                              pushToast(
+                                'Not in local vault',
+                                'Inspect archive details or scan the folder containing this track.',
+                                'info'
+                              );
+                              openCatalogSongInfo(daily.song.id);
+                            }
+                          }}
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-semibold bg-white text-[#0a0b0e] hover:bg-white/90 transition whitespace-nowrap"
+                        >
+                          {dailyLocal && currentTrackId === dailyLocal.id && isPlaying ? (
+                            <>
+                              <Pause size={13} fill="currentColor" /> Pause
+                            </>
+                          ) : (
+                            <>
+                              <Play size={13} fill="currentColor" /> {dailyLocal ? 'Play Local' : 'Inspect'}
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            dailyLocal ? openSongInfo(dailyLocal.id) : openCatalogSongInfo(daily.song.id)
+                          }
+                          className="py-2 px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-xs font-medium text-white transition inline-flex items-center gap-1.5 whitespace-nowrap"
+                        >
+                          <Info size={13} /> Details
+                        </button>
+                      </div>
                     )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      dailyLocal ? openSongInfo(dailyLocal.id) : openCatalogSongInfo(daily.song.id)
-                    }
-                    className="py-2 px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-xs font-medium text-white transition inline-flex items-center gap-1.5 whitespace-nowrap"
-                  >
-                    <Info size={13} /> Details
-                  </button>
-                </div>
-              )}
+                  </>
+                );
+              })()}
             </div>
 
             {/* Sub-column 2: Daily Grail Roll */}
-            <div className="min-w-0 flex flex-col justify-between gap-4 pt-4 @xl:pt-0 border-t @xl:border-t-0 border-white/[0.07]">
-              <div className="space-y-3">
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="inline-flex items-center gap-1.5 font-semibold text-white">
-                    <Dices size={14} style={{ color: 'var(--accent)' }} /> Daily Grail Roll
-                  </span>
-                  <span className="text-[11px] font-mono tabular-nums text-[var(--text-muted)]">
-                    {todayGrail?.completedAt ? 'Completed' : '+180 XP'}
-                  </span>
-                </div>
+            <div className="min-w-0 flex flex-col gap-3 pt-4 @xl:pt-0 border-t @xl:border-t-0 border-white/[0.07]">
+              <div className="shrink-0 flex items-center justify-between gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-white">
+                  <Dices size={14} style={{ color: 'var(--accent)' }} /> Daily Grail Roll
+                </span>
+                <span className="text-[11px] font-mono tabular-nums text-[var(--text-muted)]">
+                  {todayGrail?.completedAt ? 'Completed' : '+180 XP'}
+                </span>
+              </div>
 
+              <div className="flex-1 flex items-center py-1">
                 {todayGrail ? (
-                  <div className="flex items-center gap-3.5">
+                  <div className="w-full flex items-center gap-3.5">
                     <div className="w-16 h-16 rounded-xl overflow-hidden shrink-0 border border-white/[0.08] bg-white/[0.04]">
                       <TrackCover
                         track={grailTrack}
@@ -298,7 +315,7 @@ export const HomeDailyAndAmbientBento: React.FC<HomeDailyAndAmbientBentoProps> =
                     </div>
                   </div>
                 ) : (
-                  <div className="py-2 space-y-1">
+                  <div className="w-full py-1 space-y-1">
                     <div className="text-sm font-semibold text-white">
                       Roll an unheard local gem
                     </div>
@@ -309,7 +326,7 @@ export const HomeDailyAndAmbientBento: React.FC<HomeDailyAndAmbientBentoProps> =
                 )}
               </div>
 
-              <div className="flex items-center gap-2 pt-1">
+              <div className="shrink-0 flex items-center gap-2 pt-2 border-t border-white/[0.06]">
                 {todayGrail ? (
                   <button
                     type="button"

@@ -34,7 +34,21 @@ import {
   reorderMixtapeTracks,
 } from '../utils/mixtapeCanvas';
 import { formatDuration, getEffectiveCoverUrl } from '../utils/format';
+import { extractTrackVersionTags, type TrackVersionBadge } from '../utils/trackVersions';
 import type { AudioTrack, CustomMixtape, MixtapeCoverTemplate } from '../types';
+
+function versionBadgeClass(kind: TrackVersionBadge['kind']): string {
+  switch (kind) {
+    case 'version':
+      return 'bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/30';
+    case 'session':
+      return 'bg-amber-500/12 text-amber-300 border border-amber-500/25';
+    case 'stem':
+      return 'bg-cyan-500/12 text-cyan-300 border border-cyan-500/25';
+    default:
+      return 'bg-white/[0.06] text-white/75 border border-white/[0.11]';
+  }
+}
 
 function createDraftMixtape(): Omit<CustomMixtape, 'id' | 'createdAt' | 'updatedAt'> & { id?: string } {
   return {
@@ -187,15 +201,23 @@ export const MixtapeBuilderView: React.FC = () => {
       .filter((t) => {
         if (eraFilter !== 'ALL' && (t.eraCode ?? '') !== eraFilter) return false;
         if (!q) return true;
+        const versionTags = extractTrackVersionTags(t);
         return (
           t.title.toLowerCase().includes(q) ||
           t.artist.toLowerCase().includes(q) ||
           (t.eraCode ?? '').toLowerCase().includes(q) ||
           (t.album ?? '').toLowerCase().includes(q) ||
+          (t.fileName ?? '').toLowerCase().includes(q) ||
+          (t.versionLabel ?? '').toLowerCase().includes(q) ||
+          versionTags.some((b) => b.label.toLowerCase().includes(q)) ||
           (t.producers ?? []).some((p) => p.name.toLowerCase().includes(q))
         );
       })
-      .map((t) => ({ track: t, inTape: existingSet.has(t.id) }))
+      .map((t) => ({
+        track: t,
+        inTape: existingSet.has(t.id),
+        versionTags: extractTrackVersionTags(t),
+      }))
       .slice(0, 120);
   }, [tracks, searchQuery, eraFilter, draft.trackIds]);
 
@@ -818,9 +840,19 @@ export const MixtapeBuilderView: React.FC = () => {
                           <div className="text-xs font-semibold text-white truncate">
                             {track.title}
                           </div>
-                          <div className="text-[11px] text-[var(--text-muted)] truncate">
-                            {track.artist}
-                            {track.eraCode ? ` · ${track.eraCode}` : ''}
+                          <div className="flex items-center gap-1.5 min-w-0 mt-0.5">
+                            <span className="text-[11px] text-[var(--text-muted)] truncate">
+                              {track.artist}
+                              {track.eraCode ? ` · ${track.eraCode}` : ''}
+                            </span>
+                            {extractTrackVersionTags(track).map((badge) => (
+                              <span
+                                key={badge.label}
+                                className={`px-1.5 py-[1px] rounded text-[10px] font-mono leading-tight shrink-0 ${versionBadgeClass(badge.kind)}`}
+                              >
+                                {badge.label}
+                              </span>
+                            ))}
                           </div>
                         </div>
 
@@ -950,15 +982,25 @@ export const MixtapeBuilderView: React.FC = () => {
                     : 'No matching tracks found for your search filter.'}
                 </div>
               ) : (
-                filteredPickerTracks.map(({ track, inTape }) => (
+                filteredPickerTracks.map(({ track, inTape, versionTags }) => (
                   <div
                     key={track.id}
                     className="flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-white/[0.05] border border-transparent hover:border-white/[0.07] transition"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="text-xs font-medium text-white truncate">{track.title}</div>
-                      <div className="text-[11px] font-mono tabular-nums text-[var(--text-muted)] truncate mt-0.5">
-                        {track.eraCode ?? 'Vault'} · {formatDuration(track.duration)}
+                      <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                        <span className="text-[11px] font-mono tabular-nums text-[var(--text-muted)] truncate">
+                          {track.eraCode ?? 'Vault'} · {formatDuration(track.duration)}
+                        </span>
+                        {versionTags.map((badge) => (
+                          <span
+                            key={badge.label}
+                            className={`px-1.5 py-[1px] rounded text-[10px] font-mono leading-tight shrink-0 ${versionBadgeClass(badge.kind)}`}
+                          >
+                            {badge.label}
+                          </span>
+                        ))}
                       </div>
                     </div>
                     <button

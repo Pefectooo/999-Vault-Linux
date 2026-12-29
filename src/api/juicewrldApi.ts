@@ -7,9 +7,10 @@ import {
   buildSearchQueryFromTrack,
   cleanTrackTitle,
   extractAlternateTitles,
-  extractVersionHint,
+  extractMeaningfulSubtitles,
   normalizeText,
-  scoreTitleMatch,
+  scoreCatalogCandidate,
+  type CatalogMatchScore,
 } from '../utils/fuzzyMatch';
 import type {
   AlternateCover,
@@ -137,23 +138,81 @@ export function buildCatalogMatchIndex(songs: TrackerCatalogSong[]): CatalogMatc
   return { songs, byId, byNormTitle, byToken };
 }
 
+export type MatchableTrack = Pick<AudioTrack, 'title' | 'fileName' | 'duration' | 'juicewrldId'> &
+  Partial<Pick<AudioTrack, 'artist' | 'eraCode' | 'altTitles'>>;
+
+function scoreTrackAgainstCatalogHit(
+  track: MatchableTrack,
+  candidate: {
+    title: string;
+    altTitles?: string[];
+    durationSec?: number | null;
+    artist?: string | null;
+    eraCode?: string | null;
+    versionLabel?: string | null;
+  }
+): CatalogMatchScore {
+  return scoreCatalogCandidate(
+    {
+      title: track.title,
+      fileName: track.fileName,
+      altTitles: track.altTitles ?? [],
+      durationSec: track.duration || null,
+      artist: track.artist ?? null,
+      eraCode: track.eraCode ?? null,
+    },
+    candidate
+  );
+}
+
 export function matchTrackInCatalogIndex(
-  track: Pick<AudioTrack, 'title' | 'fileName' | 'duration' | 'juicewrldId'>,
+  track: MatchableTrack,
   index: CatalogMatchIndex
-): { hit: TrackerCatalogSong; confidence: number } | null {
+): { hit: TrackerCatalogSong; confidence: number; matchScore: CatalogMatchScore } | null {
   if (track.juicewrldId) {
     const exact = index.byId.get(track.juicewrldId);
-    if (exact) return { hit: exact, confidence: 1 };
+    if (exact) {
+      const matchScore = scoreTrackAgainstCatalogHit(track, {
+        title: exact.title,
+        altTitles: extractAlternateTitles(exact),
+        durationSec: exact.duration?.seconds ?? null,
+        eraCode: exact.era ?? null,
+        versionLabel: exact.versionLabel ?? null,
+      });
+      // Keep explicit ID link authoritative when durations do not conflict; surface mismatch if they do.
+      const effectiveConfidence =
+        matchScore.durationGuardStatus === 'mismatch' ? matchScore.confidence : Math.max(matchScore.confidence, 0.96);
+      return {
+        hit: exact,
+        confidence: effectiveConfidence,
+        matchScore: {
+          ...matchScore,
+          confidence: effectiveConfidence,
+          autoApplySafe: matchScore.durationGuardStatus !== 'mismatch',
+        },
+      };
+    }
   }
 
   const q1 = buildSearchQueryFromTrack(track.title, track.fileName);
   const q2 = cleanTrackTitle(track.fileName);
   const queries: string[] = [];
-  if (q1.length >= 2) queries.push(q1);
-  if (q2.length >= 2 && normalizeText(q2) !== normalizeText(q1)) queries.push(q2);
+  const pushQuery = (raw: string) => {
+    const cleaned = cleanTrackTitle(raw);
+    if (cleaned.length < 2) return;
+    const norm = normalizeText(cleaned);
+    if (!norm) return;
+    if (!queries.some((existing) => normalizeText(existing) === norm)) {
+      queries.push(cleaned);
+    }
+  };
+  pushQuery(q1);
+  pushQuery(q2);
+  for (const sub of extractMeaningfulSubtitles(track.title)) pushQuery(sub);
+  for (const sub of extractMeaningfulSubtitles(track.fileName)) pushQuery(sub);
+  for (const alt of track.altTitles ?? []) pushQuery(alt);
   if (queries.length === 0) return null;
 
-  const versionHint = extractVersionHint(`${track.title} ${track.fileName}`);
   const candidates = new Map<string, TrackerCatalogSong>();
 
   for (const q of queries) {
@@ -184,33 +243,55 @@ export function matchTrackInCatalogIndex(
 
   if (candidates.size === 0) return null;
 
-  let best: { hit: TrackerCatalogSong; confidence: number } | null = null;
+  let best: { hit: TrackerCatalogSong; confidence: number; matchScore: CatalogMatchScore } | null = null;
   for (const hit of candidates.values()) {
     const alts = extractAlternateTitles(hit);
-    let score = 0;
-    for (const q of queries) {
-      const sc = scoreTitleMatch(q, hit.title, alts, track.duration || null, hit.duration?.seconds ?? null);
-      if (sc > score) score = sc;
-    }
-    if (versionHint) {
-      const hitText = `${hit.title} ${hit.versionLabel ?? ''}`.toLowerCase();
-      if (hitText.includes(versionHint)) score = Math.min(1, score + 0.08);
-    }
-    if (!best || score > best.confidence) {
-      best = { hit, confidence: score };
+    const matchScore = scoreTrackAgainstCatalogHit(track, {
+      title: hit.title,
+      altTitles: alts,
+      durationSec: hit.duration?.seconds ?? null,
+      eraCode: hit.era ?? null,
+      versionLabel: hit.versionLabel ?? null,
+    });
+    if (
+      !best ||
+      matchScore.confidence > best.confidence ||
+      (matchScore.confidence === best.confidence &&
+        matchScore.autoApplySafe &&
+        !best.matchScore.autoApplySafe)
+    ) {
+      best = { hit, confidence: matchScore.confidence, matchScore };
     }
   }
 
-  return best && best.confidence >= 0.62 ? best : null;
+  return best && best.confidence >= 0.55 ? best : null;
 }
 
 export async function matchLocalTrackToJuiceWrld(
-  track: Pick<AudioTrack, 'title' | 'fileName' | 'duration' | 'juicewrldId'>,
+  track: MatchableTrack,
   opts?: { forceSearch?: boolean; catalogIndex?: CatalogMatchIndex | null }
-): Promise<{ hit: SearchSongHit; detail: JuiceWrldSongDetail; confidence: number } | null> {
+): Promise<{
+  hit: SearchSongHit;
+  detail: JuiceWrldSongDetail;
+  confidence: number;
+  matchScore: CatalogMatchScore;
+} | null> {
   if (!opts?.forceSearch && track.juicewrldId) {
     const detail = await getJuiceWrldSongDetail(track.juicewrldId);
     if (detail) {
+      const alts = extractAlternateTitles(detail);
+      const matchScore = scoreTrackAgainstCatalogHit(track, {
+        title: detail.title,
+        altTitles: alts,
+        durationSec: detail.duration?.seconds ?? null,
+        artist: detail.artists ?? null,
+        eraCode: detail.era ?? null,
+        versionLabel: detail.versionLabel ?? null,
+      });
+      const effectiveConfidence =
+        matchScore.durationGuardStatus === 'mismatch'
+          ? matchScore.confidence
+          : Math.max(matchScore.confidence, 0.96);
       return {
         hit: {
           id: detail.id,
@@ -226,10 +307,15 @@ export async function matchLocalTrackToJuiceWrld(
           cover: detail.cover,
           hasAudio: detail.hasAudio,
           hasLyrics: detail.hasLyrics,
-          altTitles: extractAlternateTitles(detail),
+          altTitles: alts,
         },
-        detail,
-        confidence: 1,
+        detail: { ...detail, altTitles: alts },
+        confidence: effectiveConfidence,
+        matchScore: {
+          ...matchScore,
+          confidence: effectiveConfidence,
+          autoApplySafe: matchScore.durationGuardStatus !== 'mismatch',
+        },
       };
     }
   }
@@ -237,14 +323,23 @@ export async function matchLocalTrackToJuiceWrld(
   // Fast path: match locally against preloaded 3,400+ catalog in <1ms (saves 4-6 API calls per track!)
   if (!opts?.forceSearch && opts?.catalogIndex) {
     const localHit = matchTrackInCatalogIndex(track, opts.catalogIndex);
-    if (localHit && localHit.confidence >= 0.72) {
+    if (localHit && localHit.confidence >= 0.72 && localHit.matchScore.autoApplySafe) {
       const detail = await getJuiceWrldSongDetail(localHit.hit.id);
       if (detail) {
         const alts = extractAlternateTitles(detail);
+        const detailScore = scoreTrackAgainstCatalogHit(track, {
+          title: detail.title,
+          altTitles: alts,
+          durationSec: detail.duration?.seconds ?? localHit.hit.duration?.seconds ?? null,
+          artist: detail.artists ?? null,
+          eraCode: detail.era ?? null,
+          versionLabel: detail.versionLabel ?? null,
+        });
         return {
           hit: { ...localHit.hit, altTitles: alts },
           detail: { ...detail, altTitles: alts },
-          confidence: localHit.confidence,
+          confidence: detailScore.confidence,
+          matchScore: detailScore,
         };
       }
     }
@@ -253,14 +348,26 @@ export async function matchLocalTrackToJuiceWrld(
   const q1 = buildSearchQueryFromTrack(track.title, track.fileName);
   const q2 = cleanTrackTitle(track.fileName);
   const queries: string[] = [];
-  if (q1.length >= 2) queries.push(q1);
-  if (q2.length >= 2 && normalizeText(q2) !== normalizeText(q1)) queries.push(q2);
+  const pushQuery = (raw: string) => {
+    const cleaned = cleanTrackTitle(raw);
+    if (cleaned.length < 2) return;
+    const norm = normalizeText(cleaned);
+    if (!norm) return;
+    if (!queries.some((existing) => normalizeText(existing) === norm)) {
+      queries.push(cleaned);
+    }
+  };
+  pushQuery(q1);
+  pushQuery(q2);
+  for (const sub of extractMeaningfulSubtitles(track.title)) pushQuery(sub);
+  for (const sub of extractMeaningfulSubtitles(track.fileName)) pushQuery(sub);
+  for (const alt of track.altTitles ?? []) pushQuery(alt);
   if (queries.length === 0) return null;
 
   const seenHits = new Map<string, SearchSongHit>();
   const apiOrder: SearchSongHit[] = [];
 
-  for (const q of queries) {
+  for (const q of queries.slice(0, 3)) {
     const batch = await searchJuiceWrldSongs(q, 15);
     for (const h of batch) {
       if (!seenHits.has(h.id)) {
@@ -268,7 +375,18 @@ export async function matchLocalTrackToJuiceWrld(
         apiOrder.push(h);
       }
     }
-    if (apiOrder.length >= 1) break;
+    // Stop early only when a strong auto-safe candidate is already present
+    const hasStrongCandidate = batch.some((h) => {
+      const s = scoreTrackAgainstCatalogHit(track, {
+        title: h.title,
+        altTitles: extractAlternateTitles(h),
+        durationSec: h.duration?.seconds ?? null,
+        eraCode: h.era ?? null,
+        versionLabel: h.versionLabel ?? null,
+      });
+      return s.autoApplySafe && s.confidence >= 0.88;
+    });
+    if (hasStrongCandidate) break;
   }
 
   // Prefix fallback (e.g. "NLMB What I Claim" -> "What I Claim")
@@ -287,29 +405,29 @@ export async function matchLocalTrackToJuiceWrld(
 
   if (apiOrder.length === 0) return null;
 
-  const versionHint = extractVersionHint(`${track.title} ${track.fileName}`);
-
   const titleScored = apiOrder
-    .map((hit) => ({
-      hit,
-      roughScore: Math.max(
-        ...queries.map((q) =>
-          scoreTitleMatch(q, hit.title, extractAlternateTitles(hit), track.duration || null, hit.duration?.seconds ?? null)
-        )
-      ),
-    }))
+    .map((hit) => {
+      const matchScore = scoreTrackAgainstCatalogHit(track, {
+        title: hit.title,
+        altTitles: extractAlternateTitles(hit),
+        durationSec: hit.duration?.seconds ?? null,
+        eraCode: hit.era ?? null,
+        versionLabel: hit.versionLabel ?? null,
+      });
+      return { hit, roughScore: matchScore.confidence, matchScore };
+    })
     .sort((a, b) => b.roughScore - a.roughScore);
 
-  // If the top match already has high title+duration confidence, only fetch 1 detail instead of 4!
+  // If the top match already has high title+duration confidence, only fetch 1 detail instead of 3
   const topRough = titleScored[0];
   const candidateIds: string[] = [];
-  if (topRough && topRough.roughScore >= 0.86) {
+  if (topRough && topRough.roughScore >= 0.9 && topRough.matchScore.autoApplySafe) {
     candidateIds.push(topRough.hit.id);
   } else {
     const pushId = (id: string) => {
-      if (!candidateIds.includes(id) && candidateIds.length < 3) candidateIds.push(id);
+      if (!candidateIds.includes(id) && candidateIds.length < 4) candidateIds.push(id);
     };
-    for (const s of titleScored.slice(0, 2)) pushId(s.hit.id);
+    for (const s of titleScored.slice(0, 3)) pushId(s.hit.id);
     for (const h of apiOrder.slice(0, 2)) pushId(h.id);
   }
 
@@ -317,19 +435,24 @@ export async function matchLocalTrackToJuiceWrld(
     candidateIds.map((id) => getJuiceWrldSongDetail(id).catch(() => null))
   );
 
-  let bestResult: { hit: SearchSongHit; detail: JuiceWrldSongDetail; confidence: number } | null = null;
+  let bestResult: {
+    hit: SearchSongHit;
+    detail: JuiceWrldSongDetail;
+    confidence: number;
+    matchScore: CatalogMatchScore;
+  } | null = null;
+
   for (const detail of details) {
     if (!detail) continue;
     const alts = extractAlternateTitles(detail);
-    let score = 0;
-    for (const q of queries) {
-      const sc = scoreTitleMatch(q, detail.title, alts, track.duration || null, detail.duration?.seconds ?? null);
-      if (sc > score) score = sc;
-    }
-    if (versionHint) {
-      const hitText = `${detail.title} ${detail.versionLabel ?? ''}`.toLowerCase();
-      if (hitText.includes(versionHint)) score = Math.min(1, score + 0.08);
-    }
+    const matchScore = scoreTrackAgainstCatalogHit(track, {
+      title: detail.title,
+      altTitles: alts,
+      durationSec: detail.duration?.seconds ?? null,
+      artist: detail.artists ?? null,
+      eraCode: detail.era ?? null,
+      versionLabel: detail.versionLabel ?? null,
+    });
     const hit = seenHits.get(detail.id) ?? {
       id: detail.id,
       title: detail.title,
@@ -346,12 +469,23 @@ export async function matchLocalTrackToJuiceWrld(
       hasLyrics: detail.hasLyrics,
       altTitles: alts,
     };
-    if (!bestResult || score > bestResult.confidence) {
-      bestResult = { hit: { ...hit, altTitles: alts }, detail: { ...detail, altTitles: alts }, confidence: score };
+    if (
+      !bestResult ||
+      matchScore.confidence > bestResult.confidence ||
+      (matchScore.confidence === bestResult.confidence &&
+        matchScore.autoApplySafe &&
+        !bestResult.matchScore.autoApplySafe)
+    ) {
+      bestResult = {
+        hit: { ...hit, altTitles: alts },
+        detail: { ...detail, altTitles: alts },
+        confidence: matchScore.confidence,
+        matchScore,
+      };
     }
   }
 
-  if (!bestResult || bestResult.confidence < 0.5) return null;
+  if (!bestResult || bestResult.confidence < 0.45) return null;
   return bestResult;
 }
 

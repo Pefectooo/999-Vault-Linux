@@ -43,7 +43,7 @@ import { vaultApi } from '../utils/vaultBridge';
 import { formatBytes, formatDuration, formatSampleRate } from '../utils/format';
 import { findSameSessionSongs } from '../utils/vaultExplorer';
 import { SUGGESTED_USER_TAGS } from '../utils/libraryFilters';
-import { ERA_STATIONS, getEraAccent } from '../constants/eras';
+import { ERA_STATIONS, getEraAccent, resolveCanonicalEra } from '../constants/eras';
 import { TrackCover } from './TrackCover';
 import { CoverDropZone } from './CoverDropZone';
 import { StarRating } from './StarRating';
@@ -176,8 +176,19 @@ export const SongInfoView: React.FC = () => {
     );
   }
 
-  const eraCode = detail?.era ?? track?.eraCode ?? null;
-  const eraName = detail?.eraName ?? track?.eraName ?? null;
+  const resolvedEra = resolveCanonicalEra({
+    eraCode: detail?.era ?? track?.eraCode ?? null,
+    eraName: detail?.eraName ?? track?.eraName ?? null,
+    projectName: detail?.projectName ?? detail?.project ?? track?.projectName ?? null,
+    album: track?.album ?? null,
+    artist: detail?.artists ?? track?.artist ?? null,
+    title: detail?.title ?? track?.title ?? null,
+    releasedDate: detail?.dates?.released?.date ?? detail?.dates?.released?.text ?? track?.releasedDate ?? null,
+    recordedDate: detail?.dates?.recorded?.date ?? detail?.dates?.recorded?.text ?? track?.recordedDate ?? null,
+    year: track?.year ?? null,
+  });
+  const eraCode = resolvedEra.eraCode;
+  const eraName = resolvedEra.eraName;
   const eraAccent = getEraAccent(eraCode);
   const statusValue = detail?.status ?? track?.status ?? null;
   const statusLabel = detail?.statusLabel ?? track?.statusLabel ?? statusValue;
@@ -239,9 +250,14 @@ export const SongInfoView: React.FC = () => {
     if (res.ok && res.patch) {
       updateTrack(track.id, res.patch);
       if (res.detail) setDetail(res.detail);
-      pushToast('Auto-tagged from juicewrld.io', `Confidence ${Math.round(res.confidence * 100)}%`, 'success');
+      const breakdown = res.matchScore?.reason ? ` · ${res.matchScore.reason}` : '';
+      pushToast(
+        'Auto-tagged from juicewrld.io',
+        `Confidence ${Math.round(res.confidence * 100)}%${breakdown}`,
+        'success'
+      );
     } else {
-      pushToast('Auto-tag failed', res.error, 'warning');
+      pushToast('Auto-tag blocked', res.error, 'warning');
     }
   };
 

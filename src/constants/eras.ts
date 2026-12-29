@@ -4,7 +4,7 @@ export const ERA_STATIONS: RadioStation[] = [
   {
     id: 'era-wil',
     name: 'What Is Love? / Early JuicetheKidd',
-    shortName: 'WIL / Early',
+    shortName: 'WIL',
     kind: 'era',
     eraCode: 'WIL',
     dateSpan: '2015',
@@ -27,7 +27,7 @@ export const ERA_STATIONS: RadioStation[] = [
     shortName: 'JUTE',
     kind: 'era',
     eraCode: 'JUTE',
-    dateSpan: '2015 – Jan 2016',
+    dateSpan: 'Jan 2016',
     description: 'Independent breakout tape defining Juice’s early cadence and hunger.',
     accent: '#f59e0b',
     gradientFrom: '#78350f',
@@ -36,7 +36,9 @@ export const ERA_STATIONS: RadioStation[] = [
     rules: {
       eras: ['JUTE'],
       keywords: ['jute', 'juiced up the ep', 'juiced up'],
-      titleHints: ['i swear', 'pretty boy', 'too smooth', 'runnaway freestyle', 'woah', 'make it there'],
+      titleHints: ['i swear', 'pretty boy', 'runnaway freestyle', 'woah', 'make it there'],
+      minYear: 2016,
+      maxYear: 2016,
     },
   },
   {
@@ -422,11 +424,197 @@ export function matchTracksForStation(tracks: AudioTrack[], station: RadioStatio
   return scored.map((s) => s.track);
 }
 
+export function normalizeEraCode(raw: string | null | undefined): string {
+  const up = (raw ?? '').trim().toUpperCase();
+  if (!up) return '';
+  if (up === 'HIH999' || up === 'HIH 999' || up === 'HEARTBROKEN IN HOLLYWOOD') return 'HIH';
+  if (up === 'JW 999' || up === '999 EP' || up === 'JUICEWRLD 9 9 9') return 'JW999';
+  if (up === 'GB&GR' || up === 'GOODBYE & GOOD RIDDANCE') return 'GBGR';
+  if (up === 'ND </3' || up === "NOTHING'S DIFFERENT" || up === 'NOTHINGS DIFFERENT') return 'ND';
+  if (
+    up === 'WIL' ||
+    up === 'WIL / EARLY' ||
+    up === 'WHAT IS LOVE' ||
+    up === 'WHAT IS LOVE?' ||
+    up === 'WHAT IS LOVE? / EARLY JUICETHEKIDD'
+  ) {
+    return 'WIL';
+  }
+  if (up === 'JUTE' || up === 'JUICED UP THE EP' || up === 'JUICED UP THE EP (JUTE)') return 'JUTE';
+  return up;
+}
+
+const ERA_MONTH_INDEX: Record<string, number> = {
+  january: 1,
+  jan: 1,
+  february: 2,
+  feb: 2,
+  march: 3,
+  mar: 3,
+  april: 4,
+  apr: 4,
+  may: 5,
+  june: 6,
+  jun: 6,
+  july: 7,
+  jul: 7,
+  august: 8,
+  aug: 8,
+  september: 9,
+  sept: 9,
+  sep: 9,
+  october: 10,
+  oct: 10,
+  november: 11,
+  nov: 11,
+  december: 12,
+  dec: 12,
+};
+
+function parseYearMonth(raw: string | null | undefined): { year: number; month: number | null } | null {
+  if (!raw) return null;
+  const s = raw.trim();
+  if (!s) return null;
+
+  const iso = /\b(20\d{2})-(\d{2})(?:-\d{2})?\b/.exec(s);
+  if (iso) {
+    const year = Number(iso[1]);
+    const month = Number(iso[2]);
+    if (year >= 2010 && year <= 2035 && month >= 1 && month <= 12) {
+      return { year, month };
+    }
+  }
+
+  const named = /\b([A-Za-z]+)\.?\s+(?:\d{1,2}(?:st|nd|rd|th)?,?\s+)?(20\d{2})\b/.exec(s);
+  if (named) {
+    const month = ERA_MONTH_INDEX[named[1]!.toLowerCase()] ?? null;
+    const year = Number(named[2]);
+    if (month && year >= 2010 && year <= 2035) {
+      return { year, month };
+    }
+  }
+
+  const dmy = /\b\d{1,2}(?:st|nd|rd|th)?\s+([A-Za-z]+)\.?,?\s+(20\d{2})\b/.exec(s);
+  if (dmy) {
+    const month = ERA_MONTH_INDEX[dmy[1]!.toLowerCase()] ?? null;
+    const year = Number(dmy[2]);
+    if (month && year >= 2010 && year <= 2035) {
+      return { year, month };
+    }
+  }
+
+  const bareYear = /\b(20\d{2})\b/.exec(s);
+  if (bareYear) {
+    const year = Number(bareYear[1]);
+    if (year >= 2010 && year <= 2035) return { year, month: null };
+  }
+
+  return null;
+}
+
+export interface EraResolutionInput {
+  eraCode?: string | null;
+  eraName?: string | null;
+  projectName?: string | null;
+  album?: string | null;
+  artist?: string | null;
+  title?: string | null;
+  releasedDate?: string | null;
+  recordedDate?: string | null;
+  year?: number | null;
+}
+
+export interface ResolvedEra {
+  eraCode: string | null;
+  eraName: string | null;
+}
+
+/**
+ * Authoritative era resolver shared across Song Info, Auto-Tag, Vault Completion,
+ * and the Constellation Map. Respects explicit project/era fields first so 2015
+ * "What Is Love?" (WIL) / early JuiceTheKidd cuts are never collapsed into
+ * 2016 "JUICED UP THE EP" (JUTE).
+ */
+export function resolveCanonicalEra(input: EraResolutionInput): ResolvedEra {
+  const rawCode = normalizeEraCode(input.eraCode);
+  const rawName = (input.eraName ?? '').trim();
+  const projectText = [input.projectName, input.album].filter(Boolean).join(' ').trim();
+  const artistText = (input.artist ?? '').trim();
+
+  const isExplicitWilProject = /\bwhat\s+is\s+love\??\b/i.test(projectText);
+  const isExplicitJuteProject = /\bjuiced\s+up(?:\s+the\s+ep)?\b|\bjute\b/i.test(projectText);
+  const isExplicitWilEra = rawCode === 'WIL' || /\bwhat\s+is\s+love\??\b/i.test(rawName);
+  const isJuiceTheKidd = /\bjuice\s*the\s*kidd\b/i.test(artistText);
+
+  // 1. Explicit "What Is Love?" project/era always maps to WIL (2015), even when upstream
+  //    APIs lump early 2015 SoundCloud singles into the JUTE bucket.
+  if (isExplicitWilProject && !isExplicitJuteProject) {
+    return { eraCode: 'WIL', eraName: 'What Is Love?' };
+  }
+  if (isExplicitWilEra && !isExplicitJuteProject) {
+    const cleanWilName =
+      rawName && !/juiced\s+up|\bjute\b/i.test(rawName) ? rawName : 'What Is Love?';
+    return { eraCode: 'WIL', eraName: cleanWilName };
+  }
+
+  // 2. Explicit JUICED UP THE EP project always maps to JUTE (2016).
+  if (isExplicitJuteProject) {
+    return { eraCode: 'JUTE', eraName: 'JUICED UP THE EP' };
+  }
+
+  // 3. Date-based guard: pre-Dec 2015 recordings/releases (e.g. Feb 10, 2015) belong to
+  //    WIL (What Is Love? / Early JuiceTheKidd) rather than Jan 2016 JUICED UP THE EP.
+  const ym =
+    parseYearMonth(input.releasedDate) ??
+    parseYearMonth(input.recordedDate) ??
+    (typeof input.year === 'number' && input.year >= 2010 && input.year <= 2035
+      ? { year: input.year, month: null }
+      : null);
+
+  if (ym && (rawCode === 'JUTE' || !rawCode)) {
+    const isPreJute2015 =
+      ym.year < 2015 ||
+      (ym.year === 2015 && (ym.month !== null ? ym.month <= 11 : isJuiceTheKidd));
+    if (isPreJute2015) {
+      return { eraCode: 'WIL', eraName: 'What Is Love?' };
+    }
+  }
+
+  // 4. Preserve explicit API/local era codes with canonical station fallback names.
+  if (rawCode) {
+    const station = ERA_STATIONS.find(
+      (s) => s.eraCode === rawCode || (s.rules.eras ?? []).some((e) => normalizeEraCode(e) === rawCode)
+    );
+    return {
+      eraCode: rawCode,
+      eraName: rawName || station?.name || null,
+    };
+  }
+
+  if (rawName) {
+    const matchedStation = ERA_STATIONS.find((s) => {
+      const lower = rawName.toLowerCase();
+      return (
+        s.name.toLowerCase() === lower ||
+        s.shortName.toLowerCase() === lower ||
+        (s.rules.keywords ?? []).some((kw) => lower.includes(kw))
+      );
+    });
+    if (matchedStation?.eraCode) {
+      return { eraCode: matchedStation.eraCode, eraName: rawName };
+    }
+    return { eraCode: null, eraName: rawName };
+  }
+
+  return { eraCode: null, eraName: null };
+}
+
 export function getEraAccent(eraCode: string | null | undefined): string {
   if (!eraCode) return '#94a3b8';
-  const upper = eraCode.toUpperCase();
+  const upper = normalizeEraCode(eraCode);
   const match = ERA_STATIONS.find(
-    (s) => s.eraCode === upper || (s.rules.eras ?? []).some((e) => e.toUpperCase() === upper)
+    (s) => s.eraCode === upper || (s.rules.eras ?? []).some((e) => normalizeEraCode(e) === upper)
   );
   return match?.accent ?? '#f59e0b';
 }
+

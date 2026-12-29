@@ -1,7 +1,26 @@
+import { normalizeEraCode, resolveCanonicalEra } from '../constants/eras';
 import type { AudioTrack } from '../types';
 import type { VaultCompletionSummary } from './vaultExplorer';
 
 export type VaultMapLens = 'all' | 'owned' | 'missing' | 'unsurfaced';
+
+export interface ConstellationTopProducer {
+  name: string;
+  count: number;
+}
+
+export interface ConstellationNotableTrack {
+  id: string;
+  title: string;
+  owned: boolean;
+  status: string;
+}
+
+export interface ConstellationTimelineMarker {
+  year: string;
+  x: number;
+  eraCount: number;
+}
 
 export interface ConstellationNode {
   id: string;
@@ -9,6 +28,7 @@ export interface ConstellationNode {
   label: string;
   shortLabel: string;
   sublabel: string;
+  yearTag: string;
   x: number;
   y: number;
   radius: number;
@@ -24,6 +44,8 @@ export interface ConstellationNode {
   lensCaption: string;
   lensActive: boolean;
   connectedNodeIds: string[];
+  topProducers: ConstellationTopProducer[];
+  notableTracks: ConstellationNotableTrack[];
   eraCode?: string;
   producerName?: string;
   isCanonicalFallback?: boolean;
@@ -35,6 +57,7 @@ export interface ConstellationEdge {
   toId: string;
   kind: 'timeline' | 'era-producer';
   weight: number;
+  trackCount: number;
   accent: string;
 }
 
@@ -51,15 +74,11 @@ export interface VaultConstellationGraph {
   nodes: ConstellationNode[];
   edges: ConstellationEdge[];
   stars: BackgroundStar[];
+  timelineMarkers: ConstellationTimelineMarker[];
 }
 
 export function normalizeVaultEraCode(raw: string | null | undefined): string {
-  const up = (raw ?? '').trim().toUpperCase();
-  if (up === 'HIH999' || up === 'HIH 999') return 'HIH';
-  if (up === 'JW 999') return 'JW999';
-  if (up === 'GB&GR') return 'GBGR';
-  if (up === 'ND </3') return 'ND';
-  return up;
+  return normalizeEraCode(raw);
 }
 
 const CANONICAL_PRODUCERS: Array<{
@@ -77,7 +96,7 @@ const CANONICAL_PRODUCERS: Array<{
   { name: 'Benny Blanco', eras: ['GBGR', 'POST'], accent: '#34d399' },
   { name: 'Charlie Handsome', eras: ['DRFL', 'OUT', 'POST'], accent: '#facc15' },
   { name: 'Rex Kudo', eras: ['OUT', 'POST'], accent: '#38bdf8' },
-  { name: 'Sidepce', eras: ['JUTE', 'AFF', 'JW999', 'ND'], accent: '#818cf8' },
+  { name: 'Sidepce', eras: ['WIL', 'JUTE', 'AFF', 'JW999', 'ND'], accent: '#818cf8' },
   { name: 'Gezin', eras: ['GBGR', 'WOD', 'DRFL'], accent: '#fbbf24' },
 ];
 
@@ -119,6 +138,14 @@ function generateStarfield(width: number, height: number, count: number): Backgr
   return stars;
 }
 
+function extractPrimaryYear(dateSpan: string, eraCode: string): string {
+  if (eraCode === 'WIL') return '2015';
+  if (eraCode === 'JUTE') return '2016';
+  if (eraCode === 'POST') return '2020+';
+  const match = /\b(20\d{2})\b/.exec(dateSpan);
+  return match?.[1] ?? '';
+}
+
 /**
  * Deterministic SVG Constellation layout builder for the 12 Juice WRLD eras
  * and orbiting Producer satellites. Supports 4 interactive status lenses.
@@ -131,14 +158,26 @@ export function buildVaultConstellationGraph(params: {
 }): VaultConstellationGraph {
   const { completion, tracks, trackPlays, lens } = params;
   const width = 1200;
-  const height = 640;
+  const height = 660;
 
-  // Map local tracks & unheard counts by normalized eraCode and by producer
+  // Map local tracks & producer pairs by canonical eraCode
   const localByEra = new Map<string, AudioTrack[]>();
   const localByProducer = new Map<string, AudioTrack[]>();
+  const eraProducerCounts = new Map<string, Map<string, { name: string; count: number }>>();
 
   for (const t of tracks) {
-    const code = normalizeVaultEraCode(t.eraCode);
+    const resolved = resolveCanonicalEra({
+      eraCode: t.eraCode,
+      eraName: t.eraName,
+      projectName: t.projectName,
+      album: t.album,
+      artist: t.artist,
+      title: t.title,
+      releasedDate: t.releasedDate,
+      recordedDate: t.recordedDate,
+      year: t.year,
+    });
+    const code = normalizeVaultEraCode(resolved.eraCode);
     if (code) {
       const list = localByEra.get(code);
       if (list) list.push(t);
@@ -151,12 +190,23 @@ export function buildVaultConstellationGraph(params: {
       const list = localByProducer.get(key);
       if (list) list.push(t);
       else localByProducer.set(key, [t]);
+
+      if (code) {
+        let ep = eraProducerCounts.get(code);
+        if (!ep) {
+          ep = new Map();
+          eraProducerCounts.set(code, ep);
+        }
+        const prev = ep.get(key);
+        if (prev) prev.count++;
+        else ep.set(key, { name: clean, count: 1 });
+      }
     }
   }
 
   const eras = completion.eras;
   const eraCount = Math.max(1, eras.length);
-  const marginX = 96;
+  const marginX = 94;
   const spanX = width - marginX * 2;
   const maxCatalogCount = Math.max(1, ...eras.map((e) => Math.max(e.totalCount, e.localCount)));
 
@@ -170,8 +220,8 @@ export function buildVaultConstellationGraph(params: {
     const x = Math.round(marginX + t * spanX);
     // Gentle double-tier celestial arc for clear vertical separation of labels
     const upperLane = idx % 2 === 0;
-    const archLift = Math.round(Math.sin(t * Math.PI) * 26);
-    const y = upperLane ? 238 - archLift : 408 + Math.round(archLift * 0.45);
+    const archLift = Math.round(Math.sin(t * Math.PI) * 24);
+    const y = upperLane ? 236 - archLift : 418 + Math.round(archLift * 0.42);
 
     const localList = localByEra.get(era.eraCode) ?? [];
     const unheardCount = localList.filter((tr) => (trackPlays[tr.id] ?? 0) === 0).length;
@@ -201,10 +251,51 @@ export function buildVaultConstellationGraph(params: {
     } else {
       lensCaption =
         era.totalCount > 0
-          ? `${era.obtainablePercent}% · ${era.ownedCount}/${era.totalCount}`
+          ? `${era.ownedCount}/${era.totalCount} · ${era.obtainablePercent}%`
           : `${era.localCount} local`;
       lensActive = true;
     }
+
+    // Per-era top producers (local tagged first, supplemented by canonical era producers)
+    const prodMap = eraProducerCounts.get(era.eraCode);
+    const localTopProducers: ConstellationTopProducer[] = prodMap
+      ? Array.from(prodMap.values())
+          .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+          .slice(0, 4)
+      : [];
+    const topProducers: ConstellationTopProducer[] =
+      localTopProducers.length > 0
+        ? localTopProducers
+        : CANONICAL_PRODUCERS.filter((cp) => cp.eras.includes(era.eraCode))
+            .slice(0, 3)
+            .map((cp) => ({ name: cp.name, count: 0 }));
+
+    // Notable tracks: top played/rated owned local tracks, topped up with prominent catalog entries
+    const sortedOwned = [...localList].sort(
+      (a, b) =>
+        (trackPlays[b.id] ?? 0) - (trackPlays[a.id] ?? 0) ||
+        (b.rating ?? 0) - (a.rating ?? 0) ||
+        a.title.localeCompare(b.title)
+    );
+    const notableTracks: ConstellationNotableTrack[] = sortedOwned.slice(0, 3).map((tr) => ({
+      id: tr.id,
+      title: tr.title,
+      owned: true,
+      status: tr.status ?? 'local',
+    }));
+    if (notableTracks.length < 3) {
+      for (const ms of era.missingSongs) {
+        if (notableTracks.length >= 3) break;
+        notableTracks.push({
+          id: ms.id,
+          title: ms.title,
+          owned: false,
+          status: ms.status,
+        });
+      }
+    }
+
+    const yearTag = extractPrimaryYear(era.dateSpan, era.eraCode);
 
     const node: ConstellationNode = {
       id: `era:${era.eraCode}`,
@@ -212,6 +303,7 @@ export function buildVaultConstellationGraph(params: {
       label: era.name,
       shortLabel: era.shortName,
       sublabel: era.dateSpan || era.eraCode,
+      yearTag,
       x,
       y,
       radius: baseRadius,
@@ -227,12 +319,30 @@ export function buildVaultConstellationGraph(params: {
       lensCaption,
       lensActive,
       connectedNodeIds: [],
+      topProducers,
+      notableTracks,
       eraCode: era.eraCode,
     };
 
     eraNodes.push(node);
     eraNodeByCode.set(era.eraCode, node);
   });
+
+  // Build chronological timeline year band markers from placed era nodes
+  const yearBuckets = new Map<string, number[]>();
+  for (const node of eraNodes) {
+    if (!node.yearTag) continue;
+    const xs = yearBuckets.get(node.yearTag);
+    if (xs) xs.push(node.x);
+    else yearBuckets.set(node.yearTag, [node.x]);
+  }
+  const timelineMarkers: ConstellationTimelineMarker[] = Array.from(yearBuckets.entries()).map(
+    ([year, xs]) => ({
+      year,
+      x: Math.round(xs.reduce((sum, val) => sum + val, 0) / xs.length),
+      eraCount: xs.length,
+    })
+  );
 
   // Chronological timeline spine edges between consecutive eras
   for (let i = 0; i < eraNodes.length - 1; i++) {
@@ -246,6 +356,7 @@ export function buildVaultConstellationGraph(params: {
       toId: b.id,
       kind: 'timeline',
       weight: 1,
+      trackCount: 0,
       accent: a.accent,
     });
   }
@@ -308,7 +419,7 @@ export function buildVaultConstellationGraph(params: {
     }
   }
 
-  // Split producers evenly into top orbital band (y ~ 84) and bottom orbital band (y ~ 558)
+  // Split producers evenly into top orbital band (y ~ 78) and bottom orbital band (y ~ 574)
   // sorted by their centroid X across connected eras so connecting lines minimize crossings
   const scoredProducers = producerCandidates.map((cand) => {
     const linkedNodes = cand.eras
@@ -340,7 +451,6 @@ export function buildVaultConstellationGraph(params: {
     const step = count > 1 ? (maxX - minX) / (count - 1) : 0;
 
     band.forEach(({ cand, linkedNodes }, idx) => {
-      // Blend ideal era-centroid X with uniform slot X to eliminate collisions while keeping proximity
       const slotX = count > 1 ? minX + idx * step : width / 2;
       const x = Math.round(slotX * 0.72 + Math.max(minX, Math.min(maxX, linkedNodes[0]?.x ?? slotX)) * 0.28);
       const y = baseY + (idx % 2 === 0 ? 0 : staggerSign * 26);
@@ -360,12 +470,17 @@ export function buildVaultConstellationGraph(params: {
       const lensCaption =
         cand.localCount > 0 ? `${cand.localCount} local` : `${cand.eras.length} eras`;
 
+      const prodTracks = [...(localByProducer.get(cand.name.toLowerCase()) ?? [])].sort(
+        (a, b) => (trackPlays[b.id] ?? 0) - (trackPlays[a.id] ?? 0) || a.title.localeCompare(b.title)
+      );
+
       const pNode: ConstellationNode = {
         id: nodeId,
         kind: 'producer',
         label: cand.name,
         shortLabel: cand.name,
-        sublabel: cand.eras.slice(0, 3).join(' · '),
+        sublabel: cand.eras.slice(0, 4).join(' · '),
+        yearTag: `${cand.eras.length} eras`,
         x,
         y,
         radius,
@@ -381,20 +496,33 @@ export function buildVaultConstellationGraph(params: {
         lensCaption,
         lensActive,
         connectedNodeIds: linkedNodes.map((n) => n.id),
+        topProducers: [],
+        notableTracks: prodTracks.slice(0, 3).map((tr) => ({
+          id: tr.id,
+          title: tr.title,
+          owned: true,
+          status: tr.status ?? 'local',
+        })),
         producerName: cand.name,
         isCanonicalFallback: cand.isCanonicalFallback,
       };
 
       producerNodes.push(pNode);
 
+      const prodKey = cand.name.toLowerCase();
       for (const eraNode of linkedNodes) {
         eraNode.connectedNodeIds.push(pNode.id);
+        const sharedCount = eraNode.eraCode
+          ? eraProducerCounts.get(eraNode.eraCode)?.get(prodKey)?.count ?? 0
+          : 0;
+        const effectiveCount = Math.max(sharedCount, cand.localCount > 0 ? 1 : 0);
         edges.push({
           id: `link:${pNode.id}->${eraNode.id}`,
           fromId: pNode.id,
           toId: eraNode.id,
           kind: 'era-producer',
-          weight: Math.max(1, Math.min(4, Math.ceil(cand.localCount / 4))),
+          weight: Math.max(1, Math.min(5, 1 + Math.floor(Math.sqrt(effectiveCount)))),
+          trackCount: sharedCount,
           accent: cand.accent,
         });
       }
@@ -402,13 +530,15 @@ export function buildVaultConstellationGraph(params: {
   };
 
   placeBand(topBand, 78, 1);
-  placeBand(bottomBand, 558, -1);
+  placeBand(bottomBand, 574, -1);
 
   return {
     width,
     height,
     nodes: [...eraNodes, ...producerNodes],
     edges,
-    stars: generateStarfield(width, height, 58),
+    stars: generateStarfield(width, height, 64),
+    timelineMarkers,
   };
 }
+

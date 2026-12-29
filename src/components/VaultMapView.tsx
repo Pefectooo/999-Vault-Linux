@@ -31,6 +31,7 @@ import {
   type ConstellationNode,
   type VaultMapLens,
 } from '../utils/vaultConstellation';
+import { resolveCanonicalEra } from '../constants/eras';
 import { formatDuration } from '../utils/format';
 import type { AudioTrack, TrackerCatalogSong, TrackStatus } from '../types';
 
@@ -46,11 +47,15 @@ const LENS_OPTIONS: Array<{ id: VaultMapLens; label: string; color: string }> = 
 
 export const VaultMapView: React.FC = () => {
   const tracks = useLibraryStore((s) => s.tracks);
+  const setEraFilter = useLibraryStore((s) => s.setEraFilter);
+  const setSearchQuery = useLibraryStore((s) => s.setSearchQuery);
   const playTrack = usePlayerStore((s) => s.playTrack);
   const totalSeconds = useStatsStore((s) => s.totalSeconds);
   const totalPlays = useStatsStore((s) => s.totalPlays);
   const trackPlays = useStatsStore((s) => s.trackPlays);
   const gamesStats = useGamesStore((s) => s.stats);
+  const setActiveView = useUIStore((s) => s.setActiveView);
+  const openSongInfo = useUIStore((s) => s.openSongInfo);
   const openCatalogSongInfo = useUIStore((s) => s.openCatalogSongInfo);
   const openTrackerWithFilter = useUIStore((s) => s.openTrackerWithFilter);
   const pushToast = useUIStore((s) => s.pushToast);
@@ -137,7 +142,20 @@ export const VaultMapView: React.FC = () => {
   const selectedNodeLocalTracks = useMemo<AudioTrack[]>(() => {
     if (!selectedNode) return [];
     if (selectedNode.kind === 'era' && selectedNode.eraCode) {
-      return tracks.filter((t) => normalizeVaultEraCode(t.eraCode) === selectedNode.eraCode);
+      return tracks.filter((t) => {
+        const resolved = resolveCanonicalEra({
+          eraCode: t.eraCode,
+          eraName: t.eraName,
+          projectName: t.projectName,
+          album: t.album,
+          artist: t.artist,
+          title: t.title,
+          releasedDate: t.releasedDate,
+          recordedDate: t.recordedDate,
+          year: t.year,
+        });
+        return normalizeVaultEraCode(resolved.eraCode) === selectedNode.eraCode;
+      });
     }
     if (selectedNode.kind === 'producer' && selectedNode.producerName) {
       const target = selectedNode.producerName.toLowerCase();
@@ -147,6 +165,20 @@ export const VaultMapView: React.FC = () => {
     }
     return [];
   }, [selectedNode, tracks]);
+
+  const handleOpenNodeInLibrary = useCallback(
+    (node: ConstellationNode) => {
+      if (node.kind === 'era' && node.eraCode) {
+        setSearchQuery('');
+        setEraFilter(node.eraCode);
+      } else if (node.kind === 'producer' && node.producerName) {
+        setEraFilter('ALL');
+        setSearchQuery(node.producerName);
+      }
+      setActiveView('library');
+    },
+    [setActiveView, setEraFilter, setSearchQuery]
+  );
 
   const selectedNodeUnheardTracks = useMemo<AudioTrack[]>(
     () => selectedNodeLocalTracks.filter((t) => (trackPlays[t.id] ?? 0) === 0),
@@ -584,23 +616,64 @@ export const VaultMapView: React.FC = () => {
                 />
               ))}
 
-              {/* Subtle Orbit Guide Lines */}
+              {/* Subtle Orbit Guide Lines & Chronological Year Band Guides */}
               <line
-                x1={60}
+                x1={56}
                 y1={92}
-                x2={graph.width - 60}
+                x2={graph.width - 56}
                 y2={92}
-                stroke="rgba(255,255,255,0.035)"
+                stroke="rgba(255,255,255,0.045)"
                 strokeDasharray="4 8"
               />
               <line
-                x1={60}
-                y1={548}
-                x2={graph.width - 60}
-                y2={548}
-                stroke="rgba(255,255,255,0.035)"
+                x1={56}
+                y1={328}
+                x2={graph.width - 56}
+                y2={328}
+                stroke="rgba(255,255,255,0.06)"
+                strokeDasharray="2 6"
+              />
+              <line
+                x1={56}
+                y1={564}
+                x2={graph.width - 56}
+                y2={564}
+                stroke="rgba(255,255,255,0.045)"
                 strokeDasharray="4 8"
               />
+              {graph.timelineMarkers.map((marker) => (
+                <g key={`year-${marker.year}`} className="pointer-events-none">
+                  <line
+                    x1={marker.x}
+                    y1={142}
+                    x2={marker.x}
+                    y2={514}
+                    stroke="rgba(255,255,255,0.04)"
+                    strokeDasharray="3 7"
+                  />
+                  <rect
+                    x={marker.x - 24}
+                    y={317}
+                    width={48}
+                    height={20}
+                    rx={10}
+                    fill="rgba(10,12,20,0.88)"
+                    stroke="rgba(255,255,255,0.09)"
+                    strokeWidth="1"
+                  />
+                  <text
+                    x={marker.x}
+                    y={331}
+                    textAnchor="middle"
+                    fill="rgba(255,255,255,0.48)"
+                    fontSize="10"
+                    fontWeight="600"
+                    fontFamily="JetBrains Mono, monospace"
+                  >
+                    {marker.year}
+                  </text>
+                </g>
+              ))}
 
               {/* Constellation Connection Threads */}
               {graph.edges.map((edge) => {
@@ -621,32 +694,39 @@ export const VaultMapView: React.FC = () => {
                       key={edge.id}
                       d={pathD}
                       fill="none"
-                      stroke={isHighlighted ? '#ffffff' : 'rgba(255,255,255,0.18)'}
-                      strokeWidth={isHighlighted ? 2.2 : 1.3}
+                      stroke={isHighlighted ? '#ffffff' : 'rgba(255,255,255,0.22)'}
+                      strokeWidth={isHighlighted ? 2.4 : 1.4}
                       strokeDasharray={isHighlighted ? undefined : '5 5'}
-                      opacity={isDimmed ? 0.16 : 0.72}
+                      opacity={isDimmed ? 0.16 : 0.78}
                     />
                   );
                 }
 
-                // Era <-> Producer graceful curved filament
-                const ctrlY = a.y < b.y ? a.y + (b.y - a.y) * 0.45 : a.y - (a.y - b.y) * 0.45;
-                const pathD = `M ${a.x} ${a.y} Q ${a.x} ${ctrlY}, ${b.x} ${b.y}`;
+                // Era <-> Producer weighted curved cubic filament
+                const dx = b.x - a.x;
+                const dy = b.y - a.y;
+                const c1x = a.x + dx * 0.18;
+                const c1y = a.y + dy * 0.56;
+                const c2x = b.x - dx * 0.18;
+                const c2y = b.y - dy * 0.42;
+                const pathD = `M ${a.x} ${a.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${b.x} ${b.y}`;
+                const baseWidth = 0.85 + edge.weight * 0.36;
                 return (
                   <path
                     key={edge.id}
                     d={pathD}
                     fill="none"
                     stroke={edge.accent}
-                    strokeWidth={isHighlighted ? 2.2 : 0.9 + edge.weight * 0.25}
+                    strokeWidth={isHighlighted ? Math.max(2.2, baseWidth + 0.8) : baseWidth}
+                    strokeLinecap="round"
                     opacity={
                       isHighlighted
-                        ? 0.9
+                        ? 0.92
                         : isDimmed
-                          ? 0.05
+                          ? 0.045
                           : a.lensActive && b.lensActive
-                            ? 0.24
-                            : 0.07
+                            ? Math.min(0.42, 0.18 + edge.weight * 0.045)
+                            : 0.06
                     }
                   />
                 );
@@ -750,9 +830,9 @@ export const VaultMapView: React.FC = () => {
                           filter="url(#star-glow)"
                         />
 
-                        {/* Era Short Label & Lens Stat */}
+                        {/* Era Short Label, Year & Coverage Progress */}
                         <text
-                          y={ringRadius + 18}
+                          y={ringRadius + 17}
                           textAnchor="middle"
                           fill="#ffffff"
                           fontSize="12"
@@ -760,11 +840,12 @@ export const VaultMapView: React.FC = () => {
                           fontFamily="JetBrains Mono, monospace"
                         >
                           {node.shortLabel}
+                          {node.yearTag ? ` · ${node.yearTag}` : ''}
                         </text>
                         <text
-                          y={ringRadius + 32}
+                          y={ringRadius + 31}
                           textAnchor="middle"
-                          fill="rgba(255,255,255,0.58)"
+                          fill="rgba(255,255,255,0.68)"
                           fontSize="10"
                           fontFamily="JetBrains Mono, monospace"
                         >
@@ -818,6 +899,100 @@ export const VaultMapView: React.FC = () => {
             </g>
           </svg>
 
+          {/* Rich Floating Hover Detail Card (Top-Left) */}
+          {hoveredNodeId && activeFocusNode && (
+            <div className="pointer-events-none absolute top-3.5 left-3.5 z-20 w-[290px] rounded-2xl border border-white/[0.12] bg-[#0b0e16]/92 p-3.5 backdrop-blur-xl shadow-2xl space-y-2.5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className="h-2.5 w-2.5 rounded-full shrink-0"
+                      style={{ background: activeFocusNode.accent }}
+                    />
+                    <span className="font-mono text-[10px] uppercase tracking-wider text-white/55">
+                      {activeFocusNode.kind === 'era' ? activeFocusNode.sublabel : 'Producer Satellite'}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 truncate text-sm font-bold text-white">
+                    {activeFocusNode.label}
+                  </div>
+                </div>
+                {activeFocusNode.kind === 'era' && (
+                  <span
+                    className="shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[11px] font-bold tabular-nums"
+                    style={{ background: `${activeFocusNode.accent}24`, color: activeFocusNode.accent }}
+                  >
+                    {activeFocusNode.coveragePct}%
+                  </span>
+                )}
+              </div>
+
+              {activeFocusNode.kind === 'era' ? (
+                <div className="grid grid-cols-3 gap-1.5 text-center font-mono">
+                  <div className="rounded-lg bg-white/[0.04] border border-white/[0.06] px-2 py-1">
+                    <div className="text-[11px] font-bold text-emerald-300 tabular-nums">
+                      {Math.max(activeFocusNode.ownedCount, activeFocusNode.localCount)}
+                    </div>
+                    <div className="text-[9px] uppercase text-white/45">Owned</div>
+                  </div>
+                  <div className="rounded-lg bg-white/[0.04] border border-white/[0.06] px-2 py-1">
+                    <div className="text-[11px] font-bold text-violet-300 tabular-nums">
+                      {activeFocusNode.missingObtainableCount}
+                    </div>
+                    <div className="text-[9px] uppercase text-white/45">Missing</div>
+                  </div>
+                  <div className="rounded-lg bg-white/[0.04] border border-white/[0.06] px-2 py-1">
+                    <div className="text-[11px] font-bold text-amber-300 tabular-nums">
+                      {activeFocusNode.unsurfacedCount}
+                    </div>
+                    <div className="text-[9px] uppercase text-white/45">Grails</div>
+                  </div>
+                </div>
+              ) : (
+                <div className="text-[11px] text-white/65 font-mono tabular-nums">
+                  {activeFocusNode.localCount} local tracks · {activeFocusNode.unheardCount} unheard · {activeFocusNode.sublabel}
+                </div>
+              )}
+
+              {activeFocusNode.topProducers.length > 0 && (
+                <div>
+                  <div className="text-[9.5px] font-mono uppercase tracking-wider text-white/40 mb-1">
+                    Top Producers
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {activeFocusNode.topProducers.slice(0, 3).map((p) => (
+                      <span
+                        key={p.name}
+                        className="rounded-md bg-white/[0.06] border border-white/[0.08] px-1.5 py-0.5 text-[10px] text-white/80"
+                      >
+                        {p.name}
+                        {p.count > 0 ? ` (${p.count})` : ''}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {activeFocusNode.notableTracks.length > 0 && (
+                <div>
+                  <div className="text-[9.5px] font-mono uppercase tracking-wider text-white/40 mb-1">
+                    Notable Cuts
+                  </div>
+                  <div className="space-y-0.5">
+                    {activeFocusNode.notableTracks.slice(0, 3).map((tr) => (
+                      <div key={tr.id} className="flex items-center justify-between gap-2 text-[10.5px]">
+                        <span className="truncate text-white/85">{tr.title}</span>
+                        <span className={`shrink-0 font-mono text-[9.5px] ${tr.owned ? 'text-emerald-300' : 'text-white/40'}`}>
+                          {tr.owned ? 'Vault' : tr.status}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Floating Bottom-Left Legend Strip */}
           <div className="pointer-events-none absolute bottom-3.5 left-4 z-10 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-white/55 bg-[#0a0c13]/80 border border-white/[0.08] px-3 py-1.5 rounded-xl backdrop-blur-md">
             <span className="inline-flex items-center gap-1.5">
@@ -829,7 +1004,7 @@ export const VaultMapView: React.FC = () => {
               <span>Producer Satellites</span>
             </span>
             <span className="hidden sm:inline text-white/40">
-              Drag to pan · Scroll to zoom · Click any node to play or inspect
+              Drag to pan · Scroll to zoom · Click any node to play, filter Library, or inspect
             </span>
           </div>
         </section>
@@ -962,6 +1137,15 @@ export const VaultMapView: React.FC = () => {
 
               <button
                 type="button"
+                onClick={() => handleOpenNodeInLibrary(selectedNode)}
+                className="px-3 py-2 rounded-xl text-xs font-medium bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.10] text-white flex items-center gap-1.5 transition whitespace-nowrap"
+              >
+                <Headphones size={12.5} style={{ color: selectedNode.accent }} />
+                <span>Filter in Library</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() =>
                   openTrackerWithFilter(
                     selectedNode.kind === 'era'
@@ -993,6 +1177,65 @@ export const VaultMapView: React.FC = () => {
               </button>
             </div>
           </div>
+
+          {/* Rich Era / Producer Context Strip (Owned vs Missing vs Grails + Top Producers + Notable Cuts) */}
+          {(selectedNode.topProducers.length > 0 || selectedNode.notableTracks.length > 0) && (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 pt-2 border-t border-white/[0.07]">
+              {selectedNode.topProducers.length > 0 && (
+                <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-3">
+                  <div className="text-[10px] font-mono uppercase tracking-wider text-white/45 mb-2 flex items-center gap-1.5">
+                    <Users size={11} style={{ color: selectedNode.accent }} />
+                    <span>Top Producers in {selectedNode.shortLabel}</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedNode.topProducers.map((prod) => (
+                      <button
+                        key={prod.name}
+                        type="button"
+                        onClick={() => {
+                          setEraFilter('ALL');
+                          setSearchQuery(prod.name);
+                          setActiveView('library');
+                        }}
+                        className="rounded-lg border border-white/[0.09] bg-white/[0.04] hover:bg-white/[0.1] px-2.5 py-1 text-[11px] font-medium text-white/85 transition"
+                        title="Filter Library by producer"
+                      >
+                        {prod.name}
+                        {prod.count > 0 ? (
+                          <span className="ml-1 font-mono text-[10px] text-white/45">({prod.count})</span>
+                        ) : null}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {selectedNode.notableTracks.length > 0 && (
+                <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-3">
+                  <div className="text-[10px] font-mono uppercase tracking-wider text-white/45 mb-2">
+                    Notable Cuts
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedNode.notableTracks.map((cut) => (
+                      <button
+                        key={cut.id}
+                        type="button"
+                        onClick={() => {
+                          if (cut.owned) openSongInfo(cut.id);
+                          else openCatalogSongInfo(cut.id);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.09] bg-white/[0.04] hover:bg-white/[0.1] px-2.5 py-1 text-[11px] text-white/85 transition"
+                      >
+                        <span className="max-w-[160px] truncate font-medium">{cut.title}</span>
+                        <span className={`font-mono text-[9.5px] ${cut.owned ? 'text-emerald-300' : 'text-amber-300/80'}`}>
+                          {cut.owned ? 'Vault' : cut.status}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Inspector Sub-Tabs & Search */}
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/[0.07]">

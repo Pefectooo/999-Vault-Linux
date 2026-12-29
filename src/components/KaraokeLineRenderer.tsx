@@ -3,12 +3,68 @@ import type { KaraokeConfig, LyricWord } from '../types';
 import type { KaraokeFrameEvaluation } from '../utils/karaokeTiming';
 
 export function hexToRgba(hex: string, alpha: number): string {
-  const clean = hex.replace('#', '');
-  if (!/^[0-9a-f]{6}$/i.test(clean)) return `rgba(255,255,255,${alpha})`;
+  const clean = (hex || '').replace('#', '').trim();
+  if (!/^[0-9a-f]{6}$/i.test(clean)) return `rgba(15,18,26,${alpha})`;
   const r = parseInt(clean.slice(0, 2), 16);
   const g = parseInt(clean.slice(2, 4), 16);
   const b = parseInt(clean.slice(4, 6), 16);
   return `rgba(${r},${g},${b},${alpha})`;
+}
+
+export interface ResolvedKaraokePalette {
+  activeColor: string;
+  wordColor: string;
+  inactiveColor: string;
+  pendingActiveColor: string;
+  endStop: string;
+  leadCharColor: string;
+  pillFill: string;
+}
+
+function sanitizeColorToken(raw: string | undefined | null, fallback: string): string {
+  const trimmed = (raw ?? '').trim();
+  return trimmed.length > 0 ? trimmed : fallback;
+}
+
+/**
+ * Deterministic, flicker-free Karaoke color resolver shared by Fullscreen Karaoke,
+ * Right-Sidebar Lyrics, and unit tests. Never falls back to stark `#ffffff` / `#e5e7eb`
+ * transient colors on active/pending/lead states or mode switches.
+ */
+export function resolveKaraokePalette(
+  karaoke: KaraokeConfig,
+  compact = false
+): ResolvedKaraokePalette {
+  const adaptiveAccent = 'var(--karaoke-accent, var(--accent, #f59e0b))';
+  const adaptiveSecondary = 'var(--accent-secondary, var(--karaoke-accent, #fbbf24))';
+  const inactiveColor = sanitizeColorToken(karaoke.inactiveTextColor, 'rgba(148,163,184,0.72)');
+  const activeColor = karaoke.adaptiveColor
+    ? adaptiveAccent
+    : sanitizeColorToken(karaoke.activeTextColor, adaptiveAccent);
+  const wordColor = karaoke.adaptiveColor
+    ? adaptiveAccent
+    : sanitizeColorToken(karaoke.wordHighlightColor, activeColor);
+  const endStop = karaoke.adaptiveColor
+    ? `color-mix(in srgb, ${adaptiveAccent} 68%, ${adaptiveSecondary})`
+    : sanitizeColorToken(karaoke.gradientEndColor, activeColor);
+  const pendingActiveColor = `color-mix(in srgb, ${inactiveColor} 72%, ${activeColor} 28%)`;
+  const leadCharColor = `color-mix(in srgb, ${wordColor} 84%, ${endStop} 16%)`;
+  const pillAlpha = compact ? Math.min(0.36, karaoke.pillOpacity) : karaoke.pillOpacity;
+  const pillFill = karaoke.adaptiveColor
+    ? compact
+      ? `color-mix(in srgb, var(--karaoke-accent, #f59e0b) ${Math.round(Math.min(0.32, karaoke.pillOpacity) * 100)}%, rgba(15,18,26,0.32))`
+      : `color-mix(in srgb, var(--karaoke-accent, #f59e0b) ${Math.round(karaoke.pillOpacity * 100)}%, transparent)`
+    : hexToRgba(karaoke.pillBgColor, pillAlpha);
+
+  return {
+    activeColor,
+    wordColor,
+    inactiveColor,
+    pendingActiveColor,
+    endStop,
+    leadCharColor,
+    pillFill,
+  };
 }
 
 export function stripAdlibs(text: string): string {
@@ -47,7 +103,7 @@ export function getActiveCardStyles(
     case 'neon-outline':
       return {
         backgroundColor: hexToRgba(karaoke.pillBgColor, Math.min(0.18, karaoke.pillOpacity)),
-        border: `1px solid ${karaoke.adaptiveColor ? 'var(--karaoke-accent)' : karaoke.wordHighlightColor}`,
+        border: `1px solid ${karaoke.adaptiveColor ? 'var(--karaoke-accent, #f59e0b)' : karaoke.wordHighlightColor}`,
         boxShadow: '0 0 22px -4px var(--karaoke-glow), inset 0 0 12px -6px var(--karaoke-glow)',
       };
     case 'hairline-frame':
@@ -88,9 +144,9 @@ interface KaraokeLineContentProps {
 
 /**
  * Zero-rerender GPU-composited Karaoke line renderer shared by Fullscreen Karaoke and
- * Right-Sidebar Lyrics panel. NEVER takes intra-line progress props: frame updates are
- * pushed directly onto DOM data attributes and CSS custom properties via
- * `applyKaraokeLineDomFrame(...)` inside the KaraokeClock RAF loop.
+ * Right-Sidebar Lyrics panel. NEVER takes intra-line progress props and NEVER hardcodes
+ * transient `data-w-state="pending"` / `data-c-state="pending"` attributes in JSX so
+ * React re-renders cannot clobber imperative RAF DOM highlight states for 1–3 frames.
  */
 export const KaraokeLineContent: React.FC<KaraokeLineContentProps> = React.memo(
   ({
@@ -105,6 +161,7 @@ export const KaraokeLineContent: React.FC<KaraokeLineContentProps> = React.memo(
     compact = false,
   }) => {
     const display = karaoke.hideAdlibs ? stripAdlibs(rawText) || rawText : rawText;
+    const palette = resolveKaraokePalette(karaoke, compact);
     const wordAnim = karaoke.wordAnimationStyle ?? 'color-fill';
     const glowMin = compact ? 8 : 12;
     const glowPx = Math.max(glowMin, compact ? Math.round(karaoke.activeGlowPx * 0.72) : karaoke.activeGlowPx);
@@ -164,7 +221,7 @@ export const KaraokeLineContent: React.FC<KaraokeLineContentProps> = React.memo(
             {
               justifyContent: flexJustify,
               textAlign: align,
-              '--kw-pending': isActive ? hexToRgba('#ffffff', 0.58) : karaoke.inactiveTextColor,
+              '--kw-pending': isActive ? palette.pendingActiveColor : palette.inactiveColor,
               '--kw-active': activeColor,
               '--kw-word': wordColor,
               '--kw-shadow': activeShadow,
@@ -177,7 +234,6 @@ export const KaraokeLineContent: React.FC<KaraokeLineContentProps> = React.memo(
             <span
               key={`${lineIdx}-${wi}`}
               data-word-idx={wi}
-              data-w-state="pending"
               data-w-anim={animAttr}
               data-w-wipe={useGradientOverlay ? '1' : '0'}
               className="karaoke-word relative inline-block"
@@ -193,7 +249,7 @@ export const KaraokeLineContent: React.FC<KaraokeLineContentProps> = React.memo(
                         wordAnim === 'gradient-shift' || isChromatic
                           ? `linear-gradient(${gradAngle}deg, ${wordColor} 0%, ${endStop} 55%, ${activeColor} 100%)`
                           : wordColor === activeColor
-                            ? `linear-gradient(${gradAngle}deg, ${wordColor} 0%, color-mix(in srgb, ${activeColor} 78%, #ffffff) 100%)`
+                            ? `linear-gradient(${gradAngle}deg, ${wordColor} 0%, ${endStop} 100%)`
                             : `linear-gradient(${gradAngle}deg, ${wordColor} 0%, ${activeColor} 100%)`,
                     }}
                   >
@@ -226,8 +282,9 @@ export const KaraokeLineContent: React.FC<KaraokeLineContentProps> = React.memo(
           style={
             {
               textAlign: align,
-              '--kc-pending': isActive ? hexToRgba('#ffffff', 0.54) : karaoke.inactiveTextColor,
+              '--kc-pending': isActive ? palette.pendingActiveColor : palette.inactiveColor,
               '--kc-active': activeColor,
+              '--kc-lead': palette.leadCharColor,
               '--kc-lead-shadow': karaoke.activeGlowPx > 0 ? `0 0 ${glowPx}px var(--karaoke-glow)` : 'none',
             } as React.CSSProperties
           }
@@ -236,7 +293,6 @@ export const KaraokeLineContent: React.FC<KaraokeLineContentProps> = React.memo(
             <span
               key={ci}
               data-char-idx={ci}
-              data-c-state="pending"
               className="karaoke-char"
             >
               {ch}
@@ -256,9 +312,9 @@ export const KaraokeLineContent: React.FC<KaraokeLineContentProps> = React.memo(
         <span
           style={{
             color: !isActive
-              ? karaoke.inactiveTextColor
+              ? palette.inactiveColor
               : karaoke.visualMode === 'fill'
-                ? hexToRgba('#ffffff', 0.54)
+                ? palette.pendingActiveColor
                 : activeColor,
           }}
         >
@@ -272,7 +328,7 @@ export const KaraokeLineContent: React.FC<KaraokeLineContentProps> = React.memo(
             style={{
               opacity: isActive ? 1 : 0,
               backgroundImage: isChromatic
-                ? `linear-gradient(${gradAngle}deg, ${wordColor} 0%, #ffffff 50%, ${endStop} 100%)`
+                ? `linear-gradient(${gradAngle}deg, ${wordColor} 0%, ${endStop} 52%, ${activeColor} 100%)`
                 : `linear-gradient(${gradAngle}deg, ${wordColor} 0%, ${endStop} 100%)`,
               filter:
                 isActive && karaoke.activeGlowPx > 2

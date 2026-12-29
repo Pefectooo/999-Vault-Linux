@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   Play,
@@ -52,7 +52,7 @@ import { useUIStore } from '../stores/useUIStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { getPlayerDockAppearance } from '../utils/dockStyles';
 import { useTrackEnrichment } from '../hooks/useTrackEnrichment';
-import { getEraAccent } from '../constants/eras';
+import { getEraAccent, resolveCanonicalEra } from '../constants/eras';
 import { parseLrc, serializeLrc } from '../utils/lrcParser';
 import { buildAuthoritativeUpNext } from '../utils/queueHelpers';
 import { KaraokeCanvasBackground } from './KaraokeCanvasBackground';
@@ -77,8 +77,8 @@ import {
   KaraokeLineContent,
   applyKaraokeLineDomFrame,
   getActiveCardStyles,
-  hexToRgba,
   resetKaraokeLineDom,
+  resolveKaraokePalette,
 } from './KaraokeLineRenderer';
 import { InstrumentalDots, applyInstrumentalDotsFrame } from './InstrumentalDots';
 import { LyricRetimeDrawer } from './LyricRetimeDrawer';
@@ -264,12 +264,49 @@ export const KaraokeViewer: React.FC = () => {
     };
   }, [karaokeOpen, isPlaying, karaoke.autoHideControls]);
 
+  const lastTimelineRef = useRef(timeline);
+
+  // Synchronous pre-paint priming: applies active line DOM states BEFORE browser paint
+  // whenever focus, timeline, or visual mode/effect changes so zero 1-3 frame white flash can occur.
+  useLayoutEffect(() => {
+    if (!karaokeOpen || timeline.lines.length === 0) return;
+    const snap = karaokeClock.getSnapshotFrame();
+    const offsetMs = karaoke.timingOffsetMs + (currentLyrics?.offsetMs ?? 0);
+    const evalMs = snap.smoothTimeSec * 1000 + offsetMs;
+    const evalFrame = evaluateKaraokeFrame(timeline, evalMs);
+    const showDots = karaoke.showInstrumentalDots !== false;
+    const effectiveBreakId = showDots ? evalFrame.activeBreakId : null;
+    if (evalFrame.activeLineIndex >= 0 && !effectiveBreakId) {
+      applyKaraokeLineDomFrame(
+        lineRefs.current[evalFrame.activeLineIndex],
+        evalFrame,
+        true,
+        karaoke.visualMode,
+        snap.rateScale
+      );
+    }
+  }, [
+    karaokeOpen,
+    timeline,
+    focus.lineIndex,
+    focus.breakId,
+    karaoke.visualMode,
+    karaoke.highlightEffect,
+    karaoke.wordAnimationStyle,
+    karaoke.timingOffsetMs,
+    karaoke.showInstrumentalDots,
+    currentLyrics?.offsetMs,
+  ]);
+
   // Zero-rerender ultra-precision KaraokeClock RAF subscriber
   useEffect(() => {
     if (!karaokeOpen) return;
-    focusRef.current = { lineIndex: -1, breakId: null };
-    prewarmIdxRef.current = -1;
-    springRef.current.reset();
+    if (lastTimelineRef.current !== timeline) {
+      lastTimelineRef.current = timeline;
+      focusRef.current = { lineIndex: -1, breakId: null };
+      prewarmIdxRef.current = -1;
+      springRef.current.reset();
+    }
     const centerRatio = (karaoke.verticalFocusPct ?? 46) / 100;
 
     const unsub = karaokeClock.subscribe((clockFrame) => {
@@ -412,8 +449,19 @@ export const KaraokeViewer: React.FC = () => {
   if (!karaokeOpen) return null;
 
   const coverUrl = track ? getEffectiveCoverUrl(track) : null;
-  const eraCode = detail?.era ?? track?.eraCode ?? null;
-  const eraName = detail?.eraName ?? track?.eraName ?? null;
+  const resolvedEra = resolveCanonicalEra({
+    eraCode: detail?.era ?? track?.eraCode ?? null,
+    eraName: detail?.eraName ?? track?.eraName ?? null,
+    projectName: detail?.projectName ?? detail?.project ?? track?.projectName ?? null,
+    album: track?.album ?? null,
+    artist: detail?.artists ?? track?.artist ?? null,
+    title: detail?.title ?? track?.title ?? null,
+    releasedDate: detail?.dates?.released?.date ?? detail?.dates?.released?.text ?? track?.releasedDate ?? null,
+    recordedDate: detail?.dates?.recorded?.date ?? detail?.dates?.recorded?.text ?? track?.recordedDate ?? null,
+    year: track?.year ?? null,
+  });
+  const eraCode = resolvedEra.eraCode;
+  const eraName = resolvedEra.eraName;
   const eraAccent = getEraAccent(eraCode);
   const statusValue = detail?.status ?? track?.status ?? null;
   const statusLabel = detail?.statusLabel ?? track?.statusLabel ?? statusValue;
@@ -464,12 +512,8 @@ export const KaraokeViewer: React.FC = () => {
   const personalNotes = track?.timestampNotes ?? [];
   const totalNotesCount = officialNotes.length + (geniusData?.annotations?.length ?? 0) + personalNotes.length;
 
-  const activeColor = karaoke.adaptiveColor ? 'var(--karaoke-accent)' : karaoke.activeTextColor;
-  const wordColor = karaoke.adaptiveColor ? 'var(--karaoke-accent)' : karaoke.wordHighlightColor;
-  const endStop = karaoke.adaptiveColor ? '#ffffff' : karaoke.gradientEndColor;
-  const pillFill = karaoke.adaptiveColor
-    ? `color-mix(in srgb, var(--karaoke-accent) ${Math.round(karaoke.pillOpacity * 100)}%, transparent)`
-    : hexToRgba(karaoke.pillBgColor, karaoke.pillOpacity);
+  const palette = resolveKaraokePalette(karaoke, false);
+  const { activeColor, wordColor, endStop, pillFill, inactiveColor } = palette;
 
   const handleManualScroll = () => {
     if (isPlaying) return;
@@ -1512,7 +1556,7 @@ export const KaraokeViewer: React.FC = () => {
                                 transitionTimingFunction: motionEasing,
                                 borderRadius: `${karaoke.pillRadiusPx}px`,
                                 ...getActiveCardStyles(karaoke, isActive, activeColor, pillFill),
-                                color: isActive ? activeColor : '#e5e7eb',
+                                color: isActive ? activeColor : inactiveColor,
                                 WebkitTextStroke:
                                   karaoke.outlineStrokePx > 0 && isActive
                                     ? `${karaoke.outlineStrokePx}px ${karaoke.strokeColor}`
@@ -1622,7 +1666,7 @@ export const KaraokeViewer: React.FC = () => {
 
                         {afterBreak && (
                           <div
-                            className={`w-full transition-all duration-200 ${
+                            className={`w-full transition-[padding,height] duration-200 ${
                               focus.breakId === afterBreak.id ? 'py-2' : 'h-0 overflow-hidden'
                             }`}
                           >

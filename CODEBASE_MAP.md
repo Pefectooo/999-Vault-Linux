@@ -113,25 +113,26 @@
 - `src/components/ClipMakerModal.tsx` — `ClipMakerModal`; zoomed waveform trimmer, A–B loop import, `15s`/`30s`/`60s` presets, fade controls, audio export, and Save-as-Snippet flow.
 - `src/components/StudioFxModal.tsx` — `StudioFxModal`; real-time Studio FX rack (8D Spatial Orbit, Nightcore, Vinyl/Cassette Lo-Fi) and offline active-mix/stem renderer.
 - `src/utils/mixtapeCanvas.ts` — `MIXTAPE_TEMPLATES` (5: `Obsidian Vinyl`, `Editorial 999`, `Collage Grid`, `Gradient Grain`, `Cassette J-Card`), `MIXTAPE_ACCENT_PRESETS`, `renderMixtapeCoverDataUrl`, `renderMixtapeTracklistPosterDataUrl`, `downloadDataUrlPng`, `reorderMixtapeTracks`; 1200×1200 cover & tracklist poster PNG renderers and Side A/B-preserving reorder helper.
-- `src/components/MixtapeBuilderView.tsx` — `MixtapeBuilderView`; dark 2-column **999 Tape Deck** studio with slide-out Saved Tapes drawer, visual Side A/B cassette deck, drag-and-drop sequencer, live mini cover preview, and Cover & Poster Studio.
+- `src/utils/trackVersions.ts` — `TrackVersionBadge`, `extractTrackVersionTags`; extracts exact version (`v1`, `v1.1`, `v1.2`, `v1.5`, `v2`, `v5`) and variant (`Session Edit`, `Stem`, `OG`, `Alt`, `Demo`, `Studio Session`) badges for Tape Deck sequencer & picker rows without altering `track.title`.
+- `src/components/MixtapeBuilderView.tsx` — `MixtapeBuilderView`; dark 2-column **999 Tape Deck** studio with slide-out Saved Tapes drawer, visual Side A/B cassette deck, drag-and-drop sequencer, exact version/variant badges, live mini cover preview, and Cover & Poster Studio.
 
 ### Lyrics, LRC, Karaoke Engine, Bar Finder & Quote Cards
-- `src/audio/KaraokeClock.ts` — `KaraokeClock`, `karaokeClock`; `requestAnimationFrame`-interpolated playback clock synced to `AudioEngine` events and per-track sync offsets.
+- `src/audio/KaraokeClock.ts` — `KaraokeClock`, `karaokeClock`; `requestAnimationFrame`-interpolated playback clock with synchronous `getSnapshotFrame()` pre-paint reads synced to `AudioEngine` events and per-track sync offsets.
 - `src/utils/lrcParser.ts` — `isCorruptedJuiceWrldCachedLrc`, `parseLrc`, `parseJuiceWrldLyrics`, `serializeLrc`, `synthesizeWordTimings`, `findActiveLyricState`; strict verbatim `.lrc` parser/serializer preserving raw line timing and detecting corrupted cached payloads.
 - `src/utils/karaokeTiming.ts` — `prepareKaraokeTimeline`, `evaluateKaraokeFrame`, `CriticallyDampedSpring`, `countSyllables`, `getWordTimingWeight`, `applyMusicalCurve`; word/syllable interpolation, instrumental break detection, and spring physics.
 - `src/utils/sessionEdits.ts` — `isSessionEditTrack`, `shouldShowKaraokeLyrics`, `parseRawLyricsToDraftLines`, `formatLrcTimestamp`, `buildLrcFromTimedLines`; studio session edit karaoke opt-out and LRC Creator timestamp builder.
 - `src/utils/lyricSearch.ts` — `searchLyricsContent`, `searchAllLyricsHits`, `computeLyricConcordance`, `highlightBarQuerySegments`; local + remote lyric search and Bar Finder concordance engine (`phrase`, `all-words`, `rhyme`).
-- `src/components/KaraokeViewer.tsx` — `KaraokeViewer`; fullscreen player & synced karaoke stage with dual-layer cover crossfades, preset themes, offset retiming, and unified dock.
-- `src/components/KaraokeLineRenderer.tsx` — `KaraokeLineContent`, `applyKaraokeLineDomFrame`, `resetKaraokeLineDom`, `stripAdlibs`, `getActiveCardStyles`; zero-re-render DOM-driven word highlight & spring animation renderer.
+- `src/components/KaraokeViewer.tsx` — `KaraokeViewer`; fullscreen player & synced karaoke stage with pre-paint `useLayoutEffect` priming, dual-layer cover crossfades, preset themes, offset retiming, and unified dock.
+- `src/components/KaraokeLineRenderer.tsx` — `KaraokeLineContent`, `resolveKaraokePalette`, `applyKaraokeLineDomFrame`, `resetKaraokeLineDom`, `stripAdlibs`, `getActiveCardStyles`; zero-re-render flicker-free DOM-driven word/char/fill highlight renderer.
 - `src/components/KaraokeCanvasBackground.tsx` — `KaraokeCanvasBackground`; animated ambient canvas backdrop for fullscreen karaoke.
 - `src/components/KaraokeStudioControls.tsx` — `KaraokeStudioControls`; floating fullscreen studio controls (presets, typography, vocal isolator, FX).
 - `src/components/InstrumentalDots.tsx` — `InstrumentalDots`, `applyInstrumentalDotsFrame`; 3-dot instrumental interlude countdown indicator.
-- `src/components/LyricsPanel.tsx` — `LyricsPanel`; right-dock live lyrics panel with sync/retime triggers, quote bookmarking, and Genius drawer access.
+- `src/components/LyricsPanel.tsx` — `LyricsPanel`; right-dock live lyrics panel with pre-paint priming, sync/retime triggers, quote bookmarking, and Genius drawer access.
 - `src/components/LyricRetimeDrawer.tsx` — `LyricRetimeDrawer`; interactive per-song `.lrc` offset (`±60s`) and line timing adjustment drawer.
-- `src/components/LyricsSyncModal.tsx` — `LyricsSyncModal`; fetch, preview, and write synced `.lrc` from `juicewrld.io` or local file picker.
+- `src/components/LyricsSyncModal.tsx` — `LyricsSyncModal`; fetch, score (title + aliases + duration guard), preview, and write synced `.lrc` from `juicewrld.io` or local file picker.
 - `src/components/LrcCreatorModal.tsx` — `LrcCreatorModal`; tap-to-time in-app `.lrc` editor from raw lyrics text.
 - `src/components/LyricCardModal.tsx` — `LyricCardModal`; shareable styled lyric quote card PNG generator.
-- `src/components/BarFinderView.tsx` — `BarFinderView`; full-vault lyric search (`Exact Phrase`, `All Words`, `Rhyme End`), `#Vault Motifs` concordance, and 1-click timestamp jump-to-play.
+- `src/components/BarFinderView.tsx` — `BarFinderView`; full-vault lyric search (`Exact Phrase`, `All Words`, `Rhyme End`), `#Vault Motifs` concordance, translucent dark borders with accent hover/active rings, and 1-click timestamp jump-to-play.
 - `src/components/GeniusDrawer.tsx` — `GeniusDrawer`; Genius song annotations & lore drawer.
 
 ### Ambient Lab, Radio, Themes & Visualizers
@@ -151,7 +152,7 @@
 ### Library Scanning, Folder Watcher, Filters, Batch Tag/Renamer & Vault Health
 - `electron/scanner.ts` — `scanLibraryFolder`, `parseSingleAudioFile`, `cleanFileTitle`, `cancelActiveScan`; recursive audio file scanner extracting `music-metadata` tags, cover art, durations, and sidecar `.lrc` paths.
 - `electron/folderWatcher.ts` — `LibraryFolderWatcher`; debounced recursive directory watcher emitting `library:watcherDelta` incremental add/change/remove events.
-- `src/utils/fuzzyMatch.ts` — `cleanTrackTitle`, `extractVersionHint`, `normalizeText`, `levenshtein`, `tokenJaccard`, `extractAlternateTitles`, `scoreTitleMatch`, `fuzzySubsequenceScore`; fuzzy matching for Auto-Tagger, search, and catalog linking.
+- `src/utils/fuzzyMatch.ts` — `cleanTrackTitle`, `extractVersionHint`, `extractMeaningfulSubtitles`, `normalizeText`, `levenshtein`, `tokenJaccard`, `extractAlternateTitles`, `scoreCatalogCandidate`, `scoreTitleMatch`, `fuzzySubsequenceScore`; unified strict title + alias + duration-guarded candidate matcher for Auto-Tagger, Lyrics Sync, and catalog linking.
 - `src/utils/libraryFilters.ts` — `DEFAULT_SMART_FILTER`, `SUGGESTED_USER_TAGS`, `filterTracksSmart`, `buildSmartPlaylistRulesFromFilter`, `buildBatchTagPatch`; multi-criteria smart filtering (BPM, Camelot key, quality, rating, custom tags, audit flags) and batch tag patching.
 - `src/utils/filenameFormatter.ts` — `FILENAME_TEMPLATE_PRESETS`, `AVAILABLE_FILENAME_TOKENS`, `formatTrackFileName`, `buildBatchRenamePreview`; safe token-based filename formatting and collision-checked batch rename previews.
 - `src/utils/versionGrouping.ts` — `getNormalizedBaseTitle`, `getVersionDisplayLabel`, `findTrackVersions`; groups alternate local versions (`OG`, `v2`, `Session Edit`, `FLAC` vs `MP3`) for A/B comparison.
@@ -175,7 +176,7 @@
 - `src/utils/statsHelpers.ts` — `getLocalDateKey`, `computeListeningStreaks`, `getStreakShieldStatus`, `computeActivitySummary`, `computeListeningClock`, `computeListenerPersona`, `computeSonicAndVaultAnalytics`; streaks, Streak Shield, listening clock, and listener persona engine.
 - `src/utils/statsExport.ts` — `buildTracksStatsCsv`, `buildAchievementsCsv`, `buildVaultStatsJsonExport`, `triggerFileDownload`; CSV/JSON stats exporters.
 - `src/utils/vaultExplorer.ts` — `findSameSessionSongs`, `computeVaultCompletion`, `computeCollectorBadges`; `juicewrld.io` catalog vs. local library completion metrics and same-night/studio explorer.
-- `src/utils/vaultConstellation.ts` — `normalizeVaultEraCode`, `buildVaultConstellationGraph`; deterministic 12-Era star + orbiting Producer satellite SVG constellation graph builder with 4 status lenses (`all`, `owned`, `missing`, `unsurfaced`).
+- `src/utils/vaultConstellation.ts` — `normalizeVaultEraCode`, `buildVaultConstellationGraph`; deterministic 12-Era star (distinct `WIL` 2015 vs `JUTE` 2016) + chronological year markers + orbiting Producer satellites with top producers, notable cuts, weighted edges, and 4 status lenses (`all`, `owned`, `missing`, `unsurfaced`).
 
 ### External APIs (`juicewrld.io`, Genius), Discord RPC & MPRIS2
 - `electron/apiProxy.ts` — `proxyApiRequest`, `downloadRemoteCover`; HTTPS allowlist (`juicewrld.io`, `api.genius.com`, `images.genius.com`, `images.rapgenius.com`), atomic slot-paced `juicewrld.io` rate limiter (`515ms` slot / ~115 req/min), ETag disk cache, and cover art downloader.

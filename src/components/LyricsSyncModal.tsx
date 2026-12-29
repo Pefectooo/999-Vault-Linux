@@ -19,7 +19,7 @@ import { useLibraryStore } from '../stores/useLibraryStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useUIStore } from '../stores/useUIStore';
 import { vaultApi } from '../utils/vaultBridge';
-import { cleanTrackTitle } from '../utils/fuzzyMatch';
+import { cleanTrackTitle, extractAlternateTitles, scoreCatalogCandidate } from '../utils/fuzzyMatch';
 import { serializeLrc } from '../utils/lrcParser';
 import { isSessionEditTrack } from '../utils/sessionEdits';
 import { getEraAccent } from '../constants/eras';
@@ -125,12 +125,20 @@ export const LyricsSyncModal: React.FC = () => {
     setAutoSyncing(true);
     try {
       const match = await matchLocalTrackToJuiceWrld(track);
-      const songId = match?.detail.id ?? track.juicewrldId;
-      const songTitle = match?.detail.title ?? track.title;
-      if (!songId) {
+      if (!match) {
         pushToast('Auto sync found no match', 'Try searching manually below.', 'warning');
         return;
       }
+      if (!match.matchScore.autoApplySafe) {
+        pushToast(
+          'Duration or title mismatch — confirm manually',
+          `"${match.detail.title}" scored ${Math.round(match.confidence * 100)}% (${match.matchScore.reason}). Preview and apply manually below.`,
+          'warning'
+        );
+        return;
+      }
+      const songId = match.detail.id;
+      const songTitle = match.detail.title;
       const remote = await fetchJuiceWrldLyrics(songId);
       if (!remote || remote.lines.length === 0) {
         pushToast('No lyrics returned', `Search manually below for "${track.title}".`, 'warning');
@@ -269,7 +277,29 @@ export const LyricsSyncModal: React.FC = () => {
               No matching songs yet. Try searching another title, leak name, or alternate name.
             </div>
           ) : (
-            hits.map((hit) => {
+            hits
+              .map((hit) => ({
+                hit,
+                score: scoreCatalogCandidate(
+                  {
+                    title: track.title,
+                    fileName: track.fileName,
+                    altTitles: track.altTitles ?? [],
+                    durationSec: track.duration || null,
+                    artist: track.artist,
+                    eraCode: track.eraCode,
+                  },
+                  {
+                    title: hit.title,
+                    altTitles: extractAlternateTitles(hit),
+                    durationSec: hit.duration?.seconds ?? null,
+                    eraCode: hit.era ?? null,
+                    versionLabel: hit.versionLabel ?? null,
+                  }
+                ),
+              }))
+              .sort((a, b) => b.score.confidence - a.score.confidence)
+              .map(({ hit, score }) => {
               const accent = getEraAccent(hit.era);
               const isExpanded = expandedId === hit.id;
               const isCurrentLink = track.juicewrldId === hit.id;
@@ -278,6 +308,15 @@ export const LyricsSyncModal: React.FC = () => {
                 preview && preview !== 'loading' && preview !== 'none'
                   ? preview.lines.filter((l) => l.text.trim().length > 0).slice(0, 8)
                   : [];
+              const pct = Math.round(score.confidence * 100);
+              const confidenceTone =
+                score.durationGuardStatus === 'mismatch'
+                  ? 'bg-rose-500/18 text-rose-300 border border-rose-500/30'
+                  : pct >= 90
+                    ? 'bg-emerald-500/18 text-emerald-300 border border-emerald-500/30'
+                    : pct >= 72
+                      ? 'bg-amber-500/18 text-amber-300 border border-amber-500/30'
+                      : 'bg-white/[0.07] text-[var(--text-muted)] border border-white/[0.08]';
 
               return (
                 <div
@@ -313,6 +352,17 @@ export const LyricsSyncModal: React.FC = () => {
                         <span className="text-xs sm:text-sm font-semibold text-white truncate">
                           {hit.title}
                         </span>
+                        <span
+                          title={score.reason}
+                          className={`shrink-0 px-1.5 py-[1px] rounded text-[9.5px] font-mono font-semibold ${confidenceTone}`}
+                        >
+                          {pct}%
+                        </span>
+                        {score.aliasMatched && (
+                          <span className="shrink-0 px-1.5 py-[1px] rounded text-[9.5px] font-medium bg-indigo-500/18 text-indigo-300 border border-indigo-500/25">
+                            Alias
+                          </span>
+                        )}
                         {hit.era && (
                           <span
                             className="shrink-0 px-1.5 py-[1px] rounded text-[9.5px] font-bold"
@@ -333,7 +383,22 @@ export const LyricsSyncModal: React.FC = () => {
                       </div>
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-[var(--text-muted)] mt-0.5">
                         {hit.duration?.seconds ? (
-                          <span className="font-mono">{formatDuration(hit.duration.seconds)}</span>
+                          <span className="font-mono">
+                            {formatDuration(hit.duration.seconds)}
+                            {score.durationDeltaSec !== null && (
+                              <span
+                                className={
+                                  score.durationGuardStatus === 'mismatch'
+                                    ? ' ml-1 text-rose-300 font-semibold'
+                                    : score.durationGuardStatus === 'warn'
+                                      ? ' ml-1 text-amber-300'
+                                      : ' ml-1 text-emerald-300/80'
+                                }
+                              >
+                                (Δ{Math.round(score.durationDeltaSec)}s)
+                              </span>
+                            )}
+                          </span>
                         ) : null}
                         {hit.versionLabel && <span>{hit.versionLabel}</span>}
                         {hit.altTitles && hit.altTitles.length > 0 && (

@@ -66,6 +66,30 @@ export class KaraokeClock {
     return this.lastSmoothTime;
   }
 
+  /**
+   * Synchronous read-only snapshot of the current clock position (used inside
+   * React `useLayoutEffect` to prime active Karaoke DOM attributes BEFORE browser paint,
+   * eliminating 1–3 frame (~16–50ms) unstyled flicker on line/mode/effect transitions).
+   */
+  public getSnapshotFrame(): KaraokeClockFrame {
+    const snap = this.stateProvider
+      ? this.stateProvider()
+      : { currentTime: this.lastAudioTime, isPlaying: false, playbackRate: this.lastPlaybackRate };
+    const safeRate = Math.max(0.25, Math.min(2.0, Number.isFinite(snap.playbackRate) ? snap.playbackRate : 1));
+    const rateScale = 1 / Math.max(0.5, Math.min(1.5, safeRate));
+    const baseTime = snap.isPlaying
+      ? Math.max(0, this.lastSmoothTime > 0 ? this.lastSmoothTime : snap.currentTime)
+      : Math.max(0, Number.isFinite(snap.currentTime) ? snap.currentTime : this.lastSmoothTime);
+    return {
+      smoothTimeSec: Math.max(0, baseTime + this.trackSyncOffsetSec),
+      rawAudioTimeSec: Math.max(0, Number.isFinite(snap.currentTime) ? snap.currentTime : baseTime),
+      playbackRate: safeRate,
+      rateScale,
+      isPlaying: snap.isPlaying,
+      dtSec: 0,
+    };
+  }
+
   public anchor(audioTimeSec: number, perfNowMs = typeof performance !== 'undefined' ? performance.now() : Date.now(), playbackRate = 1): void {
     const safeTime = Math.max(0, Number.isFinite(audioTimeSec) ? audioTimeSec : 0);
     const safeRate = Math.max(0.25, Math.min(2.0, Number.isFinite(playbackRate) ? playbackRate : 1));
