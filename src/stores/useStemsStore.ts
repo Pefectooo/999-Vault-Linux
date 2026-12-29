@@ -12,6 +12,7 @@ import type {
   StemPlaybackMode,
   StemsCacheListItem,
   StemsEngineStatus,
+  StemsExecutionDiagnostics,
   StemsJobProgress,
   StemsSetupProgress,
   VocalCleanerConfig,
@@ -39,6 +40,7 @@ export interface BatchStemJob {
   status: 'queued' | 'running' | 'done' | 'skipped' | 'error' | 'cancelled';
   pct: number;
   stage: string;
+  diagnostics?: StemsExecutionDiagnostics | null;
   error?: string | null;
 }
 
@@ -245,7 +247,16 @@ export const useStemsStore = create<StemsState>((set, get) => {
           set((s) => ({
             batchQueue: s.batchQueue.map((j) =>
               j.id === nextJob.id
-                ? { ...j, status: 'done', pct: 100, stage: 'Done' }
+                ? {
+                    ...j,
+                    status: 'done',
+                    pct: 100,
+                    stage:
+                      result.diagnostics?.device === 'cpu' && result.diagnostics.fallbackReason
+                        ? 'Done (CPU fallback)'
+                        : 'Done',
+                    diagnostics: result.diagnostics ?? j.diagnostics ?? null,
+                  }
                 : j
             ),
           }));
@@ -255,7 +266,13 @@ export const useStemsStore = create<StemsState>((set, get) => {
           set((s) => ({
             batchQueue: s.batchQueue.map((j) =>
               j.id === nextJob.id
-                ? { ...j, status: 'cancelled', pct: 0, stage: 'Cancelled' }
+                ? {
+                    ...j,
+                    status: 'cancelled',
+                    pct: 0,
+                    stage: 'Cancelled',
+                    diagnostics: result.diagnostics ?? j.diagnostics ?? null,
+                  }
                 : j
             ),
           }));
@@ -269,6 +286,7 @@ export const useStemsStore = create<StemsState>((set, get) => {
                     status: 'error',
                     pct: 0,
                     stage: 'Error',
+                    diagnostics: result.diagnostics ?? j.diagnostics ?? null,
                     error: result.error ?? 'Separation failed',
                   }
                 : j
@@ -376,6 +394,7 @@ export const useStemsStore = create<StemsState>((set, get) => {
                   ...item,
                   pct: job.pct,
                   stage: job.stage || item.stage,
+                  diagnostics: job.diagnostics ?? item.diagnostics ?? null,
                 };
               }
               return item;

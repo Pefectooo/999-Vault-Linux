@@ -227,8 +227,17 @@ export const StemsVaultView: React.FC = () => {
               {(status?.gpuRuntimeLabel || status?.gpuName) && (
                 <>
                   <span className="text-white/25">·</span>
-                  <span className="text-white/60">
-                    {status.gpuRuntimeLabel || status.gpuName}
+                  <span
+                    className={
+                      status.installed && status.gpuBackend !== 'cpu' && !status.gpuActive
+                        ? 'text-amber-300'
+                        : 'text-white/60'
+                    }
+                    title={status.fallbackReason ?? undefined}
+                  >
+                    {status.installed && status.gpuBackend !== 'cpu' && !status.gpuActive
+                      ? `CPU fallback (${status.gpuRuntimeLabel || 'GPU inactive'})`
+                      : status.gpuRuntimeLabel || status.gpuName}
                   </span>
                 </>
               )}
@@ -369,6 +378,11 @@ export const StemsVaultView: React.FC = () => {
                               background: 'var(--accent)',
                             }}
                           />
+                        </div>
+                      )}
+                      {job.diagnostics?.device === 'cpu' && job.diagnostics.fallbackReason && (
+                        <div className="mt-1 text-[10.5px] text-amber-300/90 truncate" title={job.diagnostics.fallbackReason}>
+                          CPU fallback: {job.diagnostics.fallbackReason}
                         </div>
                       )}
                     </div>

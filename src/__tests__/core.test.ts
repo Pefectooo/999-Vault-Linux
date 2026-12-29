@@ -201,20 +201,29 @@ import {
   AI_DEREVERB_MODEL,
   AVAILABLE_STEM_MODELS,
   DEFAULT_STEM_MODEL,
+  WARM_WORKER_JSON_PREFIX,
   buildBeartypeCompatPrelude,
+  buildExecutionDiagnostics,
   buildRocmWheelChannels,
   buildSeparatorPerformanceArgs,
+  buildWarmWorkerKey,
+  buildWarmWorkerScript,
   computeHsaOverrideForGfx,
   computeLoudnessGainDb,
   computeStemTrackHash,
+  createJobProgressThrottler,
   decodeKfdGfxTargetVersion,
+  formatDiagnosticsLogLine,
   isRocmRuntimeFailure,
   normalizeAudioSeparatorVersion,
   parseEbur128IntegratedLufs,
   parsePythonMajorMinor,
+  parseWarmWorkerJsonLine,
   parseWorkerProgressLine,
+  resolveSeparatorInferenceConfig,
   resolveValidModelFilename,
   resolveValidPerformanceMode,
+  shouldReuseWarmWorker,
 } from '../../electron/aiStems';
 import { getVocalCleanerParams } from '../audio/vocalCleanerDsp';
 import {
@@ -4747,6 +4756,162 @@ describe('Audio Pipeline DSP Bypass, Headroom, Soft Ceiling & Sink Routing (Linu
     } finally {
       (globalThis as { gc?: () => void }).gc = prevGc;
     }
+  });
+});
+
+describe('AI Stems Warm Worker, Throttling & Diagnostics', () => {
+  it('resolves inference configs and warm worker reuse keys deterministically', () => {
+    const fastGpu = resolveSeparatorInferenceConfig('fast', true, false);
+    expect(fastGpu).toEqual({ batchSize: 4, overlap: 2, segmentSize: 256, autocast: true });
+
+    const safeGpu = resolveSeparatorInferenceConfig('balanced', true, true);
+    expect(safeGpu).toEqual({ batchSize: 1, overlap: 4, segmentSize: 256, autocast: false });
+
+    const cpuStudio = resolveSeparatorInferenceConfig('studio', false, false);
+    expect(cpuStudio).toEqual({ batchSize: 1, overlap: 4, segmentSize: 256, autocast: false });
+
+    const keyA = buildWarmWorkerKey({
+      modelFilename: DEFAULT_STEM_MODEL,
+      performanceMode: 'fast',
+      useGpu: true,
+      conservativeGpu: false,
+    });
+    const keySame = buildWarmWorkerKey({
+      modelFilename: DEFAULT_STEM_MODEL,
+      performanceMode: 'fast',
+      useGpu: true,
+      conservativeGpu: false,
+    });
+    const keyDifferentMode = buildWarmWorkerKey({
+      modelFilename: DEFAULT_STEM_MODEL,
+      performanceMode: 'studio',
+      useGpu: true,
+      conservativeGpu: false,
+    });
+    const keyCpu = buildWarmWorkerKey({
+      modelFilename: DEFAULT_STEM_MODEL,
+      performanceMode: 'fast',
+      useGpu: false,
+      conservativeGpu: false,
+    });
+
+    expect(shouldReuseWarmWorker(keyA, keySame, true)).toBe(true);
+    expect(shouldReuseWarmWorker(keyA, keySame, false)).toBe(false);
+    expect(shouldReuseWarmWorker(keyA, keyDifferentMode, true)).toBe(false);
+    expect(shouldReuseWarmWorker(keyA, keyCpu, true)).toBe(false);
+    expect(shouldReuseWarmWorker(null, keyA, true)).toBe(false);
+  });
+
+  it('builds normalized execution diagnostics and structured single-line logs for GPU and CPU fallback', () => {
+    const gpuDiag = buildExecutionDiagnostics({
+      device: 'rocm',
+      provider: 'ROCm 7.2',
+      model: DEFAULT_STEM_MODEL,
+      performanceMode: 'fast',
+      config: resolveSeparatorInferenceConfig('fast', true, false),
+      warmWorkerReused: true,
+      elapsedMs: 11240.6,
+      modelLoadMs: 0,
+      inferenceMs: 10980.2,
+      fallbackReason: null,
+    });
+    expect(gpuDiag.elapsedMs).toBe(11241);
+    expect(gpuDiag.modelLoadMs).toBe(0);
+    expect(gpuDiag.inferenceMs).toBe(10980);
+    expect(gpuDiag.warmWorkerReused).toBe(true);
+    expect(gpuDiag.fallbackReason).toBeNull();
+
+    const gpuLog = formatDiagnosticsLogLine('separate', gpuDiag);
+    expect(gpuLog).toContain('kind=separate');
+    expect(gpuLog).toContain('device=rocm');
+    expect(gpuLog).toContain('warm=1');
+    expect(gpuLog).toContain('fallback="none"');
+
+    const cpuFallbackDiag = buildExecutionDiagnostics({
+      device: 'cpu',
+      provider: 'PyTorch CPU',
+      model: DEFAULT_STEM_MODEL,
+      performanceMode: 'fast',
+      config: resolveSeparatorInferenceConfig('fast', false, false),
+      warmWorkerReused: false,
+      elapsedMs: -5,
+      fallbackReason: 'ROCm 6.4 (missing gfx1200 kernels — ROCm 7.2 required)',
+    });
+    expect(cpuFallbackDiag.elapsedMs).toBe(0);
+    expect(cpuFallbackDiag.fallbackReason).toContain('gfx1200');
+    const cpuLog = formatDiagnosticsLogLine('dereverb', cpuFallbackDiag);
+    expect(cpuLog).toContain('kind=dereverb');
+    expect(cpuLog).toContain('device=cpu');
+    expect(cpuLog).toContain('gfx1200');
+  });
+
+  it('throttles rapid intermediate progress bursts while emitting transitions and terminal states immediately', () => {
+    let now = 1000;
+    const emitted: Array<{ status: string; pct: number; stage: string }> = [];
+    const throttler = createJobProgressThrottler(
+      (p) => emitted.push({ status: p.status, pct: p.pct, stage: p.stage }),
+      120,
+      () => now
+    );
+
+    throttler.emit({ trackId: 't1', status: 'loading-model', pct: 4, stage: 'Loading...' });
+    now = 1020;
+    throttler.emit({ trackId: 't1', status: 'separating', pct: 15, stage: 'Separating...' });
+    now = 1050;
+    throttler.emit({ trackId: 't1', status: 'separating', pct: 20, stage: 'Separating...' });
+    now = 1090;
+    throttler.emit({ trackId: 't1', status: 'separating', pct: 32, stage: 'Separating...' });
+    expect(emitted).toHaveLength(2);
+
+    now = 1160;
+    throttler.emit({ trackId: 't1', status: 'separating', pct: 45, stage: 'Separating...' });
+    expect(emitted).toHaveLength(3);
+    expect(emitted[2]?.pct).toBe(45);
+
+    now = 1180;
+    throttler.emit({ trackId: 't1', status: 'separating', pct: 58, stage: 'Separating...' });
+    expect(emitted).toHaveLength(3);
+    throttler.flush();
+    expect(emitted).toHaveLength(4);
+    expect(emitted[3]?.pct).toBe(58);
+
+    now = 1185;
+    throttler.emit({ trackId: 't1', status: 'ready', pct: 100, stage: 'Done' });
+    expect(emitted).toHaveLength(5);
+    expect(emitted[4]?.status).toBe('ready');
+  });
+
+  it('parses warm worker framed JSON lines and validates safe stdin-JSON worker script', () => {
+    expect(parseWarmWorkerJsonLine('INFO: Loading model...')).toBeNull();
+    expect(parseWarmWorkerJsonLine(`${WARM_WORKER_JSON_PREFIX}not-json`)).toBeNull();
+
+    const ready = parseWarmWorkerJsonLine(`${WARM_WORKER_JSON_PREFIX}{"type":"ready"}`);
+    expect(ready).toEqual({ type: 'ready' });
+
+    const jobRes = parseWarmWorkerJsonLine(
+      `noisy prefix ${WARM_WORKER_JSON_PREFIX}{"type":"job_result","job_id":"j1","ok":true,"warm_reused":true,"model_load_ms":0,"inference_ms":4200}`
+    );
+    expect(jobRes?.type).toBe('job_result');
+    expect(jobRes?.ok).toBe(true);
+    expect(jobRes?.warm_reused).toBe(true);
+    expect(jobRes?.inference_ms).toBe(4200);
+
+    const script = buildWarmWorkerScript();
+    expect(script).toContain('for raw_line in sys.stdin:');
+    expect(script).toContain('cmd == "shutdown"');
+    expect(script).toContain('torch.cuda.empty_cache()');
+    expect(script).toContain('mi.output_dir = output_dir');
+    expect(script).not.toContain('shell=True');
+  });
+
+  it('hashes non-ASCII and special-character lossless paths safely and deterministically', () => {
+    const specialPath = '/music/Juice WRLD — "Rental" (Studio Session #1 & $999) [24-bit 48kHz] ąćęłńóśźż.wav';
+    const h1 = computeStemTrackHash(specialPath, 98_765_432, 1_700_000_000_000, DEFAULT_STEM_MODEL, 'fast');
+    const h2 = computeStemTrackHash(specialPath, 98_765_432, 1_700_000_000_000, DEFAULT_STEM_MODEL, 'fast');
+    const hStudio = computeStemTrackHash(specialPath, 98_765_432, 1_700_000_000_000, DEFAULT_STEM_MODEL, 'studio');
+    expect(h1).toBe(h2);
+    expect(h1).toMatch(/^[a-f0-9]{20}$/);
+    expect(h1).not.toBe(hStudio);
   });
 });
 

@@ -239,9 +239,37 @@ export const AiStemsSettingsPanel: React.FC = () => {
             </div>
             <div className="text-[11px] text-[var(--text-muted)] mt-0.5 tabular-nums">
               Downloaded models: {status?.downloadedModels.length ?? 0} / {status?.availableModels.length ?? 3}
+              {status?.warmWorkerActive ? ' · Warm worker loaded' : ''}
             </div>
           </div>
         </div>
+
+        {/* Explicit CPU Fallback Notice when GPU hardware is present but inactive or fell back */}
+        {status?.installed && status.fallbackReason && (
+          <div className="rounded-xl p-3 bg-amber-500/10 border border-amber-400/25 flex items-start gap-2.5 text-xs text-amber-200">
+            <AlertTriangle size={14} className="shrink-0 mt-0.5 text-amber-400" />
+            <div className="min-w-0 leading-relaxed">
+              <span className="font-semibold text-amber-100">CPU Fallback Active: </span>
+              <span className="break-words">{status.fallbackReason}</span>
+            </div>
+          </div>
+        )}
+
+        {/* Last Separation Run Diagnostics */}
+        {status?.lastDiagnostics && (
+          <div className="rounded-xl px-3.5 py-2.5 bg-white/[0.02] border border-white/[0.06] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[var(--text-secondary)]">
+            <span className="text-white/80">
+              Last run: {status.lastDiagnostics.provider} ({status.lastDiagnostics.device.toUpperCase()})
+            </span>
+            <span className="text-[var(--text-muted)]">
+              {(status.lastDiagnostics.elapsedMs / 1000).toFixed(1)}s
+              {status.lastDiagnostics.warmWorkerReused ? ' · Warm reuse' : ' · Cold load'}
+              {' · '}
+              {status.lastDiagnostics.autocast ? 'FP16' : 'FP32'}
+              {' · '}Batch {status.lastDiagnostics.batchSize} · Overlap {status.lastDiagnostics.overlap}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* GPU / CPU Speed & Quality Preset */}

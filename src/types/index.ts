@@ -1039,6 +1039,22 @@ export interface StemModelOption {
   recommended?: boolean;
 }
 
+export interface StemsExecutionDiagnostics {
+  device: 'rocm' | 'cuda' | 'cpu';
+  provider: string;
+  model: string;
+  performanceMode: StemPerformanceMode;
+  batchSize: number;
+  overlap: number;
+  segmentSize: number;
+  autocast: boolean;
+  warmWorkerReused: boolean;
+  elapsedMs: number;
+  modelLoadMs: number | null;
+  inferenceMs: number | null;
+  fallbackReason: string | null;
+}
+
 export interface StemsEngineStatus {
   installed: boolean;
   installing: boolean;
@@ -1050,6 +1066,9 @@ export interface StemsEngineStatus {
   amdGfxTarget?: string | null;
   amdHsaOverride?: string | null;
   performanceMode?: StemPerformanceMode;
+  warmWorkerActive?: boolean;
+  fallbackReason?: string | null;
+  lastDiagnostics?: StemsExecutionDiagnostics | null;
   pythonVersion: string | null;
   audioSeparatorVersion: string | null;
   ffmpegFound: boolean;
@@ -1091,6 +1110,7 @@ export interface StemsJobProgress {
   hasDryVocals?: boolean;
   modelFilename?: string;
   performanceMode?: StemPerformanceMode;
+  diagnostics?: StemsExecutionDiagnostics | null;
   error?: string | null;
 }
 

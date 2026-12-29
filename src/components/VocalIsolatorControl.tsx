@@ -220,6 +220,14 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
             }}
           />
         </div>
+        {job.diagnostics?.device === 'cpu' && job.diagnostics.fallbackReason && (
+          <div
+            className="text-[10.5px] text-amber-300/90 leading-snug truncate"
+            title={job.diagnostics.fallbackReason}
+          >
+            CPU fallback: {job.diagnostics.fallbackReason}
+          </div>
+        )}
         <div className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-muted)]">
           <span className="truncate">Switches seamlessly once complete.</span>
           <button

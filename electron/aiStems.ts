@@ -12,6 +12,7 @@ import type {
   StemPerformanceMode,
   StemsCacheListItem,
   StemsEngineStatus,
+  StemsExecutionDiagnostics,
   StemsJobProgress,
   StemsSetupProgress,
 } from './types.js';
@@ -190,6 +191,67 @@ export function buildRocmWheelChannels(
   return [rocm64, rocm72, rocm63, rocm62, rocm72Nightly];
 }
 
+export const WARM_WORKER_IDLE_MS = 120_000;
+export const SEPARATION_JOB_TIMEOUT_MS = 900_000;
+export const WARM_WORKER_JSON_PREFIX = '__VAULT_WORKER_JSON__:';
+
+export interface SeparatorInferenceConfig {
+  batchSize: number;
+  overlap: number;
+  segmentSize: number;
+  autocast: boolean;
+}
+
+/**
+ * Resolves typed MDXC inference parameters for BS-RoFormer / Mel-Band RoFormer
+ * so both the persistent warm worker and CLI fallback share identical settings.
+ */
+export function resolveSeparatorInferenceConfig(
+  mode: StemPerformanceMode,
+  useGpu: boolean,
+  conservativeGpu = false
+): SeparatorInferenceConfig {
+  const validMode = resolveValidPerformanceMode(mode);
+  if (!useGpu) {
+    return {
+      batchSize: 1,
+      overlap: validMode === 'studio' ? 4 : 2,
+      segmentSize: 256,
+      autocast: false,
+    };
+  }
+  if (conservativeGpu) {
+    return {
+      batchSize: 1,
+      overlap: validMode === 'studio' ? 8 : validMode === 'balanced' ? 4 : 2,
+      segmentSize: 256,
+      autocast: false,
+    };
+  }
+  if (validMode === 'studio') {
+    return {
+      batchSize: 2,
+      overlap: 8,
+      segmentSize: 256,
+      autocast: false,
+    };
+  }
+  if (validMode === 'balanced') {
+    return {
+      batchSize: 4,
+      overlap: 4,
+      segmentSize: 256,
+      autocast: true,
+    };
+  }
+  return {
+    batchSize: 4,
+    overlap: 2,
+    segmentSize: 256,
+    autocast: true,
+  };
+}
+
 /**
  * Builds `audio-separator` MDXC inference flags for BS-RoFormer / Mel-Band RoFormer.
  * Default CLI values (`batch=1`, `overlap=8`, FP32) severely underutilize GPUs and perform
@@ -201,22 +263,268 @@ export function buildSeparatorPerformanceArgs(
   useGpu: boolean,
   conservativeGpu = false
 ): string[] {
-  const validMode = resolveValidPerformanceMode(mode);
-  if (!useGpu) {
-    const cpuOverlap = validMode === 'studio' ? '4' : '2';
-    return ['--mdxc_batch_size', '1', '--mdxc_overlap', cpuOverlap];
+  const cfg = resolveSeparatorInferenceConfig(mode, useGpu, conservativeGpu);
+  const args = ['--mdxc_batch_size', String(cfg.batchSize), '--mdxc_overlap', String(cfg.overlap)];
+  if (cfg.autocast) {
+    args.push('--use_autocast');
   }
-  if (conservativeGpu) {
-    const overlap = validMode === 'studio' ? '8' : validMode === 'balanced' ? '4' : '2';
-    return ['--mdxc_batch_size', '1', '--mdxc_overlap', overlap];
+  return args;
+}
+
+export function buildWarmWorkerKey(params: {
+  modelFilename: string;
+  performanceMode: StemPerformanceMode;
+  useGpu: boolean;
+  conservativeGpu: boolean;
+  outputFormat?: string;
+  normalization?: number;
+}): string {
+  const tier = params.useGpu ? (params.conservativeGpu ? 'gpu-safe' : 'gpu') : 'cpu';
+  const fmt = (params.outputFormat ?? 'FLAC').toUpperCase();
+  const norm = typeof params.normalization === 'number' ? params.normalization : 0.9;
+  return `${params.modelFilename}|${resolveValidPerformanceMode(params.performanceMode)}|${tier}|${fmt}|${norm}`;
+}
+
+export function shouldReuseWarmWorker(
+  currentKey: string | null | undefined,
+  nextKey: string,
+  workerAlive: boolean
+): boolean {
+  return Boolean(workerAlive && currentKey && currentKey === nextKey);
+}
+
+export function buildExecutionDiagnostics(input: {
+  device: 'rocm' | 'cuda' | 'cpu';
+  provider: string;
+  model: string;
+  performanceMode: StemPerformanceMode;
+  config: SeparatorInferenceConfig;
+  warmWorkerReused: boolean;
+  elapsedMs: number;
+  modelLoadMs?: number | null;
+  inferenceMs?: number | null;
+  fallbackReason?: string | null;
+}): StemsExecutionDiagnostics {
+  const cleanReason = input.fallbackReason?.trim() ? input.fallbackReason.trim() : null;
+  return {
+    device: input.device,
+    provider: input.provider.trim() || (input.device === 'cpu' ? 'PyTorch CPU' : input.device.toUpperCase()),
+    model: input.model,
+    performanceMode: resolveValidPerformanceMode(input.performanceMode),
+    batchSize: input.config.batchSize,
+    overlap: input.config.overlap,
+    segmentSize: input.config.segmentSize,
+    autocast: input.config.autocast,
+    warmWorkerReused: Boolean(input.warmWorkerReused),
+    elapsedMs: Math.max(0, Math.round(input.elapsedMs)),
+    modelLoadMs:
+      typeof input.modelLoadMs === 'number' && Number.isFinite(input.modelLoadMs)
+        ? Math.max(0, Math.round(input.modelLoadMs))
+        : null,
+    inferenceMs:
+      typeof input.inferenceMs === 'number' && Number.isFinite(input.inferenceMs)
+        ? Math.max(0, Math.round(input.inferenceMs))
+        : null,
+    fallbackReason: cleanReason,
+  };
+}
+
+export function formatDiagnosticsLogLine(
+  jobKind: 'separate' | 'dereverb',
+  d: StemsExecutionDiagnostics
+): string {
+  const safeProvider = d.provider.replace(/"/g, "'");
+  const safeFallback = d.fallbackReason ? d.fallbackReason.replace(/[\r\n"]+/g, ' ').slice(0, 160) : 'none';
+  return `[ai-stems] kind=${jobKind} device=${d.device} provider="${safeProvider}" model=${d.model} mode=${d.performanceMode} batch=${d.batchSize} overlap=${d.overlap} seg=${d.segmentSize} autocast=${d.autocast ? 1 : 0} warm=${d.warmWorkerReused ? 1 : 0} elapsed_ms=${d.elapsedMs} load_ms=${d.modelLoadMs ?? -1} infer_ms=${d.inferenceMs ?? -1} fallback="${safeFallback}"`;
+}
+
+export interface WarmWorkerResponseMessage {
+  type: 'ready' | 'job_result' | 'shutdown_ok';
+  job_id?: string;
+  ok?: boolean;
+  warm_reused?: boolean;
+  model_load_ms?: number | null;
+  inference_ms?: number | null;
+  output_files?: string[];
+  error?: string;
+  traceback_tail?: string[];
+}
+
+export function parseWarmWorkerJsonLine(line: string): WarmWorkerResponseMessage | null {
+  const idx = line.indexOf(WARM_WORKER_JSON_PREFIX);
+  if (idx < 0) return null;
+  const rawJson = line.slice(idx + WARM_WORKER_JSON_PREFIX.length).trim();
+  if (!rawJson) return null;
+  try {
+    const parsed = JSON.parse(rawJson) as WarmWorkerResponseMessage;
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.type !== 'string') return null;
+    return parsed;
+  } catch {
+    return null;
   }
-  if (validMode === 'studio') {
-    return ['--mdxc_batch_size', '2', '--mdxc_overlap', '8'];
-  }
-  if (validMode === 'balanced') {
-    return ['--mdxc_batch_size', '4', '--mdxc_overlap', '4', '--use_autocast'];
-  }
-  return ['--mdxc_batch_size', '4', '--mdxc_overlap', '2', '--use_autocast'];
+}
+
+/**
+ * Coalesces rapid stdout/stderr progress bursts (e.g. tqdm bars) so Electron IPC
+ * and renderer React renders stay responsive, while always emitting status/stage
+ * transitions and terminal events immediately.
+ */
+export function createJobProgressThrottler(
+  emit: (payload: StemsJobProgress) => void,
+  minIntervalMs = 120,
+  nowFn: () => number = () => Date.now()
+): {
+  emit: (payload: StemsJobProgress) => void;
+  flush: () => void;
+  reset: () => void;
+} {
+  let lastEmitAt = -Infinity;
+  let lastStatus: StemsJobProgress['status'] | null = null;
+  let lastStage: string | null = null;
+  let pending: StemsJobProgress | null = null;
+
+  const sendNow = (payload: StemsJobProgress, now: number) => {
+    pending = null;
+    lastEmitAt = now;
+    lastStatus = payload.status;
+    lastStage = payload.stage;
+    emit(payload);
+  };
+
+  return {
+    emit(payload: StemsJobProgress) {
+      const now = nowFn();
+      const isTerminal =
+        payload.status === 'ready' ||
+        payload.status === 'error' ||
+        payload.status === 'cancelled' ||
+        payload.pct >= 100;
+      const isTransition = payload.status !== lastStatus || payload.stage !== lastStage;
+      if (isTerminal || isTransition || now - lastEmitAt >= minIntervalMs) {
+        sendNow(payload, now);
+      } else {
+        pending = payload;
+      }
+    },
+    flush() {
+      if (pending) {
+        sendNow(pending, nowFn());
+      }
+    },
+    reset() {
+      lastEmitAt = -Infinity;
+      lastStatus = null;
+      lastStage = null;
+      pending = null;
+    },
+  };
+}
+
+/**
+ * Persistent JSON-lines Python worker that keeps PyTorch, ROCm/CUDA context,
+ * and the loaded RoFormer Separator model warm across consecutive separation jobs.
+ * All file paths are passed via UTF-8 JSON over stdin (never interpolated into code).
+ */
+export function buildWarmWorkerScript(): string {
+  return [
+    buildBeartypeCompatPrelude(),
+    'import gc',
+    'import inspect',
+    'import json',
+    'import os',
+    'import time',
+    'import traceback',
+    'import torch',
+    'from audio_separator.separator import Separator',
+    `PREFIX = ${JSON.stringify(WARM_WORKER_JSON_PREFIX)}`,
+    'def emit_json(obj):',
+    '    sys.stdout.write(PREFIX + json.dumps(obj, ensure_ascii=True) + "\\n")',
+    '    sys.stdout.flush()',
+    'def release_gpu_cache():',
+    '    gc.collect()',
+    '    try:',
+    '        if torch.cuda.is_available():',
+    '            torch.cuda.empty_cache()',
+    '    except Exception:',
+    '        pass',
+    'sep = None',
+    'loaded_key = None',
+    'sep_init_params = set(inspect.signature(Separator.__init__).parameters.keys())',
+    'emit_json({"type": "ready"})',
+    'for raw_line in sys.stdin:',
+    '    line = raw_line.strip()',
+    '    if not line:',
+    '        continue',
+    '    try:',
+    '        req = json.loads(line)',
+    '    except Exception as parse_err:',
+    '        emit_json({"type": "job_result", "ok": False, "error": f"Invalid worker payload: {parse_err}"})',
+    '        continue',
+    '    cmd = req.get("cmd")',
+    '    if cmd == "shutdown":',
+    '        sep = None',
+    '        loaded_key = None',
+    '        release_gpu_cache()',
+    '        emit_json({"type": "shutdown_ok"})',
+    '        break',
+    '    if cmd != "run":',
+    '        emit_json({"type": "job_result", "job_id": req.get("job_id"), "ok": False, "error": f"Unknown worker cmd: {cmd}"})',
+    '        continue',
+    '    job_id = req.get("job_id")',
+    '    input_path = req["input_path"]',
+    '    output_dir = req["output_dir"]',
+    '    models_dir = req["models_dir"]',
+    '    model_filename = req["model_filename"]',
+    '    output_format = req.get("output_format", "FLAC")',
+    '    normalization = float(req.get("normalization", 0.9))',
+    '    batch_size = int(req.get("batch_size", 4))',
+    '    overlap = int(req.get("overlap", 2))',
+    '    segment_size = int(req.get("segment_size", 256))',
+    '    use_autocast = bool(req.get("use_autocast", False))',
+    '    cfg_key = (models_dir, model_filename, output_format, normalization, batch_size, overlap, segment_size, use_autocast)',
+    '    warm_reused = False',
+    '    model_load_ms = 0',
+    '    inference_ms = 0',
+    '    try:',
+    '        os.makedirs(output_dir, exist_ok=True)',
+    '        if sep is not None and loaded_key == cfg_key:',
+    '            warm_reused = True',
+    '        else:',
+    '            if sep is not None:',
+    '                sep = None',
+    '                loaded_key = None',
+    '                release_gpu_cache()',
+    '            t_load = time.perf_counter()',
+    '            candidate_kwargs = {',
+    '                "model_file_dir": models_dir,',
+    '                "output_dir": output_dir,',
+    '                "output_format": output_format,',
+    '                "normalization_threshold": normalization,',
+    '                "use_autocast": use_autocast,',
+    '                "mdxc_params": {"segment_size": segment_size, "override_model_segment_size": False, "batch_size": batch_size, "overlap": overlap, "pitch_shift": 0},',
+    '            }',
+    '            init_kwargs = {k: v for k, v in candidate_kwargs.items() if k in sep_init_params}',
+    '            sep = Separator(**init_kwargs)',
+    '            sep.load_model(model_filename=model_filename)',
+    '            loaded_key = cfg_key',
+    '            model_load_ms = int((time.perf_counter() - t_load) * 1000)',
+    '        sep.output_dir = output_dir',
+    '        if hasattr(sep, "output_format"):',
+    '            sep.output_format = output_format',
+    '        mi = getattr(sep, "model_instance", None)',
+    '        if mi is not None:',
+    '            if hasattr(mi, "output_dir"):',
+    '                mi.output_dir = output_dir',
+    '            if hasattr(mi, "output_format"):',
+    '                mi.output_format = output_format',
+    '        t_inf = time.perf_counter()',
+    '        out_files = sep.separate(input_path)',
+    '        inference_ms = int((time.perf_counter() - t_inf) * 1000)',
+    '        emit_json({"type": "job_result", "job_id": job_id, "ok": True, "warm_reused": warm_reused, "model_load_ms": model_load_ms, "inference_ms": inference_ms, "output_files": [str(f) for f in (out_files or [])]})',
+    '    except Exception as exc:',
+    '        tb_lines = [l.strip() for l in traceback.format_exc().splitlines() if l.strip()][-10:]',
+    '        emit_json({"type": "job_result", "job_id": job_id, "ok": False, "warm_reused": warm_reused, "model_load_ms": model_load_ms, "inference_ms": inference_ms, "error": str(exc), "traceback_tail": tb_lines})',
+  ].join('\n');
 }
 
 export function parseWorkerProgressLine(line: string): { pct?: number; stage?: string } {
@@ -462,6 +770,63 @@ function runCommandCapture(
   });
 }
 
+interface WarmWorkerHandle {
+  key: string;
+  child: ChildProcess;
+  idleTimer: ReturnType<typeof setTimeout> | null;
+  busy: boolean;
+  ready: boolean;
+  stdoutBuf: string;
+  stderrBuf: string;
+  onMessage: ((msg: WarmWorkerResponseMessage) => void) | null;
+  onProgressLine: ((line: string) => void) | null;
+  onExit: ((code: number | null, signal: NodeJS.Signals | null) => void) | null;
+}
+
+interface ActiveJobHandle {
+  trackId: string;
+  trackHash: string;
+  child: ChildProcess;
+  usingWarmWorker: boolean;
+  cancelled: boolean;
+  exitPromise: Promise<void>;
+  resolveExit: () => void;
+}
+
+function terminateChildEscalating(child: ChildProcess, graceMs = 1500): void {
+  if (child.killed || child.exitCode !== null || child.signalCode !== null) return;
+  try {
+    child.kill('SIGTERM');
+  } catch {
+    return;
+  }
+  const killTimer = setTimeout(() => {
+    try {
+      if (!child.killed && child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGKILL');
+      }
+    } catch {
+      // ignore
+    }
+  }, graceMs);
+  killTimer.unref?.();
+  child.once('close', () => clearTimeout(killTimer));
+}
+
+async function moveFileAtomic(src: string, dest: string): Promise<void> {
+  try {
+    await fs.rename(src, dest);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'EXDEV') {
+      await fs.copyFile(src, dest);
+      await fs.unlink(src).catch(() => {});
+      return;
+    }
+    throw err;
+  }
+}
+
 class AiStemsManager {
   private config: PersistedStemsConfig = {
     selectedModel: DEFAULT_STEM_MODEL,
@@ -472,7 +837,10 @@ class AiStemsManager {
   private setupChild: ChildProcess | null = null;
   private installing = false;
   private downloadingModel = false;
-  private activeJob: { trackId: string; trackHash: string; child: ChildProcess } | null = null;
+  private activeJob: ActiveJobHandle | null = null;
+  private warmWorker: WarmWorkerHandle | null = null;
+  private activeTempDirs = new Set<string>();
+  private lastDiagnostics: StemsExecutionDiagnostics | null = null;
   private cachedGpu: {
     backend: 'cuda' | 'rocm' | 'cpu';
     name: string | null;
@@ -543,7 +911,7 @@ class AiStemsManager {
     forceCpu = false,
     conservativeGpu = false
   ): NodeJS.ProcessEnv {
-    const cpuCount = Math.max(2, os.cpus().length - 1);
+    const cpuCount = Math.max(2, Math.min(16, os.cpus().length - 1));
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       PYTHONUNBUFFERED: '1',
@@ -827,7 +1195,18 @@ class AiStemsManager {
       return { totalBytes: 0, count: 0, entries: [] };
     }
 
+    const now = Date.now();
     for (const name of subdirs) {
+      if (name.startsWith('.tmp-')) {
+        const tmpDir = path.join(cacheDir, name);
+        if (!this.activeTempDirs.has(tmpDir)) {
+          const tmpStat = await fs.stat(tmpDir).catch(() => null);
+          if (tmpStat && now - tmpStat.mtimeMs > 60 * 60 * 1000) {
+            void fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+          }
+        }
+        continue;
+      }
       if (!/^[a-f0-9]{12,40}$/i.test(name)) continue;
       const dir = path.join(cacheDir, name);
       try {
@@ -930,6 +1309,11 @@ class AiStemsManager {
       ? await this.probeTorchGpu(gpu)
       : { active: false, runtimeLabel: null, deviceName: null, effectiveHsaOverride: null, kernelError: null };
 
+    const statusFallbackReason =
+      installed && (gpu.backend === 'rocm' || gpu.backend === 'cuda') && !torchProbe.active
+        ? torchProbe.kernelError || torchProbe.runtimeLabel || 'GPU acceleration inactive — running on CPU'
+        : this.lastDiagnostics?.fallbackReason ?? null;
+
     return {
       installed,
       installing: this.installing,
@@ -941,6 +1325,9 @@ class AiStemsManager {
       amdGfxTarget: gpu.amdGfxTarget,
       amdHsaOverride: torchProbe.effectiveHsaOverride ?? gpu.amdHsaOverride,
       performanceMode: cfg.performanceMode,
+      warmWorkerActive: Boolean(this.warmWorker && this.warmWorker.child.exitCode === null && !this.warmWorker.child.killed),
+      fallbackReason: statusFallbackReason,
+      lastDiagnostics: this.lastDiagnostics,
       pythonVersion,
       audioSeparatorVersion,
       ffmpegFound: ffmpegCheck.ok,
@@ -963,15 +1350,23 @@ class AiStemsManager {
     performanceMode?: StemPerformanceMode;
   }): Promise<StemsEngineStatus> {
     await this.ensureConfig();
+    let recycleWarmWorker = false;
     if (patch.selectedModel) {
-      this.config.selectedModel = resolveValidModelFilename(patch.selectedModel);
+      const nextModel = resolveValidModelFilename(patch.selectedModel);
+      if (nextModel !== this.config.selectedModel) recycleWarmWorker = true;
+      this.config.selectedModel = nextModel;
     }
     if (typeof patch.cacheLimitGb === 'number' && Number.isFinite(patch.cacheLimitGb)) {
       this.config.cacheLimitGb = Math.max(0, Math.min(100, patch.cacheLimitGb));
       await this.enforceCacheLimit();
     }
     if (patch.performanceMode) {
-      this.config.performanceMode = resolveValidPerformanceMode(patch.performanceMode);
+      const nextMode = resolveValidPerformanceMode(patch.performanceMode);
+      if (nextMode !== this.config.performanceMode) recycleWarmWorker = true;
+      this.config.performanceMode = nextMode;
+    }
+    if (recycleWarmWorker && this.warmWorker && !this.warmWorker.busy) {
+      this.disposeWarmWorker(true);
     }
     await this.saveConfig();
     return this.getStatus();
@@ -1202,8 +1597,10 @@ class AiStemsManager {
     if (this.installing) {
       return { ok: false, error: 'Installation is already in progress.', status: await this.getStatus() };
     }
+    this.disposeWarmWorker(false);
     this.installing = true;
     this.cachedTorchProbe = null;
+    this.lastDiagnostics = null;
     const paths = getAiStemsPaths();
     await this.ensureConfig();
 
@@ -1783,15 +2180,179 @@ class AiStemsManager {
     };
   }
 
+  private disposeWarmWorker(graceful = false): void {
+    const worker = this.warmWorker;
+    if (!worker) return;
+    this.warmWorker = null;
+    if (worker.idleTimer) {
+      clearTimeout(worker.idleTimer);
+      worker.idleTimer = null;
+    }
+    worker.onMessage = null;
+    worker.onProgressLine = null;
+    worker.onExit = null;
+
+    if (graceful && !worker.busy && worker.child.stdin && !worker.child.stdin.destroyed) {
+      try {
+        worker.child.stdin.write(`${JSON.stringify({ cmd: 'shutdown' })}\n`);
+        worker.child.stdin.end();
+      } catch {
+        // fall through to signal termination
+      }
+      const fallbackTimer = setTimeout(() => {
+        terminateChildEscalating(worker.child, 1200);
+      }, 1500);
+      fallbackTimer.unref?.();
+      worker.child.once('close', () => clearTimeout(fallbackTimer));
+      return;
+    }
+    terminateChildEscalating(worker.child, 1500);
+  }
+
+  private scheduleWarmWorkerIdleShutdown(): void {
+    const worker = this.warmWorker;
+    if (!worker) return;
+    if (worker.idleTimer) {
+      clearTimeout(worker.idleTimer);
+      worker.idleTimer = null;
+    }
+    worker.idleTimer = setTimeout(() => {
+      if (this.warmWorker === worker && !worker.busy) {
+        this.disposeWarmWorker(true);
+      }
+    }, WARM_WORKER_IDLE_MS);
+    worker.idleTimer.unref?.();
+  }
+
+  private isWarmWorkerAlive(worker: WarmWorkerHandle | null): worker is WarmWorkerHandle {
+    return Boolean(
+      worker &&
+        worker.child.exitCode === null &&
+        worker.child.signalCode === null &&
+        !worker.child.killed &&
+        worker.child.stdin &&
+        !worker.child.stdin.destroyed
+    );
+  }
+
+  private async ensureWarmWorker(
+    key: string,
+    env: NodeJS.ProcessEnv,
+    venvPython: string
+  ): Promise<{ worker: WarmWorkerHandle; reused: boolean } | null> {
+    if (this.isWarmWorkerAlive(this.warmWorker)) {
+      if (shouldReuseWarmWorker(this.warmWorker.key, key, true) && !this.warmWorker.busy) {
+        if (this.warmWorker.idleTimer) {
+          clearTimeout(this.warmWorker.idleTimer);
+          this.warmWorker.idleTimer = null;
+        }
+        return { worker: this.warmWorker, reused: true };
+      }
+      if (!this.warmWorker.busy) {
+        this.disposeWarmWorker(true);
+      } else {
+        this.disposeWarmWorker(false);
+      }
+    }
+
+    const script = buildWarmWorkerScript();
+    const child = spawn(venvPython, ['-u', '-c', script], {
+      shell: false,
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    const handle: WarmWorkerHandle = {
+      key,
+      child,
+      idleTimer: null,
+      busy: false,
+      ready: false,
+      stdoutBuf: '',
+      stderrBuf: '',
+      onMessage: null,
+      onProgressLine: null,
+      onExit: null,
+    };
+
+    const dispatchLines = (bufKey: 'stdoutBuf' | 'stderrBuf', chunk: Buffer, isStdout: boolean) => {
+      handle[bufKey] += chunk.toString('utf8');
+      const parts = handle[bufKey].split(/[\r\n]+/);
+      handle[bufKey] = parts.pop() ?? '';
+      for (const rawLine of parts) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        if (isStdout) {
+          const msg = parseWarmWorkerJsonLine(line);
+          if (msg) {
+            handle.onMessage?.(msg);
+            continue;
+          }
+        }
+        handle.onProgressLine?.(line);
+      }
+    };
+
+    child.stdout?.on('data', (chunk: Buffer) => dispatchLines('stdoutBuf', chunk, true));
+    child.stderr?.on('data', (chunk: Buffer) => dispatchLines('stderrBuf', chunk, false));
+
+    child.on('close', (code, signal) => {
+      if (handle.idleTimer) {
+        clearTimeout(handle.idleTimer);
+        handle.idleTimer = null;
+      }
+      if (this.warmWorker === handle) {
+        this.warmWorker = null;
+      }
+      handle.onExit?.(code, signal);
+    });
+
+    const readyOk = await new Promise<boolean>((resolveReady) => {
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(startupTimer);
+        handle.onMessage = null;
+        handle.onExit = null;
+        resolveReady(ok);
+      };
+
+      const startupTimer = setTimeout(() => {
+        done(false);
+      }, 30_000);
+      startupTimer.unref?.();
+
+      handle.onMessage = (msg) => {
+        if (msg.type === 'ready') {
+          handle.ready = true;
+          done(true);
+        }
+      };
+      handle.onExit = () => done(false);
+      child.once('error', () => done(false));
+    });
+
+    if (!readyOk || !this.isWarmWorkerAlive(handle)) {
+      terminateChildEscalating(child, 1000);
+      return null;
+    }
+
+    this.warmWorker = handle;
+    return { worker: handle, reused: false };
+  }
+
   public cancelSeparation(trackId?: string): boolean {
     if (!this.activeJob) return false;
     if (trackId && this.activeJob.trackId !== trackId) return false;
+    const job = this.activeJob;
+    job.cancelled = true;
     try {
-      this.activeJob.child.kill('SIGTERM');
-      const ref = this.activeJob.child;
-      setTimeout(() => {
-        if (!ref.killed) ref.kill('SIGKILL');
-      }, 1500);
+      if (job.usingWarmWorker && this.warmWorker?.child === job.child) {
+        this.disposeWarmWorker(false);
+      } else {
+        terminateChildEscalating(job.child, 1500);
+      }
       return true;
     } catch {
       return false;
@@ -1800,14 +2361,785 @@ class AiStemsManager {
 
   public stopAllWorkers(): void {
     if (this.setupChild && !this.setupChild.killed) {
-      this.setupChild.kill('SIGTERM');
+      terminateChildEscalating(this.setupChild, 1200);
       this.setupChild = null;
     }
-    if (this.activeJob && !this.activeJob.child.killed) {
-      this.activeJob.child.kill('SIGTERM');
+    if (this.activeJob) {
+      this.activeJob.cancelled = true;
+      terminateChildEscalating(this.activeJob.child, 1200);
+      this.activeJob.resolveExit();
       this.activeJob = null;
     }
+    this.disposeWarmWorker(false);
     stopAllTransientProcesses();
+  }
+
+  private async preemptActiveJob(): Promise<void> {
+    const prev = this.activeJob;
+    if (!prev) return;
+    this.cancelSeparation();
+    await Promise.race([
+      prev.exitPromise,
+      new Promise<void>((resolve) => setTimeout(resolve, 2200)),
+    ]);
+  }
+
+  private async executeSeparationWithFallback(params: {
+    sender: WebContents | null;
+    jobKind: 'separate' | 'dereverb';
+    trackId: string;
+    trackHash: string;
+    inputPath: string;
+    tempDir: string;
+    modelFilename: string;
+    performanceMode: StemPerformanceMode;
+    inferenceMode: StemPerformanceMode;
+    gpu: { backend: 'cuda' | 'rocm' | 'cpu'; name: string | null; amdGfxTarget: string | null; amdHsaOverride: string | null };
+    torchProbe: { active: boolean; runtimeLabel: string | null; deviceName: string | null; effectiveHsaOverride: string | null; kernelError: string | null };
+  }): Promise<{
+    outcome: 'ok' | 'cancelled' | 'error';
+    errorMsg?: string;
+    diagnostics: StemsExecutionDiagnostics;
+  }> {
+    const paths = getAiStemsPaths();
+    const jobStartedAt = Date.now();
+    const hasVerifiedGpu = params.torchProbe.active && (params.gpu.backend === 'rocm' || params.gpu.backend === 'cuda');
+    const workerGpu = {
+      backend: params.gpu.backend,
+      amdHsaOverride: params.torchProbe.effectiveHsaOverride ?? params.gpu.amdHsaOverride,
+    };
+    const perfLabel =
+      params.performanceMode === 'studio'
+        ? 'Studio Max'
+        : params.performanceMode === 'balanced'
+          ? 'Balanced'
+          : 'Fast';
+
+    const initialCpuFallbackReason =
+      !hasVerifiedGpu && (params.gpu.backend === 'rocm' || params.gpu.backend === 'cuda')
+        ? params.torchProbe.kernelError ||
+          params.torchProbe.runtimeLabel ||
+          'GPU acceleration unavailable — running on CPU'
+        : null;
+
+    const throttler = createJobProgressThrottler((payload) => this.emitJob(params.sender, payload), 120);
+
+    const resolveProviderLabel = (useGpu: boolean, conservativeGpu: boolean): string => {
+      if (!useGpu) return 'PyTorch CPU';
+      const base = params.torchProbe.runtimeLabel || (params.gpu.backend === 'rocm' ? 'ROCm' : 'CUDA');
+      return conservativeGpu ? `${base} (FP32 Safe)` : base;
+    };
+
+    const sepRunnerScript = [
+      buildBeartypeCompatPrelude(),
+      'import importlib.metadata',
+      'sys.argv = ["audio-separator", *sys.argv[1:]]',
+      '_eps = importlib.metadata.entry_points(group="console_scripts")',
+      '_ep = next((e for e in _eps if e.name == "audio-separator"), None)',
+      'if _ep is not None:',
+      '    _ret = _ep.load()()',
+      '    sys.exit(_ret if isinstance(_ret, int) else 0)',
+      'from audio_separator.utils.cli import main as _cli_main',
+      '_ret = _cli_main()',
+      'sys.exit(_ret if isinstance(_ret, int) else 0)',
+    ].join('\n');
+
+    type AttemptResult = {
+      outcome: 'ok' | 'cancelled' | 'error';
+      code: number | null;
+      signal: NodeJS.Signals | null;
+      tail: string[];
+      errorMsg?: string;
+      usedWarmWorker: boolean;
+      warmWorkerReused: boolean;
+      modelLoadMs: number | null;
+      inferenceMs: number | null;
+      attemptElapsedMs: number;
+      warmInitOrApiFailure?: boolean;
+    };
+
+    const buildStageText = (useGpu: boolean, conservativeGpu: boolean, forceCpu: boolean, warmReused: boolean): string => {
+      const deviceTag = useGpu
+        ? params.gpu.backend === 'rocm'
+          ? 'AMD GPU'
+          : 'CUDA GPU'
+        : 'CPU';
+      if (params.jobKind === 'dereverb') {
+        return !useGpu && forceCpu
+          ? `GPU fallback → AI De-Reverb (${deviceTag})...`
+          : `AI De-Reverb (${deviceTag}${warmReused ? ' · Warm' : ''})...`;
+      }
+      const stageTag = `${perfLabel} · ${deviceTag}`;
+      if (!useGpu) {
+        return forceCpu
+          ? `GPU fallback → Separating (${stageTag})...`
+          : `Loading RoFormer (${stageTag})...`;
+      }
+      if (conservativeGpu) {
+        return `Retrying RoFormer (${perfLabel} · ${deviceTag} FP32)...`;
+      }
+      return warmReused ? `Separating (${stageTag} · Warm)...` : `Loading RoFormer (${stageTag})...`;
+    };
+
+    const makeLiveDiagnostics = (
+      useGpu: boolean,
+      conservativeGpu: boolean,
+      warmReused: boolean,
+      fallbackReason: string | null,
+      elapsedMs: number,
+      modelLoadMs: number | null = null,
+      inferenceMs: number | null = null
+    ): StemsExecutionDiagnostics => {
+      const cfg = resolveSeparatorInferenceConfig(params.inferenceMode, useGpu, conservativeGpu);
+      const device: 'rocm' | 'cuda' | 'cpu' = useGpu ? (params.gpu.backend === 'rocm' ? 'rocm' : 'cuda') : 'cpu';
+      return buildExecutionDiagnostics({
+        device,
+        provider: resolveProviderLabel(useGpu, conservativeGpu),
+        model: params.modelFilename,
+        performanceMode: params.performanceMode,
+        config: cfg,
+        warmWorkerReused: warmReused,
+        elapsedMs,
+        modelLoadMs,
+        inferenceMs,
+        fallbackReason,
+      });
+    };
+
+    const runWarmAttempt = async (
+      forceCpu: boolean,
+      conservativeGpu: boolean,
+      fallbackReason: string | null
+    ): Promise<AttemptResult> => {
+      const attemptStartedAt = Date.now();
+      const useGpu = !forceCpu && hasVerifiedGpu;
+      const cfg = resolveSeparatorInferenceConfig(params.inferenceMode, useGpu, conservativeGpu);
+      const env = this.buildWorkerEnv(workerGpu, !useGpu, conservativeGpu);
+      const workerKey = buildWarmWorkerKey({
+        modelFilename: params.modelFilename,
+        performanceMode: params.inferenceMode,
+        useGpu,
+        conservativeGpu,
+        outputFormat: 'FLAC',
+        normalization: 0.9,
+      });
+
+      const acquired = await this.ensureWarmWorker(workerKey, env, paths.venvPython);
+      if (!acquired) {
+        return {
+          outcome: 'error',
+          code: null,
+          signal: null,
+          tail: ['Warm worker failed to start'],
+          errorMsg: 'Warm worker failed to start',
+          usedWarmWorker: false,
+          warmWorkerReused: false,
+          modelLoadMs: null,
+          inferenceMs: null,
+          attemptElapsedMs: Date.now() - attemptStartedAt,
+          warmInitOrApiFailure: true,
+        };
+      }
+
+      const { worker, reused } = acquired;
+      worker.busy = true;
+
+      const deviceTag = useGpu
+        ? params.gpu.backend === 'rocm'
+          ? 'AMD GPU'
+          : 'CUDA GPU'
+        : 'CPU';
+      const stageTag = `${perfLabel} · ${deviceTag}`;
+      const initialStage = buildStageText(useGpu, conservativeGpu, forceCpu, reused);
+      const initialPct = reused ? 14 : params.jobKind === 'dereverb' ? 5 : 4;
+      let currentPct = initialPct;
+      let currentStage = initialStage;
+      let currentStatus: StemsJobProgress['status'] = reused ? 'separating' : 'loading-model';
+      const tail: string[] = [];
+
+      const liveDiag = makeLiveDiagnostics(useGpu, conservativeGpu, reused, fallbackReason, 0);
+      throttler.reset();
+      throttler.emit({
+        trackId: params.trackId,
+        jobKind: params.jobKind,
+        status: currentStatus,
+        pct: currentPct,
+        stage: currentStage,
+        trackHash: params.trackHash,
+        modelFilename: params.modelFilename,
+        performanceMode: params.performanceMode,
+        diagnostics: liveDiag,
+      });
+
+      let resolveExit!: () => void;
+      const exitPromise = new Promise<void>((r) => {
+        resolveExit = r;
+      });
+      const jobHandle: ActiveJobHandle = {
+        trackId: params.trackId,
+        trackHash: params.trackHash,
+        child: worker.child,
+        usingWarmWorker: true,
+        cancelled: false,
+        exitPromise,
+        resolveExit,
+      };
+      this.activeJob = jobHandle;
+
+      const jobId = `${params.trackHash}-${Date.now()}`;
+
+      return new Promise<AttemptResult>((resolveAttempt) => {
+        let settled = false;
+
+        const finish = (res: AttemptResult) => {
+          if (settled) return;
+          settled = true;
+          clearInterval(heartbeat);
+          clearTimeout(timeoutTimer);
+          worker.onMessage = null;
+          worker.onProgressLine = null;
+          worker.onExit = null;
+          worker.busy = false;
+          if (this.activeJob === jobHandle) {
+            this.activeJob = null;
+          }
+          jobHandle.resolveExit();
+          throttler.flush();
+          if (res.outcome === 'ok' && this.warmWorker === worker && this.isWarmWorkerAlive(worker)) {
+            this.scheduleWarmWorkerIdleShutdown();
+          }
+          resolveAttempt(res);
+        };
+
+        const heartbeat = setInterval(() => {
+          if (currentStatus === 'loading-model' && currentPct < 14) {
+            currentPct += 1;
+            throttler.emit({
+              trackId: params.trackId,
+              jobKind: params.jobKind,
+              status: currentStatus,
+              pct: currentPct,
+              stage: currentStage,
+              trackHash: params.trackHash,
+              modelFilename: params.modelFilename,
+              performanceMode: params.performanceMode,
+              diagnostics: liveDiag,
+            });
+          }
+        }, 1400);
+
+        const timeoutTimer = setTimeout(() => {
+          tail.push(`Separation timed out after ${Math.round(SEPARATION_JOB_TIMEOUT_MS / 1000)}s`);
+          this.disposeWarmWorker(false);
+          finish({
+            outcome: 'error',
+            code: null,
+            signal: 'SIGTERM',
+            tail,
+            errorMsg: `Separation timed out after ${Math.round(SEPARATION_JOB_TIMEOUT_MS / 60000)} minutes`,
+            usedWarmWorker: true,
+            warmWorkerReused: reused,
+            modelLoadMs: null,
+            inferenceMs: null,
+            attemptElapsedMs: Date.now() - attemptStartedAt,
+          });
+        }, SEPARATION_JOB_TIMEOUT_MS);
+        timeoutTimer.unref?.();
+
+        worker.onProgressLine = (line) => {
+          tail.push(line);
+          if (tail.length > 30) tail.shift();
+          const parsed = parseWorkerProgressLine(line);
+          let changed = false;
+
+          if (parsed.stage) {
+            if (params.jobKind === 'dereverb') {
+              if (parsed.stage.toLowerCase().includes('download')) {
+                currentStage = 'Downloading AI De-Reverb model...';
+              } else if (parsed.stage.toLowerCase().includes('encod')) {
+                currentStatus = 'saving';
+                currentStage = 'Saving dry vocals...';
+              } else {
+                currentStatus = 'separating';
+                currentStage = `AI De-Reverb (${deviceTag})...`;
+              }
+            } else if (parsed.stage.toLowerCase().includes('separat')) {
+              currentStatus = 'separating';
+              currentStage = `Separating (${stageTag})...`;
+            } else if (parsed.stage.toLowerCase().includes('encod')) {
+              currentStatus = 'saving';
+              currentStage = parsed.stage;
+            } else {
+              currentStage = parsed.stage;
+            }
+            changed = true;
+          }
+
+          if (typeof parsed.pct === 'number') {
+            const mapped = currentStage.toLowerCase().includes('download')
+              ? Math.min(28, Math.round(5 + parsed.pct * 0.22))
+              : Math.min(94, Math.round(12 + parsed.pct * 0.82));
+            if (mapped > currentPct) {
+              currentPct = mapped;
+              if (currentStatus === 'loading-model' && mapped >= 14) {
+                currentStatus = 'separating';
+                currentStage =
+                  params.jobKind === 'dereverb'
+                    ? `AI De-Reverb (${deviceTag})...`
+                    : `Separating (${stageTag})...`;
+              }
+              changed = true;
+            }
+          }
+
+          if (changed) {
+            throttler.emit({
+              trackId: params.trackId,
+              jobKind: params.jobKind,
+              status: currentStatus,
+              pct: currentPct,
+              stage: currentStage,
+              trackHash: params.trackHash,
+              modelFilename: params.modelFilename,
+              performanceMode: params.performanceMode,
+              diagnostics: liveDiag,
+            });
+          }
+        };
+
+        worker.onMessage = (msg) => {
+          if (msg.type !== 'job_result' || (msg.job_id && msg.job_id !== jobId)) return;
+          if (jobHandle.cancelled) {
+            finish({
+              outcome: 'cancelled',
+              code: null,
+              signal: 'SIGTERM',
+              tail,
+              usedWarmWorker: true,
+              warmWorkerReused: Boolean(msg.warm_reused),
+              modelLoadMs: typeof msg.model_load_ms === 'number' ? msg.model_load_ms : null,
+              inferenceMs: typeof msg.inference_ms === 'number' ? msg.inference_ms : null,
+              attemptElapsedMs: Date.now() - attemptStartedAt,
+            });
+            return;
+          }
+          if (msg.ok) {
+            finish({
+              outcome: 'ok',
+              code: 0,
+              signal: null,
+              tail,
+              usedWarmWorker: true,
+              warmWorkerReused: Boolean(msg.warm_reused),
+              modelLoadMs: typeof msg.model_load_ms === 'number' ? msg.model_load_ms : null,
+              inferenceMs: typeof msg.inference_ms === 'number' ? msg.inference_ms : null,
+              attemptElapsedMs: Date.now() - attemptStartedAt,
+            });
+          } else {
+            const tb = Array.isArray(msg.traceback_tail) ? msg.traceback_tail : [];
+            const combinedTail = [...tail, ...tb, ...(msg.error ? [msg.error] : [])].slice(-30);
+            const rocmErr = isRocmRuntimeFailure(combinedTail, 1, null);
+            const apiMismatch = !rocmErr && /TypeError|AttributeError|unexpected keyword|Separator/i.test(combinedTail.join('\n'));
+            if (rocmErr || apiMismatch) {
+              this.disposeWarmWorker(false);
+            }
+            finish({
+              outcome: 'error',
+              code: 1,
+              signal: null,
+              tail: combinedTail,
+              errorMsg: msg.error || combinedTail.slice(-3).join(' | ') || 'Worker separation failed',
+              usedWarmWorker: true,
+              warmWorkerReused: Boolean(msg.warm_reused),
+              modelLoadMs: typeof msg.model_load_ms === 'number' ? msg.model_load_ms : null,
+              inferenceMs: typeof msg.inference_ms === 'number' ? msg.inference_ms : null,
+              attemptElapsedMs: Date.now() - attemptStartedAt,
+              warmInitOrApiFailure: apiMismatch,
+            });
+          }
+        };
+
+        worker.onExit = (code, signal) => {
+          if (jobHandle.cancelled || signal === 'SIGTERM' || signal === 'SIGKILL') {
+            finish({
+              outcome: 'cancelled',
+              code,
+              signal,
+              tail,
+              usedWarmWorker: true,
+              warmWorkerReused: reused,
+              modelLoadMs: null,
+              inferenceMs: null,
+              attemptElapsedMs: Date.now() - attemptStartedAt,
+            });
+            return;
+          }
+          finish({
+            outcome: 'error',
+            code,
+            signal,
+            tail,
+            errorMsg: tail.slice(-3).join(' | ') || `Warm worker exited unexpectedly (code ${code ?? 'null'})`,
+            usedWarmWorker: true,
+            warmWorkerReused: reused,
+            modelLoadMs: null,
+            inferenceMs: null,
+            attemptElapsedMs: Date.now() - attemptStartedAt,
+          });
+        };
+
+        try {
+          const reqPayload = {
+            cmd: 'run',
+            job_id: jobId,
+            input_path: params.inputPath,
+            output_dir: params.tempDir,
+            models_dir: paths.modelsDir,
+            model_filename: params.modelFilename,
+            output_format: 'FLAC',
+            normalization: 0.9,
+            batch_size: cfg.batchSize,
+            overlap: cfg.overlap,
+            segment_size: cfg.segmentSize,
+            use_autocast: cfg.autocast,
+          };
+          worker.child.stdin?.write(`${JSON.stringify(reqPayload)}\n`);
+        } catch (err) {
+          this.disposeWarmWorker(false);
+          finish({
+            outcome: 'error',
+            code: null,
+            signal: null,
+            tail,
+            errorMsg: err instanceof Error ? err.message : String(err),
+            usedWarmWorker: true,
+            warmWorkerReused: false,
+            modelLoadMs: null,
+            inferenceMs: null,
+            attemptElapsedMs: Date.now() - attemptStartedAt,
+            warmInitOrApiFailure: true,
+          });
+        }
+      });
+    };
+
+    const runCliAttempt = (
+      forceCpu: boolean,
+      conservativeGpu: boolean,
+      fallbackReason: string | null
+    ): Promise<AttemptResult> => {
+      const attemptStartedAt = Date.now();
+      const useGpu = !forceCpu && hasVerifiedGpu;
+      const env = this.buildWorkerEnv(workerGpu, !useGpu, conservativeGpu);
+      const perfArgs = buildSeparatorPerformanceArgs(params.inferenceMode, useGpu, conservativeGpu);
+      const attemptArgs = [
+        params.inputPath,
+        '--model_filename',
+        params.modelFilename,
+        '--model_file_dir',
+        paths.modelsDir,
+        '--output_dir',
+        params.tempDir,
+        '--output_format',
+        'FLAC',
+        '--normalization',
+        '0.9',
+        ...perfArgs,
+      ];
+      const deviceTag = useGpu
+        ? params.gpu.backend === 'rocm'
+          ? 'AMD GPU'
+          : 'CUDA GPU'
+        : 'CPU';
+      const stageTag = `${perfLabel} · ${deviceTag}`;
+      const initialStage = buildStageText(useGpu, conservativeGpu, forceCpu, false);
+      const liveDiag = makeLiveDiagnostics(useGpu, conservativeGpu, false, fallbackReason, 0);
+
+      throttler.reset();
+      throttler.emit({
+        trackId: params.trackId,
+        jobKind: params.jobKind,
+        status: 'loading-model',
+        pct: params.jobKind === 'dereverb' ? 5 : 4,
+        stage: initialStage,
+        trackHash: params.trackHash,
+        modelFilename: params.modelFilename,
+        performanceMode: params.performanceMode,
+        diagnostics: liveDiag,
+      });
+
+      return new Promise<AttemptResult>((resolveAttempt) => {
+        const child = spawn(paths.venvPython, ['-c', sepRunnerScript, ...attemptArgs], {
+          shell: false,
+          env,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let resolveExit!: () => void;
+        const exitPromise = new Promise<void>((r) => {
+          resolveExit = r;
+        });
+        const jobHandle: ActiveJobHandle = {
+          trackId: params.trackId,
+          trackHash: params.trackHash,
+          child,
+          usingWarmWorker: false,
+          cancelled: false,
+          exitPromise,
+          resolveExit,
+        };
+        this.activeJob = jobHandle;
+
+        let currentPct = params.jobKind === 'dereverb' ? 5 : 4;
+        let currentStage = initialStage;
+        let currentStatus: StemsJobProgress['status'] = 'loading-model';
+        let buffer = '';
+        let timedOut = false;
+        const tail: string[] = [];
+
+        const heartbeat = setInterval(() => {
+          if (currentStatus === 'loading-model' && currentPct < 14) {
+            currentPct += 1;
+            throttler.emit({
+              trackId: params.trackId,
+              jobKind: params.jobKind,
+              status: currentStatus,
+              pct: currentPct,
+              stage: currentStage,
+              trackHash: params.trackHash,
+              modelFilename: params.modelFilename,
+              performanceMode: params.performanceMode,
+              diagnostics: liveDiag,
+            });
+          }
+        }, 1400);
+
+        const timeoutTimer = setTimeout(() => {
+          timedOut = true;
+          tail.push(`Separation timed out after ${Math.round(SEPARATION_JOB_TIMEOUT_MS / 1000)}s`);
+          terminateChildEscalating(child, 1500);
+        }, SEPARATION_JOB_TIMEOUT_MS);
+        timeoutTimer.unref?.();
+
+        const handleChunk = (chunk: Buffer) => {
+          buffer += chunk.toString('utf8');
+          const parts = buffer.split(/[\r\n]+/);
+          buffer = parts.pop() ?? '';
+          for (const rawLine of parts) {
+            const line = rawLine.trim();
+            if (!line) continue;
+            tail.push(line);
+            if (tail.length > 30) tail.shift();
+
+            const parsed = parseWorkerProgressLine(line);
+            let changed = false;
+
+            if (parsed.stage) {
+              if (params.jobKind === 'dereverb') {
+                if (parsed.stage.toLowerCase().includes('download')) {
+                  currentStage = 'Downloading AI De-Reverb model...';
+                } else if (parsed.stage.toLowerCase().includes('encod')) {
+                  currentStatus = 'saving';
+                  currentStage = 'Saving dry vocals...';
+                } else {
+                  currentStatus = 'separating';
+                  currentStage = `AI De-Reverb (${deviceTag})...`;
+                }
+              } else if (parsed.stage.toLowerCase().includes('separat')) {
+                currentStatus = 'separating';
+                currentStage = `Separating (${stageTag})...`;
+              } else if (parsed.stage.toLowerCase().includes('encod')) {
+                currentStatus = 'saving';
+                currentStage = parsed.stage;
+              } else {
+                currentStage = parsed.stage;
+              }
+              changed = true;
+            }
+            if (typeof parsed.pct === 'number') {
+              const mapped = currentStage.toLowerCase().includes('download')
+                ? Math.min(28, Math.round(5 + parsed.pct * 0.22))
+                : Math.min(94, Math.round(12 + parsed.pct * 0.82));
+              if (mapped > currentPct) {
+                currentPct = mapped;
+                if (currentStatus === 'loading-model' && mapped >= 14) {
+                  currentStatus = 'separating';
+                  currentStage =
+                    params.jobKind === 'dereverb'
+                      ? `AI De-Reverb (${deviceTag})...`
+                      : `Separating (${stageTag})...`;
+                }
+                changed = true;
+              }
+            }
+
+            if (changed) {
+              throttler.emit({
+                trackId: params.trackId,
+                jobKind: params.jobKind,
+                status: currentStatus,
+                pct: currentPct,
+                stage: currentStage,
+                trackHash: params.trackHash,
+                modelFilename: params.modelFilename,
+                performanceMode: params.performanceMode,
+                diagnostics: liveDiag,
+              });
+            }
+          }
+        };
+
+        child.stdout?.on('data', handleChunk);
+        child.stderr?.on('data', handleChunk);
+
+        child.on('error', (err) => {
+          clearInterval(heartbeat);
+          clearTimeout(timeoutTimer);
+          if (this.activeJob === jobHandle) this.activeJob = null;
+          jobHandle.resolveExit();
+          throttler.flush();
+          resolveAttempt({
+            outcome: 'error',
+            code: null,
+            signal: null,
+            tail,
+            errorMsg: err.message,
+            usedWarmWorker: false,
+            warmWorkerReused: false,
+            modelLoadMs: null,
+            inferenceMs: null,
+            attemptElapsedMs: Date.now() - attemptStartedAt,
+          });
+        });
+
+        child.on('close', (code, signal) => {
+          clearInterval(heartbeat);
+          clearTimeout(timeoutTimer);
+          if (this.activeJob === jobHandle) this.activeJob = null;
+          jobHandle.resolveExit();
+          throttler.flush();
+          if (timedOut) {
+            resolveAttempt({
+              outcome: 'error',
+              code,
+              signal,
+              tail,
+              errorMsg: `Separation timed out after ${Math.round(SEPARATION_JOB_TIMEOUT_MS / 60000)} minutes`,
+              usedWarmWorker: false,
+              warmWorkerReused: false,
+              modelLoadMs: null,
+              inferenceMs: null,
+              attemptElapsedMs: Date.now() - attemptStartedAt,
+            });
+            return;
+          }
+          if (jobHandle.cancelled || signal === 'SIGTERM' || signal === 'SIGKILL') {
+            resolveAttempt({
+              outcome: 'cancelled',
+              code,
+              signal,
+              tail,
+              usedWarmWorker: false,
+              warmWorkerReused: false,
+              modelLoadMs: null,
+              inferenceMs: null,
+              attemptElapsedMs: Date.now() - attemptStartedAt,
+            });
+            return;
+          }
+          if (code === 0) {
+            resolveAttempt({
+              outcome: 'ok',
+              code,
+              signal,
+              tail,
+              usedWarmWorker: false,
+              warmWorkerReused: false,
+              modelLoadMs: null,
+              inferenceMs: null,
+              attemptElapsedMs: Date.now() - attemptStartedAt,
+            });
+          } else {
+            resolveAttempt({
+              outcome: 'error',
+              code,
+              signal,
+              tail,
+              errorMsg: tail.slice(-3).join(' | ') || `audio-separator exited with code ${code}`,
+              usedWarmWorker: false,
+              warmWorkerReused: false,
+              modelLoadMs: null,
+              inferenceMs: null,
+              attemptElapsedMs: Date.now() - attemptStartedAt,
+            });
+          }
+        });
+      });
+    };
+
+    const runTier = async (
+      forceCpu: boolean,
+      conservativeGpu: boolean,
+      fallbackReason: string | null
+    ): Promise<AttemptResult> => {
+      const warmRes = await runWarmAttempt(forceCpu, conservativeGpu, fallbackReason);
+      if (warmRes.outcome === 'ok' || warmRes.outcome === 'cancelled' || !warmRes.warmInitOrApiFailure) {
+        return warmRes;
+      }
+      // Graceful fallback to one-shot CLI if installed audio-separator differs from warm worker API
+      await fs.rm(params.tempDir, { recursive: true, force: true }).catch(() => {});
+      await fs.mkdir(params.tempDir, { recursive: true });
+      return runCliAttempt(forceCpu, conservativeGpu, fallbackReason);
+    };
+
+    let finalUseGpu = hasVerifiedGpu;
+    let finalConservativeGpu = false;
+    let finalFallbackReason: string | null = initialCpuFallbackReason;
+
+    // Tier 1: Full GPU speed (warm worker FP16 + batching) or CPU if GPU isn't active
+    let attempt = await runTier(!hasVerifiedGpu, false, finalFallbackReason);
+
+    // Tier 2: Conservative GPU retry (FP32, batch=1, no experimental AOTriton) before giving up on GPU
+    if (attempt.outcome === 'error' && hasVerifiedGpu) {
+      await fs.rm(params.tempDir, { recursive: true, force: true }).catch(() => {});
+      await fs.mkdir(params.tempDir, { recursive: true });
+      finalUseGpu = true;
+      finalConservativeGpu = true;
+      finalFallbackReason = 'FP16 GPU pass failed — retried in conservative FP32 mode';
+      attempt = await runTier(false, true, finalFallbackReason);
+    }
+
+    // Tier 3: Safe CPU fallback if conservative GPU still hits a HIP/ROCm/CUDA runtime error
+    if (
+      attempt.outcome === 'error' &&
+      hasVerifiedGpu &&
+      isRocmRuntimeFailure(attempt.tail, attempt.code, attempt.signal)
+    ) {
+      await fs.rm(params.tempDir, { recursive: true, force: true }).catch(() => {});
+      await fs.mkdir(params.tempDir, { recursive: true });
+      finalUseGpu = false;
+      finalConservativeGpu = false;
+      finalFallbackReason = `GPU runtime error (${attempt.errorMsg?.slice(0, 80) || 'ROCm/CUDA failure'}) — fell back to CPU`;
+      attempt = await runTier(true, false, finalFallbackReason);
+    }
+
+    const totalElapsedMs = Date.now() - jobStartedAt;
+    const diagnostics = makeLiveDiagnostics(
+      finalUseGpu,
+      finalConservativeGpu,
+      attempt.warmWorkerReused,
+      finalFallbackReason,
+      totalElapsedMs,
+      attempt.modelLoadMs,
+      attempt.inferenceMs
+    );
+    this.lastDiagnostics = diagnostics;
+    console.info(formatDiagnosticsLogLine(params.jobKind, diagnostics));
+
+    return {
+      outcome: attempt.outcome,
+      errorMsg: attempt.errorMsg,
+      diagnostics,
+    };
   }
 
   public async separateTrack(
@@ -1865,6 +3197,7 @@ class AiStemsManager {
     if (!(await fileExists(paths.venvPython)) || !(await fileExists(paths.venvSeparator))) {
       const errState: StemsJobProgress = {
         trackId: payload.trackId,
+        jobKind: 'separate',
         status: 'error',
         pct: 0,
         stage: 'AI engine not installed',
@@ -1878,6 +3211,7 @@ class AiStemsManager {
     if (!(await fileExists(resolvedInput))) {
       const errState: StemsJobProgress = {
         trackId: payload.trackId,
+        jobKind: 'separate',
         status: 'error',
         pct: 0,
         stage: 'Audio file not found',
@@ -1888,19 +3222,11 @@ class AiStemsManager {
       return errState;
     }
 
-    // Cancel previous background separation if user switched track separation
-    if (this.activeJob) {
-      this.cancelSeparation();
-      await new Promise((r) => setTimeout(r, 250));
-    }
+    // Preempt any running background separation cleanly and wait for actual teardown
+    await this.preemptActiveJob();
 
     const gpu = await this.detectGpu();
     const torchProbe = await this.probeTorchGpu(gpu);
-    const hasVerifiedGpu = torchProbe.active && (gpu.backend === 'rocm' || gpu.backend === 'cuda');
-    const workerGpu = {
-      backend: gpu.backend,
-      amdHsaOverride: torchProbe.effectiveHsaOverride ?? gpu.amdHsaOverride,
-    };
     const trackHash = computeStemTrackHash(
       resolvedInput,
       payload.fileSize,
@@ -1912,245 +3238,62 @@ class AiStemsManager {
     const tempDir = path.join(paths.cacheDir, `.tmp-${trackHash}-${Date.now()}`);
     await fs.mkdir(paths.modelsDir, { recursive: true });
     await fs.mkdir(tempDir, { recursive: true });
-
-    const baseArgs = [
-      resolvedInput,
-      '--model_filename',
-      modelFilename,
-      '--model_file_dir',
-      paths.modelsDir,
-      '--output_dir',
-      tempDir,
-      '--output_format',
-      'FLAC',
-      '--normalization',
-      '0.9',
-    ];
-
-    // Launch audio-separator CLI via venv Python with Python 3.14 @beartype compatibility shim
-    const sepRunnerScript = [
-      buildBeartypeCompatPrelude(),
-      'import importlib.metadata',
-      'sys.argv = ["audio-separator", *sys.argv[1:]]',
-      '_eps = importlib.metadata.entry_points(group="console_scripts")',
-      '_ep = next((e for e in _eps if e.name == "audio-separator"), None)',
-      'if _ep is not None:',
-      '    _ret = _ep.load()()',
-      '    sys.exit(_ret if isinstance(_ret, int) else 0)',
-      'from audio_separator.utils.cli import main as _cli_main',
-      '_ret = _cli_main()',
-      'sys.exit(_ret if isinstance(_ret, int) else 0)',
-    ].join('\n');
-
-    const runAttempt = (
-      forceCpu: boolean,
-      conservativeGpu = false
-    ): Promise<{
-      outcome: 'ok' | 'cancelled' | 'error';
-      code: number | null;
-      signal: NodeJS.Signals | null;
-      tail: string[];
-      errorMsg?: string;
-    }> => {
-      const useGpu = !forceCpu && hasVerifiedGpu;
-      const env = this.buildWorkerEnv(workerGpu, !useGpu, conservativeGpu);
-      const perfArgs = buildSeparatorPerformanceArgs(activePerfMode, useGpu, conservativeGpu);
-      const attemptArgs = [...baseArgs, ...perfArgs];
-      const deviceTag = useGpu
-        ? gpu.backend === 'rocm'
-          ? 'AMD GPU'
-          : 'CUDA GPU'
-        : 'CPU';
-      const stageTag = `${perfLabel} · ${deviceTag}`;
-      const initialStage = !useGpu
-        ? forceCpu
-          ? `GPU fallback → Separating (${stageTag})...`
-          : `Loading RoFormer (${stageTag})...`
-        : conservativeGpu
-          ? `Retrying RoFormer (${perfLabel} · ${deviceTag} FP32)...`
-          : `Loading RoFormer (${stageTag})...`;
-
-      this.emitJob(sender, {
-        trackId: payload.trackId,
-        status: 'loading-model',
-        pct: 4,
-        stage: initialStage,
-        trackHash,
-        modelFilename,
-        performanceMode: activePerfMode,
-      });
-
-      return new Promise((resolveAttempt) => {
-        const child = spawn(paths.venvPython, ['-c', sepRunnerScript, ...attemptArgs], {
-          shell: false,
-          env,
-          stdio: ['ignore', 'pipe', 'pipe'],
-        });
-        this.activeJob = { trackId: payload.trackId, trackHash, child };
-
-        let currentPct = 4;
-        let currentStage = initialStage;
-        let currentStatus: StemsJobProgress['status'] = 'loading-model';
-        let buffer = '';
-        const tail: string[] = [];
-
-        const heartbeat = setInterval(() => {
-          if (currentStatus === 'loading-model' && currentPct < 14) {
-            currentPct += 1;
-            this.emitJob(sender, {
-              trackId: payload.trackId,
-              status: currentStatus,
-              pct: currentPct,
-              stage: currentStage,
-              trackHash,
-              modelFilename,
-              performanceMode: activePerfMode,
-            });
-          }
-        }, 1400);
-
-        const handleChunk = (chunk: Buffer) => {
-          buffer += chunk.toString('utf8');
-          const parts = buffer.split(/[\r\n]+/);
-          buffer = parts.pop() ?? '';
-          for (const rawLine of parts) {
-            const line = rawLine.trim();
-            if (!line) continue;
-            tail.push(line);
-            if (tail.length > 30) tail.shift();
-
-            const parsed = parseWorkerProgressLine(line);
-            let changed = false;
-
-            if (parsed.stage) {
-              if (parsed.stage.toLowerCase().includes('separat')) {
-                currentStatus = 'separating';
-                currentStage = `Separating (${stageTag})...`;
-              } else if (parsed.stage.toLowerCase().includes('encod')) {
-                currentStatus = 'saving';
-                currentStage = parsed.stage;
-              } else {
-                currentStage = parsed.stage;
-              }
-              changed = true;
-            }
-            if (typeof parsed.pct === 'number') {
-              const mapped =
-                currentStage.toLowerCase().includes('download')
-                  ? Math.min(25, Math.round(5 + parsed.pct * 0.2))
-                  : Math.min(94, Math.round(12 + parsed.pct * 0.82));
-              if (mapped > currentPct) {
-                currentPct = mapped;
-                if (currentStatus === 'loading-model' && mapped >= 14) {
-                  currentStatus = 'separating';
-                  currentStage = `Separating (${stageTag})...`;
-                }
-                changed = true;
-              }
-            }
-
-            if (changed) {
-              this.emitJob(sender, {
-                trackId: payload.trackId,
-                status: currentStatus,
-                pct: currentPct,
-                stage: currentStage,
-                trackHash,
-                modelFilename,
-                performanceMode: activePerfMode,
-              });
-            }
-          }
-        };
-
-        child.stdout?.on('data', handleChunk);
-        child.stderr?.on('data', handleChunk);
-
-        child.on('error', (err) => {
-          clearInterval(heartbeat);
-          if (this.activeJob?.child === child) this.activeJob = null;
-          resolveAttempt({ outcome: 'error', code: null, signal: null, tail, errorMsg: err.message });
-        });
-
-        child.on('close', (code, signal) => {
-          clearInterval(heartbeat);
-          if (this.activeJob?.child === child) this.activeJob = null;
-          if (signal === 'SIGTERM' || signal === 'SIGKILL') {
-            resolveAttempt({ outcome: 'cancelled', code, signal, tail });
-            return;
-          }
-          if (code === 0) {
-            resolveAttempt({ outcome: 'ok', code, signal, tail });
-          } else {
-            resolveAttempt({
-              outcome: 'error',
-              code,
-              signal,
-              tail,
-              errorMsg: tail.slice(-3).join(' | ') || `audio-separator exited with code ${code}`,
-            });
-          }
-        });
-      });
-    };
-
-    // Tier 1: Full GPU speed (FP16 autocast + batching + overlap preset) or fast CPU if GPU isn't active
-    let attempt = await runAttempt(!hasVerifiedGpu, false);
-
-    // Tier 2: Conservative GPU retry (FP32, batch=1, no experimental AOTriton) before ever giving up on GPU
-    if (attempt.outcome === 'error' && hasVerifiedGpu) {
-      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
-      await fs.mkdir(tempDir, { recursive: true });
-      attempt = await runAttempt(false, true);
-    }
-
-    // Tier 3: Safe CPU fallback if conservative GPU still hits a HIP/ROCm/CUDA runtime error
-    if (
-      attempt.outcome === 'error' &&
-      hasVerifiedGpu &&
-      isRocmRuntimeFailure(attempt.tail, attempt.code, attempt.signal)
-    ) {
-      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
-      await fs.mkdir(tempDir, { recursive: true });
-      attempt = await runAttempt(true, false);
-    }
-
-    if (attempt.outcome === 'cancelled') {
-      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
-      const cancelled: StemsJobProgress = {
-        trackId: payload.trackId,
-        status: 'cancelled',
-        pct: 0,
-        stage: 'Cancelled',
-        performanceMode: activePerfMode,
-      };
-      this.emitJob(sender, cancelled);
-      return cancelled;
-    }
-
-    if (attempt.outcome !== 'ok') {
-      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
-      const fail: StemsJobProgress = {
-        trackId: payload.trackId,
-        status: 'error',
-        pct: 0,
-        stage: 'Separation failed',
-        performanceMode: activePerfMode,
-        error: attempt.errorMsg || 'Separation failed',
-      };
-      this.emitJob(sender, fail);
-      return fail;
-    }
+    this.activeTempDirs.add(tempDir);
 
     try {
+      const run = await this.executeSeparationWithFallback({
+        sender,
+        jobKind: 'separate',
+        trackId: payload.trackId,
+        trackHash,
+        inputPath: resolvedInput,
+        tempDir,
+        modelFilename,
+        performanceMode: activePerfMode,
+        inferenceMode: activePerfMode,
+        gpu,
+        torchProbe,
+      });
+
+      if (run.outcome === 'cancelled') {
+        const cancelled: StemsJobProgress = {
+          trackId: payload.trackId,
+          jobKind: 'separate',
+          status: 'cancelled',
+          pct: 0,
+          stage: 'Cancelled',
+          performanceMode: activePerfMode,
+          diagnostics: run.diagnostics,
+        };
+        this.emitJob(sender, cancelled);
+        return cancelled;
+      }
+
+      if (run.outcome !== 'ok') {
+        const fail: StemsJobProgress = {
+          trackId: payload.trackId,
+          jobKind: 'separate',
+          status: 'error',
+          pct: 0,
+          stage: 'Separation failed',
+          performanceMode: activePerfMode,
+          diagnostics: run.diagnostics,
+          error: run.errorMsg || 'Separation failed',
+        };
+        this.emitJob(sender, fail);
+        return fail;
+      }
+
       this.emitJob(sender, {
         trackId: payload.trackId,
+        jobKind: 'separate',
         status: 'saving',
         pct: 96,
         stage: 'Caching isolated stems...',
         trackHash,
         modelFilename,
         performanceMode: activePerfMode,
+        diagnostics: run.diagnostics,
       });
 
       const outFiles = await fs.readdir(tempDir);
@@ -2172,9 +3315,8 @@ class AiStemsManager {
       const vocalsDest = path.join(finalDir, `vocals${vocalExt}`);
       const instDest = path.join(finalDir, `instrumental${instExt}`);
 
-      await fs.rename(path.join(tempDir, vocalFile), vocalsDest);
-      await fs.rename(path.join(tempDir, instFile), instDest);
-      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      await moveFileAtomic(path.join(tempDir, vocalFile), vocalsDest);
+      await moveFileAtomic(path.join(tempDir, instFile), instDest);
 
       const [vStat, iStat] = await Promise.all([fs.stat(vocalsDest), fs.stat(instDest)]);
       const meta: StemCacheMeta = {
@@ -2200,7 +3342,10 @@ class AiStemsManager {
         jobKind: 'separate',
         status: 'ready',
         pct: 100,
-        stage: `Stems Ready (${perfLabel})`,
+        stage:
+          run.diagnostics.device === 'cpu' && run.diagnostics.fallbackReason
+            ? `Stems Ready (${perfLabel} · CPU fallback)`
+            : `Stems Ready (${perfLabel})`,
         cached: false,
         trackHash,
         vocalsPath: vocalsDest,
@@ -2212,11 +3357,11 @@ class AiStemsManager {
         hasDryVocals: false,
         modelFilename,
         performanceMode: activePerfMode,
+        diagnostics: run.diagnostics,
       };
       this.emitJob(sender, ready);
       return ready;
     } catch (err) {
-      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
       const fail: StemsJobProgress = {
         trackId: payload.trackId,
         jobKind: 'separate',
@@ -2224,10 +3369,14 @@ class AiStemsManager {
         pct: 0,
         stage: 'Failed to finalize stems',
         performanceMode: activePerfMode,
+        diagnostics: this.lastDiagnostics,
         error: err instanceof Error ? err.message : String(err),
       };
       this.emitJob(sender, fail);
       return fail;
+    } finally {
+      this.activeTempDirs.delete(tempDir);
+      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
     }
   }
 
@@ -2331,243 +3480,59 @@ class AiStemsManager {
       return errState;
     }
 
-    if (this.activeJob) {
-      this.cancelSeparation();
-      await new Promise((r) => setTimeout(r, 250));
-    }
+    await this.preemptActiveJob();
 
     const gpu = await this.detectGpu();
     const torchProbe = await this.probeTorchGpu(gpu);
-    const hasVerifiedGpu = torchProbe.active && (gpu.backend === 'rocm' || gpu.backend === 'cuda');
-    const workerGpu = {
-      backend: gpu.backend,
-      amdHsaOverride: torchProbe.effectiveHsaOverride ?? gpu.amdHsaOverride,
-    };
-
     const tempDir = path.join(paths.cacheDir, `.tmp-dry-${payload.trackHash}-${Date.now()}`);
     await fs.mkdir(paths.modelsDir, { recursive: true });
     await fs.mkdir(tempDir, { recursive: true });
-
-    const baseArgs = [
-      resolvedVocals,
-      '--model_filename',
-      AI_DEREVERB_MODEL,
-      '--model_file_dir',
-      paths.modelsDir,
-      '--output_dir',
-      tempDir,
-      '--output_format',
-      'FLAC',
-      '--normalization',
-      '0.9',
-    ];
-
-    const sepRunnerScript = [
-      buildBeartypeCompatPrelude(),
-      'import importlib.metadata',
-      'sys.argv = ["audio-separator", *sys.argv[1:]]',
-      '_eps = importlib.metadata.entry_points(group="console_scripts")',
-      '_ep = next((e for e in _eps if e.name == "audio-separator"), None)',
-      'if _ep is not None:',
-      '    _ret = _ep.load()()',
-      '    sys.exit(_ret if isinstance(_ret, int) else 0)',
-      'from audio_separator.utils.cli import main as _cli_main',
-      '_ret = _cli_main()',
-      'sys.exit(_ret if isinstance(_ret, int) else 0)',
-    ].join('\n');
-
-    const runAttempt = (
-      forceCpu: boolean,
-      conservativeGpu = false
-    ): Promise<{
-      outcome: 'ok' | 'cancelled' | 'error';
-      code: number | null;
-      signal: NodeJS.Signals | null;
-      tail: string[];
-      errorMsg?: string;
-    }> => {
-      const useGpu = !forceCpu && hasVerifiedGpu;
-      const env = this.buildWorkerEnv(workerGpu, !useGpu, conservativeGpu);
-      const perfArgs = buildSeparatorPerformanceArgs('fast', useGpu, conservativeGpu);
-      const attemptArgs = [...baseArgs, ...perfArgs];
-      const deviceTag = useGpu
-        ? gpu.backend === 'rocm'
-          ? 'AMD GPU'
-          : 'CUDA GPU'
-        : 'CPU';
-      const initialStage = `AI De-Reverb (${deviceTag})...`;
-
-      this.emitJob(sender, {
-        trackId: payload.trackId,
-        jobKind: 'dereverb',
-        status: 'loading-model',
-        pct: 5,
-        stage: initialStage,
-        trackHash: payload.trackHash,
-        modelFilename: AI_DEREVERB_MODEL,
-        performanceMode: activePerfMode,
-      });
-
-      return new Promise((resolveAttempt) => {
-        const child = spawn(paths.venvPython, ['-c', sepRunnerScript, ...attemptArgs], {
-          shell: false,
-          env,
-          stdio: ['ignore', 'pipe', 'pipe'],
-        });
-        this.activeJob = { trackId: payload.trackId, trackHash: payload.trackHash, child };
-
-        let currentPct = 5;
-        let currentStage = initialStage;
-        let currentStatus: StemsJobProgress['status'] = 'loading-model';
-        let buffer = '';
-        const tail: string[] = [];
-
-        const heartbeat = setInterval(() => {
-          if (currentStatus === 'loading-model' && currentPct < 15) {
-            currentPct += 1;
-            this.emitJob(sender, {
-              trackId: payload.trackId,
-              jobKind: 'dereverb',
-              status: currentStatus,
-              pct: currentPct,
-              stage: currentStage,
-              trackHash: payload.trackHash,
-              modelFilename: AI_DEREVERB_MODEL,
-              performanceMode: activePerfMode,
-            });
-          }
-        }, 1400);
-
-        const handleChunk = (chunk: Buffer) => {
-          buffer += chunk.toString('utf8');
-          const parts = buffer.split(/[\r\n]+/);
-          buffer = parts.pop() ?? '';
-          for (const rawLine of parts) {
-            const line = rawLine.trim();
-            if (!line) continue;
-            tail.push(line);
-            if (tail.length > 30) tail.shift();
-
-            const parsed = parseWorkerProgressLine(line);
-            let changed = false;
-            if (parsed.stage) {
-              if (parsed.stage.toLowerCase().includes('download')) {
-                currentStage = 'Downloading AI De-Reverb model...';
-              } else if (parsed.stage.toLowerCase().includes('encod')) {
-                currentStatus = 'saving';
-                currentStage = 'Saving dry vocals...';
-              } else {
-                currentStatus = 'separating';
-                currentStage = `AI De-Reverb (${deviceTag})...`;
-              }
-              changed = true;
-            }
-            if (typeof parsed.pct === 'number') {
-              const mapped = currentStage.toLowerCase().includes('download')
-                ? Math.min(28, Math.round(5 + parsed.pct * 0.23))
-                : Math.min(94, Math.round(14 + parsed.pct * 0.8));
-              if (mapped > currentPct) {
-                currentPct = mapped;
-                if (currentStatus === 'loading-model' && mapped >= 14) {
-                  currentStatus = 'separating';
-                  currentStage = `AI De-Reverb (${deviceTag})...`;
-                }
-                changed = true;
-              }
-            }
-
-            if (changed) {
-              this.emitJob(sender, {
-                trackId: payload.trackId,
-                jobKind: 'dereverb',
-                status: currentStatus,
-                pct: currentPct,
-                stage: currentStage,
-                trackHash: payload.trackHash,
-                modelFilename: AI_DEREVERB_MODEL,
-                performanceMode: activePerfMode,
-              });
-            }
-          }
-        };
-
-        child.stdout?.on('data', handleChunk);
-        child.stderr?.on('data', handleChunk);
-
-        child.on('error', (err) => {
-          clearInterval(heartbeat);
-          if (this.activeJob?.child === child) this.activeJob = null;
-          resolveAttempt({ outcome: 'error', code: null, signal: null, tail, errorMsg: err.message });
-        });
-
-        child.on('close', (code, signal) => {
-          clearInterval(heartbeat);
-          if (this.activeJob?.child === child) this.activeJob = null;
-          if (signal === 'SIGTERM' || signal === 'SIGKILL') {
-            resolveAttempt({ outcome: 'cancelled', code, signal, tail });
-            return;
-          }
-          if (code === 0) {
-            resolveAttempt({ outcome: 'ok', code, signal, tail });
-          } else {
-            resolveAttempt({
-              outcome: 'error',
-              code,
-              signal,
-              tail,
-              errorMsg: tail.slice(-3).join(' | ') || `AI De-Reverb exited with code ${code}`,
-            });
-          }
-        });
-      });
-    };
-
-    let attempt = await runAttempt(!hasVerifiedGpu, false);
-    if (attempt.outcome === 'error' && hasVerifiedGpu) {
-      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
-      await fs.mkdir(tempDir, { recursive: true });
-      attempt = await runAttempt(false, true);
-    }
-    if (
-      attempt.outcome === 'error' &&
-      hasVerifiedGpu &&
-      isRocmRuntimeFailure(attempt.tail, attempt.code, attempt.signal)
-    ) {
-      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
-      await fs.mkdir(tempDir, { recursive: true });
-      attempt = await runAttempt(true, false);
-    }
-
-    if (attempt.outcome === 'cancelled') {
-      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
-      const cancelled: StemsJobProgress = {
-        trackId: payload.trackId,
-        jobKind: 'dereverb',
-        status: 'cancelled',
-        pct: 0,
-        stage: 'AI De-Reverb cancelled',
-        performanceMode: activePerfMode,
-      };
-      this.emitJob(sender, cancelled);
-      return cancelled;
-    }
-
-    if (attempt.outcome !== 'ok') {
-      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
-      const fail: StemsJobProgress = {
-        trackId: payload.trackId,
-        jobKind: 'dereverb',
-        status: 'error',
-        pct: 0,
-        stage: 'AI De-Reverb failed',
-        performanceMode: activePerfMode,
-        error: attempt.errorMsg || 'AI De-Reverb failed',
-      };
-      this.emitJob(sender, fail);
-      return fail;
-    }
+    this.activeTempDirs.add(tempDir);
 
     try {
+      const run = await this.executeSeparationWithFallback({
+        sender,
+        jobKind: 'dereverb',
+        trackId: payload.trackId,
+        trackHash: payload.trackHash,
+        inputPath: resolvedVocals,
+        tempDir,
+        modelFilename: AI_DEREVERB_MODEL,
+        performanceMode: activePerfMode,
+        inferenceMode: 'fast',
+        gpu,
+        torchProbe,
+      });
+
+      if (run.outcome === 'cancelled') {
+        const cancelled: StemsJobProgress = {
+          trackId: payload.trackId,
+          jobKind: 'dereverb',
+          status: 'cancelled',
+          pct: 0,
+          stage: 'AI De-Reverb cancelled',
+          performanceMode: activePerfMode,
+          diagnostics: run.diagnostics,
+        };
+        this.emitJob(sender, cancelled);
+        return cancelled;
+      }
+
+      if (run.outcome !== 'ok') {
+        const fail: StemsJobProgress = {
+          trackId: payload.trackId,
+          jobKind: 'dereverb',
+          status: 'error',
+          pct: 0,
+          stage: 'AI De-Reverb failed',
+          performanceMode: activePerfMode,
+          diagnostics: run.diagnostics,
+          error: run.errorMsg || 'AI De-Reverb failed',
+        };
+        this.emitJob(sender, fail);
+        return fail;
+      }
+
       const outFiles = await fs.readdir(tempDir);
       const audioFiles = outFiles.filter((f) => /\.(flac|wav|mp3|ogg)$/i.test(f));
       const dryFile =
@@ -2582,8 +3547,7 @@ class AiStemsManager {
       const dryExt = path.extname(dryFile).toLowerCase() || '.flac';
       const dryDest = path.join(entryDir, `vocals_dry${dryExt}`);
       await fs.rm(dryDest, { force: true }).catch(() => {});
-      await fs.rename(path.join(tempDir, dryFile), dryDest);
-      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      await moveFileAtomic(path.join(tempDir, dryFile), dryDest);
 
       // Update meta.json with dryVocalsFile and refreshed totalBytes
       const metaPath = path.join(entryDir, 'meta.json');
@@ -2608,7 +3572,8 @@ class AiStemsManager {
           trackTitle: parsed.trackTitle,
           trackArtist: parsed.trackArtist,
           vocalsFile: parsed.vocalsFile ?? path.basename(resolvedVocals),
-          instrumentalFile: parsed.instrumentalFile ?? (instrumentalPath ? path.basename(instrumentalPath) : 'instrumental.flac'),
+          instrumentalFile:
+            parsed.instrumentalFile ?? (instrumentalPath ? path.basename(instrumentalPath) : 'instrumental.flac'),
           dryVocalsFile: path.basename(dryDest),
           createdAt: parsed.createdAt ?? Date.now(),
           lastAccessedAt: Date.now(),
@@ -2626,7 +3591,10 @@ class AiStemsManager {
         jobKind: 'dereverb',
         status: 'ready',
         pct: 100,
-        stage: 'AI De-Reverb ready',
+        stage:
+          run.diagnostics.device === 'cpu' && run.diagnostics.fallbackReason
+            ? 'AI De-Reverb ready (CPU fallback)'
+            : 'AI De-Reverb ready',
         cached: false,
         trackHash: payload.trackHash,
         vocalsPath: resolvedVocals,
@@ -2638,11 +3606,11 @@ class AiStemsManager {
         hasDryVocals: true,
         modelFilename: AI_DEREVERB_MODEL,
         performanceMode: activePerfMode,
+        diagnostics: run.diagnostics,
       };
       this.emitJob(sender, ready);
       return ready;
     } catch (err) {
-      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
       const fail: StemsJobProgress = {
         trackId: payload.trackId,
         jobKind: 'dereverb',
@@ -2650,10 +3618,14 @@ class AiStemsManager {
         pct: 0,
         stage: 'Failed to save AI De-Reverb output',
         performanceMode: activePerfMode,
+        diagnostics: this.lastDiagnostics,
         error: err instanceof Error ? err.message : String(err),
       };
       this.emitJob(sender, fail);
       return fail;
+    } finally {
+      this.activeTempDirs.delete(tempDir);
+      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
     }
   }
 }
