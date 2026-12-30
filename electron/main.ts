@@ -10,10 +10,12 @@ import {
   setAllowedLibraryRoots,
   allowExtraAudioFile,
   encodeVaultAudioUrl,
+  isPathAllowed,
 } from './protocol.js';
 import {
   setStorageRootDir,
   getVaultDbPath,
+  getLyricsDir,
   ensureAppDirs,
   readJsonStore,
   writeJsonStore,
@@ -33,6 +35,11 @@ import { DiscordRpcClient } from './discordRpc.js';
 import { collectMemoryStats, performMemorySweep } from './memorySweeper.js';
 import { getWaveformSample, saveComputedWaveformPeaks } from './waveformHelper.js';
 import { aiStemsManager, getAiStemsPaths, measureTrackLoudness } from './aiStems.js';
+import {
+  exportStemZipPack,
+  sanitizeZipSegment,
+  validateStemFileInRoot,
+} from './stemZipExporter.js';
 import { LibraryFolderWatcher } from './folderWatcher.js';
 import type {
   AudioExportFormat,
@@ -43,6 +50,8 @@ import type {
   DiscordStatePayload,
   M3u8ExportInput,
   MprisStatePayload,
+  StemZipExportPayload,
+  StemZipExportResult,
 } from './types.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -992,6 +1001,70 @@ function registerIpcHandlers(): void {
     await fs.copyFile(resolvedSrc, res.filePath);
     return res.filePath;
   });
+
+  ipcMain.handle(
+    'stems:exportZip',
+    async (_e, payload: StemZipExportPayload): Promise<StemZipExportResult> => {
+      if (
+        !payload ||
+        typeof payload !== 'object' ||
+        typeof payload.vocalsPath !== 'string' ||
+        typeof payload.instrumentalPath !== 'string'
+      ) {
+        throw new Error('Invalid stem ZIP export payload.');
+      }
+
+      const cacheRoot = getAiStemsPaths().cacheDir;
+      // Validate required stems canonically before opening the Save dialog
+      await validateStemFileInRoot(payload.vocalsPath, cacheRoot);
+      await validateStemFileInRoot(payload.instrumentalPath, cacheRoot);
+
+      const safeTitle = sanitizeZipSegment(payload.trackTitle || '999 Vault Track', '999 Vault Track');
+      const defaultPath = `${safeTitle} - Stems.zip`;
+      const res = await dialog.showSaveDialog({
+        title: 'Export AI Stems Pack (.zip)',
+        defaultPath,
+        filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
+      });
+      if (res.canceled || !res.filePath) {
+        return {
+          cancelled: true,
+          filePath: null,
+          fileCount: 0,
+          totalBytes: 0,
+          includedFiles: [],
+          includedDryVocals: false,
+          includedLyrics: false,
+        };
+      }
+
+      const destZipPath = res.filePath.toLowerCase().endsWith('.zip')
+        ? res.filePath
+        : `${res.filePath}.zip`;
+      const written = await exportStemZipPack({
+        destZipPath,
+        stemsCacheRoot: cacheRoot,
+        lyricsDir: getLyricsDir(),
+        isAllowedLibraryPath: isPathAllowed,
+        trackId: typeof payload.trackId === 'string' ? payload.trackId : '',
+        trackTitle: typeof payload.trackTitle === 'string' ? payload.trackTitle : '999 Vault Track',
+        trackArtist: payload.trackArtist ?? null,
+        eraName: payload.eraName ?? null,
+        bpm: payload.bpm ?? null,
+        musicalKey: payload.musicalKey ?? null,
+        performanceMode: payload.performanceMode ?? null,
+        vocalsPath: payload.vocalsPath,
+        instrumentalPath: payload.instrumentalPath,
+        dryVocalsPath: payload.dryVocalsPath ?? null,
+        sidecarLrcPath: payload.sidecarLrcPath ?? null,
+      });
+
+      return {
+        cancelled: false,
+        ...written,
+      };
+    }
+  );
 }
 
 // Single-instance lock

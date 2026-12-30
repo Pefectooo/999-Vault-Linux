@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-30
+
+### Added
+- **Wave 1 — AI Vocal Isolator `.zip` Stem Pack Export (`electron/stemZipExporter.ts`, `electron/main.ts`, `electron/preload.ts`, `src/utils/vaultBridge.ts`, `src/stores/useStemsStore.ts`, `src/components/VocalIsolatorControl.tsx`, `src/components/StemsVaultView.tsx`)**: Added a zero-dependency pure-Node streaming **STORE-mode (`method 0`) + IEEE CRC-32 + UTF-8 (`0x0800`)** atomic `.zip` packer exposed via `stems:exportZip` with canonical `realpath` checks (strictly read-only against `~/.cache/999-vault/stems/` and `lyrics/`), Zip-Slip filename sanitization, optional `vocals_dry.flac` / companion `.lrc` inclusion, `README.txt` manifest, `Packing…` UI state, and `stemZipExports` telemetry.
+- **Wave 1 — Trophy Room Expansion (`206` → `294` Achievements) (`src/utils/achievements.ts`, `src/stores/useXpStore.ts`, `src/types/index.ts`, `src/components/StatsView.tsx`, `src/components/HomeCollectorStrip.tsx`, `src/components/ProgressionHudOverlay.tsx`, `src/components/WrappedCardModal.tsx`)**: Added **88 new unique achievements** (`41` chained across 10 new multi-tier progression chains + `47` standalone/secret milestones; `maxPoints` `25,445` → `33,345`, `48` total secrets, `73` chained) wired strictly to real tracked state/events (`stemZipExports`, cached stems/dry vocals, notes, custom/alt covers, playlists, active days, unique tracks, weekly bosses, quests, multi-version groups, eras, BPM/Key, chapters/cues/snippets). Preserved all `206` existing achievement IDs, absolute `VAULT_RANKS` division thresholds, and VelocityCut-read `vault-db.json` / stems cache structure intact.
+- **Wave 1 Tracking (`WAVE_STATUS.md`)**: Added root `WAVE_STATUS.md` tracking Update Wave 1 (`COMPLETED`) alongside planned Waves 2–3.
+
+### Changed
+- **Wave 1 — Fullscreen Karaoke Layout Cleanup (`src/components/KaraokeViewer.tsx`)**: Removed the duplicate `S+R` pill from the left metadata card (keeping `Like` + `Covers` in an equal 2-column `grid-cols-2` row and preserving `SlowedReverbControl` exclusively in the top-right toolbar) and docked the `Style` drawer flush against the right edge of the fullscreen viewport outside the `max-w-[1440px]` wrapper.
+
+### Fixed
+- **Wave 1 — Stale Trophy Room Counts (`src/components/StatsView.tsx`, `src/components/HomeCollectorStrip.tsx`)**: Replaced hardcoded `"Search 136 trophies..."` placeholder and `"206 trophies"` copy with dynamic `achievementSummary.total` / `totalTrophiesCount` values, and raised `seenUnlockedAchievementIds` cap from `400` to `600` in `src/stores/useXpStore.ts`.
+
+## [1.1.0] - 2026-12-29
+
 ### Added
 - Root engineering documentation: `CODEBASE_MAP.md`, `CHANGELOG.md`, and `AGENTS.md`.
 - **Interactive Vault Constellation Map**: Pan-and-zoom SVG Era & Producer constellation (`src/components/VaultMapView.tsx`, `src/utils/vaultConstellation.ts`) with 12 Era stars, orbiting Producer satellites, 4 status lenses (`All Archive`, `Owned`, `Missing`, `Unsurfaced Grails`), `Constellation | Grid` toggle, and direct **Play Era / Producer** and **Play Unheard** actions.

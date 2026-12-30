@@ -151,8 +151,6 @@ export const KaraokeViewer: React.FC = () => {
   const deleteChapter = useLibraryStore((s) => s.deleteChapter);
   const openCoverPicker = useUIStore((s) => s.openCoverPicker);
   const openLyricsSync = useUIStore((s) => s.openLyricsSync);
-  const slowedReverb = usePlayerStore((s) => s.slowedReverb);
-  const toggleSlowedReverb = usePlayerStore((s) => s.toggleSlowedReverb);
   const geniusToken = useSettingsStore((s) => s.geniusToken);
 
   const enrichment = useTrackEnrichment(karaokeOpen ? track : null);
@@ -962,11 +960,16 @@ export const KaraokeViewer: React.FC = () => {
         </div>
       </div>
 
-      {/* Main Centered 2-Column Body (Balanced Cover + Dominant Lyrics) */}
-      <div className="relative z-10 flex-1 min-h-0 flex justify-center overflow-hidden">
+      {/* Main Full-Bleed Flex Layout: Centered Workspace + Flush Right-Docked Style Drawer */}
+      <div className="relative z-10 flex-1 min-h-0 flex w-full overflow-hidden">
+        <div className="flex-1 min-w-0 flex justify-center overflow-hidden">
         <div className="w-full max-w-[1440px] flex min-h-0 overflow-hidden">
         {/* LEFT COLUMN: Centered Framed Cover w/ Back-Glow Halo + Metadata */}
-        <aside className="hidden lg:flex w-[360px] xl:w-[410px] shrink-0 flex-col justify-between p-7 xl:p-8 pb-6 overflow-y-auto no-scrollbar">
+        <aside
+          className={`hidden lg:flex shrink-0 flex-col justify-between p-7 xl:p-8 pb-6 overflow-y-auto no-scrollbar transition-[width] duration-200 ${
+            customizeOpen ? 'w-[316px] xl:w-[376px]' : 'w-[360px] xl:w-[410px]'
+          }`}
+        >
           <div className="space-y-5 flex flex-col">
             <div className={`relative mx-auto w-full ${fsCoverMaxClass}`}>
               <div
@@ -1139,13 +1142,14 @@ export const KaraokeViewer: React.FC = () => {
               </div>
             )}
 
-            {/* 3. Quick Action Pills */}
+            {/* 3. Quick Action Pills (S+R lives exclusively in the top-right fullscreen toolbar) */}
             {track && (
-              <div className="flex items-center gap-1.5">
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => toggleFavorite(track.id)}
-                  className={`flex-1 flex items-center justify-center gap-1.5 py-2 rounded-xl border text-[11px] font-semibold transition ${
+                  aria-label={track.isFavorite ? 'Unlike track' : 'Like track'}
+                  className={`flex items-center justify-center gap-1.5 py-2 rounded-xl border text-[11px] font-semibold transition ${
                     track.isFavorite
                       ? 'bg-rose-500/20 border-rose-400/40 text-rose-300'
                       : 'bg-white/[0.05] hover:bg-white/[0.1] border-white/10 text-white/80'
@@ -1156,20 +1160,9 @@ export const KaraokeViewer: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => toggleSlowedReverb()}
-                  className={`flex-1 flex items-center justify-center gap-1 py-2 rounded-xl border text-[11px] font-semibold transition ${
-                    slowedReverb.enabled
-                      ? 'border-[var(--karaoke-accent)]/60 bg-white/[0.12] text-white'
-                      : 'bg-white/[0.05] hover:bg-white/[0.1] border-white/10 text-white/80'
-                  }`}
-                  style={slowedReverb.enabled ? { color: 'var(--karaoke-accent)' } : undefined}
-                >
-                  <span>S+R {slowedReverb.enabled ? `${slowedReverb.speed.toFixed(2)}x` : 'Off'}</span>
-                </button>
-                <button
-                  type="button"
                   onClick={() => openCoverPicker(track.id)}
-                  className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-[11px] font-semibold text-white/80 transition"
+                  aria-label="Choose track cover art"
+                  className="flex items-center justify-center gap-1.5 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-[11px] font-semibold text-white/80 transition"
                 >
                   <ImageIcon size={12.5} />
                   <span>Covers</span>
@@ -2524,14 +2517,18 @@ export const KaraokeViewer: React.FC = () => {
             </div>
           )}
         </div>
+        </div>
+        </div>
 
-        {/* Live Full Karaoke Studio Style Drawer */}
+        {/* Live Full Karaoke Studio Style Drawer — docked flush to right edge */}
         {customizeOpen && (
-          <aside className="vault-glass w-[340px] shrink-0 border-l border-white/10 overflow-y-auto p-4 pb-6 animate-pop-in">
+          <aside
+            aria-label="Karaoke Style Panel"
+            className="vault-glass w-[320px] xl:w-[348px] shrink-0 h-full border-l border-white/10 overflow-y-auto p-4 pb-8 animate-pop-in"
+          >
             <KaraokeStudioControls compact />
           </aside>
         )}
-        </div>
       </div>
 
       {/* Non-overlapping Fullscreen Player Dock (syncs with all 7 dock styles & perfectly centered transport/playbar) */}

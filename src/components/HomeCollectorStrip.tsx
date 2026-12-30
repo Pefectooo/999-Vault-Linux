@@ -15,6 +15,8 @@ import { useStatsStore } from '../stores/useStatsStore';
 import { usePlaylistStore } from '../stores/usePlaylistStore';
 import { useGamesStore } from '../stores/useGamesStore';
 import { useXpStore } from '../stores/useXpStore';
+import { useStemsStore } from '../stores/useStemsStore';
+import { useRadioStore } from '../stores/useRadioStore';
 import { useUIStore } from '../stores/useUIStore';
 import {
   computeDailyGoalProgress,
@@ -73,9 +75,13 @@ export const HomeCollectorStrip: React.FC = () => {
   const barFinderJumps = useXpStore((s) => s.barFinderJumps);
   const ambientMinutes = useXpStore((s) => s.ambientMinutes);
   const ambientSessionsStarted = useXpStore((s) => s.ambientSessionsStarted);
+  const stemZipExports = useXpStore((s) => s.stemZipExports ?? 0);
   const xpResetBaseline = useXpStore((s) => s.xpResetBaseline ?? 0);
   const progressionResetAt = useXpStore((s) => s.progressionResetAt ?? null);
   const claimQuest = useXpStore((s) => s.claimQuest);
+  const stemsCacheEntries = useStemsStore((s) => s.cacheEntries);
+  const stemsReadyByTrackId = useStemsStore((s) => s.readyByTrackId);
+  const customRadioCount = useRadioStore((s) => s.customStations.length);
 
   const setActiveView = useUIStore((s) => s.setActiveView);
   const pushToast = useUIStore((s) => s.pushToast);
@@ -94,7 +100,7 @@ export const HomeCollectorStrip: React.FC = () => {
     [customMixtapes]
   );
 
-  const xpSummary = useMemo(() => {
+  const { xpSummary, totalTrophiesCount } = useMemo(() => {
     const eraMasteryList = computeEraMasteryList({
       tracks,
       eraSeconds,
@@ -153,36 +159,52 @@ export const HomeCollectorStrip: React.FC = () => {
         bingoBlackoutWeeksCount: bingoBlackoutWeeks.length,
         dailyGrailsCompletedCount,
         perkRanksInvested: perkMods.totalRanksInvested,
+        stemZipExports,
+        cachedStemsCount: new Set([
+          ...stemsCacheEntries.map((e) => e.trackHash),
+          ...Object.values(stemsReadyByTrackId).map((e) => e.trackHash),
+        ]).size,
+        cachedDryStemsCount: new Set([
+          ...stemsCacheEntries.filter((e) => e.hasDryVocals).map((e) => e.trackHash),
+          ...Object.values(stemsReadyByTrackId)
+            .filter((e) => e.hasDryVocals)
+            .map((e) => e.trackHash),
+        ]).size,
+        claimedBossWeeksCount: Object.keys(claimedBossWeeks).length,
+        customRadiosCount: customRadioCount,
       }
     );
     const achSummary = summarizeVaultAchievements(achievements);
-    return computeUnifiedXpSummary({
-      stats: { totalSeconds, totalPlays, dailyActivity },
-      tracks,
-      playlists,
-      gameStats,
-      dailyRecords,
-      achievementsEarnedPoints: achSummary.earnedPoints,
-      dailyGoalMinutes,
-      claimedQuestIds,
-      savedQuotesCount: savedQuotes.length,
-      arenaStats,
-      savedTournamentsCount: savedTournaments.length,
-      savedTierListsCount: savedTierLists.length,
-      bonusBoosterXp,
-      prestigeLevel,
-      shieldedDates: streakShieldDates,
-      claimedBingoLines,
-      claimedBossWeeks,
-      bingoBlackoutWeeksCount: bingoBlackoutWeeks.length,
-      dailyGrailsCompletedCount,
-      customMixtapesCount: customMixtapes.length,
-      mixtapeCoverExports,
-      barFinderJumps,
-      ambientMinutes,
-      perkRanks,
-      xpResetBaseline,
-    });
+    return {
+      totalTrophiesCount: achSummary.total,
+      xpSummary: computeUnifiedXpSummary({
+        stats: { totalSeconds, totalPlays, dailyActivity },
+        tracks,
+        playlists,
+        gameStats,
+        dailyRecords,
+        achievementsEarnedPoints: achSummary.earnedPoints,
+        dailyGoalMinutes,
+        claimedQuestIds,
+        savedQuotesCount: savedQuotes.length,
+        arenaStats,
+        savedTournamentsCount: savedTournaments.length,
+        savedTierListsCount: savedTierLists.length,
+        bonusBoosterXp,
+        prestigeLevel,
+        shieldedDates: streakShieldDates,
+        claimedBingoLines,
+        claimedBossWeeks,
+        bingoBlackoutWeeksCount: bingoBlackoutWeeks.length,
+        dailyGrailsCompletedCount,
+        customMixtapesCount: customMixtapes.length,
+        mixtapeCoverExports,
+        barFinderJumps,
+        ambientMinutes,
+        perkRanks,
+        xpResetBaseline,
+      }),
+    };
   }, [
     tracks,
     playlists,
@@ -225,6 +247,10 @@ export const HomeCollectorStrip: React.FC = () => {
     barFinderJumps,
     ambientMinutes,
     ambientSessionsStarted,
+    stemZipExports,
+    stemsCacheEntries,
+    stemsReadyByTrackId,
+    customRadioCount,
     xpResetBaseline,
   ]);
 
@@ -487,7 +513,7 @@ export const HomeCollectorStrip: React.FC = () => {
           </div>
 
           <div className="mt-3 pt-2.5 border-t border-white/[0.06] flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-            <span>Weekly challenges, Perk Tree &amp; 206 trophies live in Stats &amp; Profile.</span>
+            <span>Weekly challenges, Perk Tree &amp; {totalTrophiesCount} trophies live in Stats &amp; Profile.</span>
             <button
               type="button"
               onClick={() => setActiveView('stats')}

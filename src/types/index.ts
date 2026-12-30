@@ -1504,8 +1504,35 @@ export interface XpProfileData {
   barFinderJumps: number;
   ambientMinutes: number;
   ambientSessionsStarted: number;
+  /** Count of AI Stem .zip packs exported from Vocal Isolator / Stems Vault */
+  stemZipExports?: number;
   /** Passive XP snapshot subtracted after a full Stats & Level reset so level starts cleanly at LVL 1 */
   xpResetBaseline?: number;
   /** Timestamp of last Stats & Progression reset to zero out prior-today quest/quote progress */
   progressionResetAt?: number | null;
 }
+
+export interface StemZipExportPayload {
+  trackId: string;
+  trackTitle: string;
+  trackArtist?: string | null;
+  eraName?: string | null;
+  bpm?: number | null;
+  musicalKey?: string | null;
+  performanceMode?: StemPerformanceMode | null;
+  vocalsPath: string;
+  instrumentalPath: string;
+  dryVocalsPath?: string | null;
+  sidecarLrcPath?: string | null;
+}
+
+export interface StemZipExportResult {
+  cancelled: boolean;
+  filePath: string | null;
+  fileCount: number;
+  totalBytes: number;
+  includedFiles: string[];
+  includedDryVocals: boolean;
+  includedLyrics: boolean;
+}
+

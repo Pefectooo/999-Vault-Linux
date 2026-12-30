@@ -12,6 +12,7 @@
 ├── CODEBASE_MAP.md                   # This architectural map & quick-lookup routing table
 ├── LICENSE                           # Root MIT license file (matches package.json license & author)
 ├── README.md                         # Project documentation, feature overview & Linux install guide
+├── WAVE_STATUS.md                    # Multi-wave roadmap & Wave 1/2/3 completion status
 ├── bun.lock                          # Bun lockfile snapshot (canonical CLI scripts use npm; no package-lock.json)
 ├── index.html                        # Vite SPA HTML entry point, ./icon.svg favicon & Google Fonts stylesheet
 ├── install.sh                        # Linux desktop installer/uninstaller (~/.local/share, ~/.local/bin, .desktop)
@@ -43,6 +44,7 @@
 │   ├── preload.ts                    # Sandboxed contextBridge exposing window.vaultApi
 │   ├── protocol.ts                   # vault-audio:// & vault-media:// custom protocols + path allowlist
 │   ├── scanner.ts                    # Recursive audio metadata scanner (music-metadata) + sidecar .lrc
+│   ├── stemZipExporter.ts            # Pure-Node streaming STORE+CRC32 atomic .zip pack exporter (read-only cache)
 │   ├── storage.ts                    # Atomic vault-db.json persistence, backup/restore & local .lrc search
 │   ├── types.ts                      # Shared Electron main/preload IPC types
 │   └── waveformHelper.ts             # Fast file-byte waveform sampler & disk peak cache helper
@@ -70,8 +72,9 @@
 ## 2. File-by-File Module Index
 
 ### Core Shell, Electron Main & IPC
-- `electron/main.ts` — Electron entry point; creates sandboxed `BrowserWindow` (`webviewTag: true` retained for `SnippetsVault` / `SnippetPlayer` embeds, guarded by `will-attach-webview`) + floating mini-player (`?mode=mini`), registers protocols & all `ipcMain` handlers (including tracked transient `ffmpeg` export processes), hydrates allowed roots/watcher, and runs `before-quit` teardown (`stopActiveExportProcesses`, `aiStemsManager.stopAllWorkers`, `folderWatcher`, MPRIS2, Discord RPC).
-- `electron/preload.ts` — Sandboxed `contextBridge.exposeInMainWorld('vaultApi', ...)` exposing typed renderer API namespaces (`dialogs`, `audio`, `storage`, `backup`, `notifications`, `library`, `lyrics`, `shell`, `api`, `waveform`, `mpris`, `discord`, `memory`, `mini`, `stems`).
+- `electron/main.ts` — Electron entry point; creates sandboxed `BrowserWindow` (`webviewTag: true` retained for `SnippetsVault` / `SnippetPlayer` embeds, guarded by `will-attach-webview`) + floating mini-player (`?mode=mini`), registers protocols & all `ipcMain` handlers (including `stems:exportZip` and tracked transient `ffmpeg` export processes), hydrates allowed roots/watcher, and runs `before-quit` teardown (`stopActiveExportProcesses`, `aiStemsManager.stopAllWorkers`, `folderWatcher`, MPRIS2, Discord RPC).
+- `electron/preload.ts` — Sandboxed `contextBridge.exposeInMainWorld('vaultApi', ...)` exposing typed renderer API namespaces (`dialogs`, `audio`, `storage`, `backup`, `notifications`, `library`, `lyrics`, `shell`, `api`, `waveform`, `mpris`, `discord`, `memory`, `mini`, `stems` incl. `exportZip`).
+- `electron/stemZipExporter.ts` — `crc32Buffer`, `computeFileCrc32AndSize`, `sanitizeZipSegment`, `sanitizeZipEntryPath`, `writeStoreZipAtomic`, `validateStemFileInRoot`, `resolveValidatedLrcPath`, `exportStemZipPack`; zero-dependency pure-Node streaming STORE-mode (`method 0`) + IEEE CRC-32 + UTF-8 (`0x0800`) atomic `.zip` pack writer with canonical `realpath` validation and Zip-Slip protection (read-only against stems & lyrics caches).
 - `electron/protocol.ts` — `registerVaultScheme`, `registerVaultProtocolHandlers`, `setAllowedLibraryRoots`, `allowExtraAudioFile`, `isPathAllowed`, `encodeVaultAudioUrl`, `extractVaultAudioPath`, `getAudioMimeType`; streams local audio via `fs.createReadStream` with HTTP Range (`206`) support (`vault-audio://`), serves cached cover art & allowlisted remote media (`vault-media://`).
 - `electron/storage.ts` — `setStorageRootDir`, `getAppConfigDir`, `getVaultDbPath`, `getLyricsDir`, `getCacheDir`, `ensureAppDirs`, `readJsonStore`, `writeJsonStore`, `exportFullBackup`, `restoreFullBackup`, `readLyricsFile`, `writeLyricsFile`, `deleteLyricsFile`, `listLyricsEntries`, `searchLocalLyricsFiles`; atomic lock-serialized `vault-db.json` persistence and sidecar/vault `.lrc` storage.
 - `electron/diskCache.ts` — `saveCoverBuffer`, `resolveCoverFilePath`, `readApiCache`, `writeApiCache`, `readWaveformCache`, `writeWaveformCache`, `pruneNamespace`, `pruneAllCaches`, `getCacheStats`; LRU-by-atime disk caches (`covers` 200 MB, `api` 50 MB, `waveforms` 20 MB).
@@ -100,10 +103,10 @@
 
 ### AI Stems Engine, ROCm/CUDA Provisioning & Cache
 - `electron/aiStems.ts` — `AVAILABLE_STEM_MODELS` (3 RoFormer models), `DEFAULT_STEM_MODEL`, `AI_DEREVERB_MODEL`, `getAiStemsPaths`, `computeStemTrackHash`, `buildRocmWheelChannels`, `resolveSeparatorInferenceConfig`, `buildSeparatorPerformanceArgs`, `buildWarmWorkerKey`, `shouldReuseWarmWorker`, `buildWarmWorkerScript`, `parseWarmWorkerJsonLine`, `buildExecutionDiagnostics`, `formatDiagnosticsLogLine`, `createJobProgressThrottler`, `parseWorkerProgressLine`, `normalizeAudioSeparatorVersion`, `computeLoudnessGainDb`, `measureTrackLoudness`, `stopAllTransientProcesses`, `aiStemsManager`; manages isolated Python `venv` + `tools-venv` (`uv`), persistent warm stdin-JSON `audio-separator` worker (120s idle VRAM release + CLI fallback), NVIDIA CUDA / AMD ROCm 7.2 (including RDNA 4 `gfx1200`/`gfx1201`), `HSA_OVERRIDE_GFX_VERSION`, Python 3.12 auto-provisioning + Python 3.14 `beartype` prelude, throttled IPC progress, explicit job timeouts, structured execution/CPU-fallback diagnostics, multi-mode stem caching (`fast`/`balanced`/`studio`), AI De-Reverb (`vocals_dry.flac`), tracked transient `ffmpeg` EBU R128 loudness / CLI spawns, and worker/transient process cancellation & teardown.
-- `src/stores/useStemsStore.ts` — `useStemsStore`, `formatPerformanceModeLabel` (`studio` → `Studio Max`, `balanced` → `Balanced`, `fast` → `Fast`), `formatVocalCleanerLevelLabel`; renderer state for AI Stems setup, active separation/de-reverb jobs, sequential batch queue with execution diagnostics, cached stem versions, vocal volume, and live Vocal Cleaner DSP toggles.
+- `src/stores/useStemsStore.ts` — `useStemsStore`, `formatPerformanceModeLabel` (`studio` → `Studio Max`, `balanced` → `Balanced`, `fast` → `Fast`), `formatVocalCleanerLevelLabel`; renderer state for AI Stems setup, active separation/de-reverb jobs, sequential batch queue with execution diagnostics, cached stem versions, vocal volume, live Vocal Cleaner DSP toggles, and `.zip` stem pack export (`exportTrackStemZip`, `exportingZipTrackId`).
 - `src/components/AiStemsSettingsPanel.tsx` — `AiStemsSettingsPanel`; one-click engine setup, model downloader, GPU/CPU status with explicit CPU fallback diagnostics & last-run metrics, performance mode, and stem cache size cap UI inside Settings.
-- `src/components/StemsVaultView.tsx` — `StemsVaultView`; dedicated view listing disk-cached stems, cached modes, De-Reverb status, freed-space deletion, CPU fallback indicators, and batch separation queue.
-- `src/components/VocalIsolatorControl.tsx` — `VocalIsolatorControl`; Player Bar / Karaoke stem mode switcher (`Full Mix` / `Acapella` / `Instrumental`), 0–100% vocal fader, live progress with CPU fallback notices, and Vocal Cleaner DSP controls.
+- `src/components/StemsVaultView.tsx` — `StemsVaultView`; dedicated view listing disk-cached stems, cached modes, De-Reverb status, freed-space deletion, CPU fallback indicators, `ZIP Pack` export, and batch separation queue.
+- `src/components/VocalIsolatorControl.tsx` — `VocalIsolatorControl`; Player Bar / Karaoke stem mode switcher (`Full Mix` / `Acapella` / `Instrumental`), 0–100% vocal fader, live progress with CPU fallback notices, Vocal Cleaner DSP controls, and single-stem + `ZIP Pack` export buttons.
 
 ### Mashup Studio, Clip Maker & 999 Tape Deck
 - `src/audio/MashupEngine.ts` — `MashupEngine`, `DEFAULT_MASHUP_PARAMS`; dual-deck real-time vocal + instrumental Web Audio mixer with pitch/BPM sync, offset alignment, crossfader, and offline rendering.
@@ -122,7 +125,7 @@
 - `src/utils/karaokeTiming.ts` — `prepareKaraokeTimeline`, `evaluateKaraokeFrame`, `CriticallyDampedSpring`, `countSyllables`, `getWordTimingWeight`, `applyMusicalCurve`; word/syllable interpolation, instrumental break detection, and spring physics.
 - `src/utils/sessionEdits.ts` — `isSessionEditTrack`, `shouldShowKaraokeLyrics`, `parseRawLyricsToDraftLines`, `formatLrcTimestamp`, `buildLrcFromTimedLines`; studio session edit karaoke opt-out and LRC Creator timestamp builder.
 - `src/utils/lyricSearch.ts` — `searchLyricsContent`, `searchAllLyricsHits`, `computeLyricConcordance`, `highlightBarQuerySegments`; local + remote lyric search and Bar Finder concordance engine (`phrase`, `all-words`, `rhyme`).
-- `src/components/KaraokeViewer.tsx` — `KaraokeViewer`; fullscreen player & synced karaoke stage with pre-paint `useLayoutEffect` priming, dual-layer cover crossfades, preset themes, offset retiming, and unified dock.
+- `src/components/KaraokeViewer.tsx` — `KaraokeViewer`; fullscreen player & synced karaoke stage with pre-paint `useLayoutEffect` priming, dual-layer cover crossfades, right-edge docked `Style` drawer, balanced `Like` + `Covers` left-card row (single top-bar `S+R`), offset retiming, and unified dock.
 - `src/components/KaraokeLineRenderer.tsx` — `KaraokeLineContent`, `resolveKaraokePalette`, `applyKaraokeLineDomFrame`, `resetKaraokeLineDom`, `stripAdlibs`, `getActiveCardStyles`; zero-re-render flicker-free DOM-driven word/char/fill highlight renderer.
 - `src/components/KaraokeCanvasBackground.tsx` — `KaraokeCanvasBackground`; animated ambient canvas backdrop for fullscreen karaoke.
 - `src/components/KaraokeStudioControls.tsx` — `KaraokeStudioControls`; floating fullscreen studio controls (presets, typography, vocal isolator, FX).
@@ -171,7 +174,7 @@
 - `src/utils/bingoCanvas.ts` — `renderWeeklyBingoCardDataUrl`; renders 1080×1350 shareable PNG poster of the active Weekly 5×5 Bingo board.
 - `src/utils/grailBracketEngine.ts` — `TIER_ORDER` (`S+`, `S`, `A`, `B`, `C`, `D`), `createTournamentBracket`, `pickBracketWinner`, `undoLastBracketPick`; `8 | 16 | 32`-track single-elimination Grail tournament bracket and tier-list state engine.
 - `src/utils/xpEngine.ts` — `MAX_VAULT_LEVEL` (2500), `VAULT_COLLECTOR_RANKS`, `PRESTIGE_MIN_LEVEL`, `MAX_PRESTIGE_LEVEL` (20 / Prestige XX), `DAILY_QUEST_POOL_SIZE` (72), `WEEKLY_QUEST_POOL_SIZE` (51); unified XP engine, non-repeating daily/weekly quests, prestige/perk multipliers, era/producer mastery, and personal records.
-- `src/utils/achievements.ts` — `computeDailyGoalProgress`, `computeVaultAchievements`, `summarizeVaultAchievements`; 200+ collector achievements (including 44 secret achievements) and daily listening goal tracker.
+- `src/utils/achievements.ts` — `computeDailyGoalProgress`, `computeVaultAchievements`, `summarizeVaultAchievements`; 294 collector achievements (48 secret, 73 chained across 18 chains, `33,345` max Trophy Score) and daily listening goal tracker.
 - `src/utils/historyAnalytics.ts` — `groupPlaysIntoSessions`, `computeRangeStats`, `computeActivityHeatmap`, `computeVaultDeepStats`; session grouping, date-range analytics, and activity heatmaps.
 - `src/utils/statsHelpers.ts` — `getLocalDateKey`, `computeListeningStreaks`, `getStreakShieldStatus`, `computeActivitySummary`, `computeListeningClock`, `computeListenerPersona`, `computeSonicAndVaultAnalytics`; streaks, Streak Shield, listening clock, and listener persona engine.
 - `src/utils/statsExport.ts` — `buildTracksStatsCsv`, `buildAchievementsCsv`, `buildVaultStatsJsonExport`, `triggerFileDownload`; CSV/JSON stats exporters.
@@ -192,7 +195,7 @@
 - `src/stores/usePlayerStore.ts` — `usePlayerStore`, `RepeatMode`; active track (`currentTrackId`), authoritative Up Next queue, Spotify-style history, shuffle/repeat, Slowed + Reverb, Studio FX, Auto-Mix, sleep timer, A–B loop, and session resume.
 - `src/stores/usePlaylistStore.ts` — `usePlaylistStore`; manual & Smart Playlists, `.M3U8` import/export, and per-playlist sort preferences.
 - `src/stores/useStatsStore.ts` — `useStatsStore`; verified play history, per-track play counts, total listening seconds, and full stats reset coordination (`resetStats` also resets `useGamesStore` & `useXpStore` progression).
-- `src/stores/useXpStore.ts` — `useXpStore`; XP claims (daily/weekly quests, bingo lines, `claimedBossWeeks`, achievements), Prestige, collector perks, unlockables, custom mixtapes, Grail brackets/tier lists, and saved lyric quotes.
+- `src/stores/useXpStore.ts` — `useXpStore`; XP claims (daily/weekly quests, bingo lines, `claimedBossWeeks`, achievements with `seenUnlockedAchievementIds` cap `600`), Prestige, collector perks, unlockables, custom mixtapes, Grail brackets/tier lists, `stemZipExports` telemetry (`recordStemZipExport`), and saved lyric quotes.
 - `src/stores/useGamesStore.ts` — `useGamesStore`; Vaultle & Vault Arena streaks, round logs, and personal bests.
 - `src/stores/useKaraokeStore.ts` — `useKaraokeStore`; active karaoke preset, typography, per-song sync offsets, and fullscreen karaoke preferences.
 - `src/stores/useEqStore.ts` — `DEFAULT_EQ_CONFIG`, `useEqStore`; 10-band EQ bands, presets, and per-device EQ/volume profiles.
@@ -225,7 +228,7 @@
   - `src/components/games/GameStatsPanel.tsx` — `GameStatsModal`; per-mode win rates, streaks, and guess distribution modal.
   - `src/components/games/SongAutocomplete.tsx` — `SongAutocomplete`; fuzzy song title guess autocomplete input.
   - `src/components/GrailArenaView.tsx` — `GrailArenaView`; 8/16/32-track 1v1 Grail Brackets tournaments & `S+`–`D` Tier Lists.
-  - `src/components/StatsView.tsx` — `StatsView`; listening analytics, activity heatmaps, Wrapped/Passport triggers, and stats reset UI.
+  - `src/components/StatsView.tsx` — `StatsView`; listening analytics, activity heatmaps, dynamic Trophy Room search placeholder (`Search ${total} trophies...`), Wrapped/Passport triggers, and stats reset UI.
   - `src/components/StatsXpHubSections.tsx` — `VaultXpHubSection`, `QuestsChallengesSection`, `TopGrailsShowcaseSection`, `PeriodComparisonsAndRecordsSection`, `SavedLyricQuotesSection`; XP hub & quests sections inside Stats.
   - `src/components/StatsMasteryAndPrestigeSections.tsx` — `ActiveBuffsAndShieldSection`, `PrestigeSeasonalAndPinnedSection`, `EraMasteryGridSection`, `UnlockablesWardrobeSection`, `CollectorPerkTreeSection`, `ProducerMasteryGridSection`; mastery, prestige, perks & wardrobe sections inside Stats.
   - `src/components/PlaylistView.tsx` — `PlaylistView`; manual & Smart Playlist workspace with drag-and-drop ordering and per-playlist sorting.

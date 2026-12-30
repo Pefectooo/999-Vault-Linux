@@ -11,6 +11,7 @@ import {
   Check,
   Plus,
   Wand2,
+  Archive,
 } from 'lucide-react';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
@@ -71,6 +72,8 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
   const setVocalCleaner = useStemsStore((s) => s.setVocalCleaner);
   const dereverbTrack = useStemsStore((s) => s.dereverbTrack);
   const exportTrackStem = useStemsStore((s) => s.exportTrackStem);
+  const exportingZipTrackId = useStemsStore((s) => s.exportingZipTrackId);
+  const exportTrackStemZip = useStemsStore((s) => s.exportTrackStemZip);
 
   const setSettingsTab = useUIStore((s) => s.setSettingsTab);
   const setStudioFxOpen = useUIStore((s) => s.setStudioFxOpen);
@@ -529,28 +532,63 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
         {isRunning && renderProgressBlock()}
 
         {/* Quick Export Isolated Stems */}
-        <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/[0.07]">
-          <button
-            type="button"
-            onClick={() => void exportTrackStem(track, 'vocals', { applyVocalCleaner: vocalCleaner.enabled, format: 'flac' })}
-            className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.11] text-[11px] font-medium text-white/80 hover:text-white transition whitespace-nowrap"
-            title={
-              vocalCleaner.enabled
-                ? `Export cleaned vocals (${formatVocalCleanerLevelLabel(vocalCleaner.level)}) to FLAC/WAV`
-                : 'Export isolated vocals'
-            }
-          >
-            <Download size={11.5} />
-            <span>{vocalCleaner.enabled ? 'Vocals (Clean)' : 'Vocals'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => void exportTrackStem(track, 'instrumental')}
-            className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.11] text-[11px] font-medium text-white/80 hover:text-white transition whitespace-nowrap"
-          >
-            <Music2 size={11.5} />
-            <span>Instrumental</span>
-          </button>
+        <div className="space-y-1.5 pt-1.5 border-t border-white/[0.07]">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              disabled={!activeEntry}
+              onClick={() => void exportTrackStem(track, 'vocals', { applyVocalCleaner: vocalCleaner.enabled, format: 'flac' })}
+              className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.11] text-[11px] font-medium text-white/80 hover:text-white transition whitespace-nowrap disabled:opacity-45"
+              title={
+                vocalCleaner.enabled
+                  ? `Export cleaned vocals (${formatVocalCleanerLevelLabel(vocalCleaner.level)}) to FLAC/WAV`
+                  : 'Export isolated vocals'
+              }
+            >
+              <Download size={11.5} />
+              <span>{vocalCleaner.enabled ? 'Vocals (Clean)' : 'Vocals'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={!activeEntry}
+              onClick={() => void exportTrackStem(track, 'instrumental')}
+              className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.11] text-[11px] font-medium text-white/80 hover:text-white transition whitespace-nowrap disabled:opacity-45"
+            >
+              <Music2 size={11.5} />
+              <span>Instrumental</span>
+            </button>
+          </div>
+          {(() => {
+            const isPacking = exportingZipTrackId === track.id;
+            const hasLrc = Boolean(track.lrcPath || track.hasSyncedLyrics);
+            const contentsSummary = `Vocals + Inst${hasDryVocals ? ' + Dry' : ''}${hasLrc ? ' + .lrc' : ''}`;
+            return (
+              <button
+                type="button"
+                disabled={!activeEntry || isPacking}
+                onClick={() => void exportTrackStemZip(track, currentPerfMode ?? undefined)}
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-white/[0.08] bg-white/[0.04] hover:bg-white/[0.1] text-[11px] font-medium text-white/85 hover:text-white transition disabled:opacity-45 whitespace-nowrap"
+                title={
+                  !activeEntry
+                    ? 'Separate track stems first to export a ZIP pack'
+                    : `Export lossless .zip pack (${contentsSummary} + README.txt)`
+                }
+                aria-label="Export stems ZIP pack"
+              >
+                <span className="flex items-center gap-1.5 shrink-0">
+                  {isPacking ? (
+                    <Loader2 size={11.5} className="animate-spin" style={{ color: 'var(--accent)' }} />
+                  ) : (
+                    <Archive size={11.5} style={{ color: 'var(--accent)' }} />
+                  )}
+                  <span>{isPacking ? 'Packing…' : 'ZIP Pack'}</span>
+                </span>
+                <span className="text-[10px] text-[var(--text-muted)] truncate font-mono">
+                  {contentsSummary}
+                </span>
+              </button>
+            );
+          })()}
         </div>
       </div>
     );

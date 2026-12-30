@@ -5,6 +5,7 @@ import { vaultApi } from '../utils/vaultBridge';
 import { useEqStore } from './useEqStore';
 import { usePlayerStore } from './usePlayerStore';
 import { useUIStore } from './useUIStore';
+import { useXpStore } from './useXpStore';
 import type {
   AudioExportFormat,
   AudioTrack,
@@ -15,6 +16,7 @@ import type {
   StemsExecutionDiagnostics,
   StemsJobProgress,
   StemsSetupProgress,
+  StemZipExportResult,
   VocalCleanerConfig,
   VocalCleanerLevel,
 } from '../types';
@@ -102,6 +104,7 @@ interface StemsState {
   // Background Batch AI Stems Queue
   batchQueue: BatchStemJob[];
   batchRunning: boolean;
+  exportingZipTrackId: string | null;
 
   hydrate: () => Promise<void>;
   refreshStatus: () => Promise<StemsEngineStatus>;
@@ -151,6 +154,10 @@ interface StemsState {
     stemKind: 'vocals' | 'instrumental',
     options?: { applyVocalCleaner?: boolean; format?: AudioExportFormat }
   ) => Promise<string | null>;
+  exportTrackStemZip: (
+    track: AudioTrack,
+    performanceModeOverride?: StemPerformanceMode
+  ) => Promise<StemZipExportResult | null>;
 
   // Batch Queue controls
   enqueueBatchSeparation: (
@@ -354,6 +361,7 @@ export const useStemsStore = create<StemsState>((set, get) => {
 
     batchQueue: [],
     batchRunning: false,
+    exportingZipTrackId: null,
 
     hydrate: async () => {
       try {
@@ -1278,6 +1286,74 @@ export const useStemsStore = create<StemsState>((set, get) => {
         );
       }
       return saved;
+    },
+
+    exportTrackStemZip: async (track, performanceModeOverride) => {
+      const pushToast = useUIStore.getState().pushToast;
+      const state = get();
+      const variantMap = state.variantsByTrackId[track.id];
+      const activeForTrack =
+        state.stemsActive && state.activeTrackId === track.id && state.activePerformanceMode
+          ? variantMap?.[state.activePerformanceMode]
+          : undefined;
+      const requestedVariant = performanceModeOverride ? variantMap?.[performanceModeOverride] : undefined;
+      const entry: StemCacheEntry | null =
+        requestedVariant ??
+        activeForTrack ??
+        state.readyByTrackId[track.id] ??
+        (await get().checkTrackCached(track, performanceModeOverride));
+
+      if (!entry) {
+        pushToast(
+          'Stems Not Ready',
+          'Separate track stems first before exporting a .zip pack.',
+          'warning'
+        );
+        return null;
+      }
+
+      set({ exportingZipTrackId: track.id });
+      try {
+        const res = await vaultApi.stems.exportZip({
+          trackId: track.id,
+          trackTitle: track.title,
+          trackArtist: track.artist,
+          eraName: track.eraName,
+          bpm: track.bpm,
+          musicalKey: track.musicalKey,
+          performanceMode: entry.performanceMode,
+          vocalsPath: entry.vocalsPath,
+          instrumentalPath: entry.instrumentalPath,
+          dryVocalsPath: entry.dryVocalsPath ?? null,
+          sidecarLrcPath: track.lrcPath ?? null,
+        });
+
+        if (res.cancelled || !res.filePath) {
+          return res;
+        }
+
+        useXpStore.getState().recordStemZipExport();
+        const fileName = res.filePath.split(/[/\\]/).pop() || `${track.title} - Stems.zip`;
+        const sizeLabel =
+          res.totalBytes >= 1048576
+            ? `${(res.totalBytes / 1048576).toFixed(1)} MB`
+            : `${Math.max(1, Math.round(res.totalBytes / 1024))} KB`;
+        pushToast(
+          'Exported Stem Pack (.zip)',
+          `Exported ${res.fileCount} files to ${fileName} (${sizeLabel})`,
+          'success'
+        );
+        return res;
+      } catch (err) {
+        pushToast(
+          'ZIP Export Failed',
+          err instanceof Error ? err.message : 'Unable to create stem ZIP archive.',
+          'error'
+        );
+        return null;
+      } finally {
+        set((s) => (s.exportingZipTrackId === track.id ? { exportingZipTrackId: null } : s));
+      }
     },
 
     enqueueBatchSeparation: (tracks, performanceModeOverride) => {

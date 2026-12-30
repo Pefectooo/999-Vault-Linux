@@ -5359,7 +5359,411 @@ describe('Karaoke anti-flicker palette & DOM frame consistency across all modes 
   });
 });
 
+describe('Wave 1: AI Vocal Isolator ZIP Stem Pack Exporter (pure Node STORE + CRC32 + unzip -t)', () => {
+  it('creates a valid Unicode-safe atomic .zip, passes unzip -t, preserves SHA-256 bit-for-bit, omits missing optionals, and blocks Zip-Slip/root escapes', async () => {
+    const fsp = await import('node:fs/promises');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const crypto = await import('node:crypto');
+    const { execFileSync } = await import('node:child_process');
+    const {
+      crc32Buffer,
+      exportStemZipPack,
+      sanitizeZipEntryPath,
+      sanitizeZipSegment,
+      validateStemFileInRoot,
+    } = await import('../../electron/stemZipExporter');
 
+    // Sanity check IEEE CRC-32 standard test vector ("123456789" -> 0xCBF43926)
+    expect(crc32Buffer(Buffer.from('123456789', 'ascii'))).toBe(0xcbf43926);
 
+    // Path traversal & illegal filename sanitization guards
+    expect(() => sanitizeZipEntryPath('../evil.flac')).toThrow();
+    expect(() => sanitizeZipEntryPath('folder/../../evil.flac')).toThrow();
+    expect(() => sanitizeZipEntryPath('/etc/passwd')).toThrow();
+    expect(() => sanitizeZipEntryPath('a\0b.flac')).toThrow();
+    expect(sanitizeZipSegment('Żółć & Gęślą: "Already Dead" / *?<>|')).toBe(
+      'Żółć & Gęślą Already Dead'
+    );
 
+    const sha256 = (buf: Buffer) => crypto.createHash('sha256').update(buf).digest('hex');
+    const tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'vault999-zip-test-'));
+    try {
+      const stemsRoot = path.join(tmpRoot, 'stems');
+      const trackDir = path.join(stemsRoot, 'abc123');
+      const lyricsDir = path.join(tmpRoot, 'lyrics');
+      const outDir = path.join(tmpRoot, 'out');
+      const extractDir = path.join(tmpRoot, 'extract');
+      await fsp.mkdir(trackDir, { recursive: true });
+      await fsp.mkdir(lyricsDir, { recursive: true });
+      await fsp.mkdir(outDir, { recursive: true });
+      await fsp.mkdir(extractDir, { recursive: true });
 
+      const vocalsBytes = Buffer.from('fLaC-VOCALS-DATA-Żółć-' + 'A'.repeat(2048), 'utf8');
+      const instBytes = Buffer.from('fLaC-INSTRUMENTAL-DATA-' + 'B'.repeat(4096), 'utf8');
+      const dryBytes = Buffer.from('fLaC-DRY-VOCALS-DATA-' + 'C'.repeat(1024), 'utf8');
+      const lrcBytes = Buffer.from('[00:05.00]Żółć & Gęślą — test lyric line\n', 'utf8');
+
+      const vocalsPath = path.join(trackDir, 'vocals.flac');
+      const instPath = path.join(trackDir, 'instrumental.flac');
+      const dryPath = path.join(trackDir, 'vocals_dry.flac');
+      const lrcPath = path.join(lyricsDir, 'track-zip-1.lrc');
+      await fsp.writeFile(vocalsPath, vocalsBytes);
+      await fsp.writeFile(instPath, instBytes);
+      await fsp.writeFile(dryPath, dryBytes);
+      await fsp.writeFile(lrcPath, lrcBytes);
+
+      const srcHashesBefore = {
+        vocals: sha256(await fsp.readFile(vocalsPath)),
+        inst: sha256(await fsp.readFile(instPath)),
+        dry: sha256(await fsp.readFile(dryPath)),
+        lrc: sha256(await fsp.readFile(lrcPath)),
+      };
+
+      const zipPath = path.join(outDir, 'pack-full.zip');
+      const res = await exportStemZipPack({
+        destZipPath: zipPath,
+        stemsCacheRoot: stemsRoot,
+        lyricsDir,
+        trackId: 'track-zip-1',
+        trackTitle: "Żółć & Gęślą — 'Already Dead'",
+        trackArtist: 'Juice WRLD',
+        eraName: 'Death Race For Love',
+        bpm: 138,
+        musicalKey: 'C minor',
+        performanceMode: 'studio',
+        vocalsPath,
+        instrumentalPath: instPath,
+        dryVocalsPath: dryPath,
+      });
+
+      expect(res.fileCount).toBe(5);
+      expect(res.includedDryVocals).toBe(true);
+      expect(res.includedLyrics).toBe(true);
+
+      // Zero leftover .tmp files
+      const outFiles = await fsp.readdir(outDir);
+      expect(outFiles.some((f) => f.includes('.tmp'))).toBe(false);
+
+      // Real unzip -t integrity check
+      const unzipTestOutput = execFileSync('unzip', ['-t', zipPath], { encoding: 'utf8' });
+      expect(unzipTestOutput).toContain('No errors detected');
+
+      // Extract and verify exact SHA-256 bit-for-bit byte equality
+      execFileSync('unzip', ['-o', '-q', zipPath, '-d', extractDir]);
+      const innerFolders = await fsp.readdir(extractDir);
+      expect(innerFolders).toHaveLength(1);
+      const packFolder = path.join(extractDir, innerFolders[0]!);
+      const extractedFiles = await fsp.readdir(packFolder);
+      expect(extractedFiles).toHaveLength(5);
+
+      const vocalsEntry = extractedFiles.find((f) => f.includes(' - Vocals (Studio Max).flac'))!;
+      const instEntry = extractedFiles.find((f) => f.includes(' - Instrumental (Studio Max).flac'))!;
+      const dryEntry = extractedFiles.find((f) => f.includes(' - Vocals Dry (RoFormer).flac'))!;
+      const lrcEntry = extractedFiles.find((f) => f.endsWith(' - Lyrics.lrc'))!;
+      const readmeText = await fsp.readFile(path.join(packFolder, 'README.txt'), 'utf8');
+
+      expect(sha256(await fsp.readFile(path.join(packFolder, vocalsEntry)))).toBe(srcHashesBefore.vocals);
+      expect(sha256(await fsp.readFile(path.join(packFolder, instEntry)))).toBe(srcHashesBefore.inst);
+      expect(sha256(await fsp.readFile(path.join(packFolder, dryEntry)))).toBe(srcHashesBefore.dry);
+      expect(sha256(await fsp.readFile(path.join(packFolder, lrcEntry)))).toBe(srcHashesBefore.lrc);
+      expect(readmeText).toContain('999 Vault');
+      expect(readmeText).toContain('Studio Max');
+
+      // Source files untouched (read-only)
+      expect(sha256(await fsp.readFile(vocalsPath))).toBe(srcHashesBefore.vocals);
+      expect(sha256(await fsp.readFile(instPath))).toBe(srcHashesBefore.inst);
+      expect(sha256(await fsp.readFile(dryPath))).toBe(srcHashesBefore.dry);
+      expect(sha256(await fsp.readFile(lrcPath))).toBe(srcHashesBefore.lrc);
+
+      // Missing optional dry vocals and missing .lrc cleanly omitted
+      const minimalZip = path.join(outDir, 'pack-minimal.zip');
+      const minRes = await exportStemZipPack({
+        destZipPath: minimalZip,
+        stemsCacheRoot: stemsRoot,
+        lyricsDir,
+        trackId: 'no-lyrics-track',
+        trackTitle: 'Clean Minimal',
+        performanceMode: 'fast',
+        vocalsPath,
+        instrumentalPath: instPath,
+        dryVocalsPath: path.join(trackDir, 'vocals_dry_missing.flac'),
+      });
+      expect(minRes.fileCount).toBe(3); // vocals + inst + README.txt
+      expect(minRes.includedDryVocals).toBe(false);
+      expect(minRes.includedLyrics).toBe(false);
+      expect(execFileSync('unzip', ['-t', minimalZip], { encoding: 'utf8' })).toContain(
+        'No errors detected'
+      );
+
+      // Missing required vocals fails cleanly with zero leftover .zip / .tmp
+      const failZip = path.join(outDir, 'pack-fail.zip');
+      await expect(
+        exportStemZipPack({
+          destZipPath: failZip,
+          stemsCacheRoot: stemsRoot,
+          lyricsDir,
+          trackId: 'track-fail',
+          trackTitle: 'Broken',
+          vocalsPath: path.join(trackDir, 'does-not-exist.flac'),
+          instrumentalPath: instPath,
+        })
+      ).rejects.toThrow();
+      const afterFail = await fsp.readdir(outDir);
+      expect(afterFail).not.toContain('pack-fail.zip');
+      expect(afterFail.some((f) => f.includes('.tmp'))).toBe(false);
+
+      // Escape outside stems cache root (including symlink) must be rejected
+      const outsideFile = path.join(tmpRoot, 'outside-secret.flac');
+      await fsp.writeFile(outsideFile, Buffer.from('SECRET'));
+      await expect(validateStemFileInRoot(outsideFile, stemsRoot)).rejects.toThrow(
+        /outside stems cache root/i
+      );
+      const symlinkPath = path.join(trackDir, 'escape-link.flac');
+      await fsp.symlink(outsideFile, symlinkPath);
+      await expect(validateStemFileInRoot(symlinkPath, stemsRoot)).rejects.toThrow(
+        /outside stems cache root/i
+      );
+    } finally {
+      await fsp.rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Wave 1: Trophy Room Expansion (206 -> 294), Dynamic Placeholders & Fullscreen Karaoke Layout', () => {
+  it('expands catalog to 294 unique achievements, preserves ALL 206 baseline IDs, keeps chains contiguous, and preserves mock unlocked state', async () => {
+    const BASELINE_206_IDS = [
+      'first-verified-play', 'twenty-five-plays', 'century-club', 'two-fifty-plays', 'five-hundred-plays',
+      'club-999', 'vault-immortal', 'five-thousand-plays', 'first-hour', 'ten-hours',
+      'fifty-hours', 'hundred-hours', 'two-hundred-hours', 'on-repeat-obsessed', 'grail-devotee',
+      'streak-3', 'streak-7', 'streak-14', 'streak-30', 'streak-60',
+      'streak-99', 'daily-goal-first', 'daily-goal-7', 'daily-goal-12', 'night-owl',
+      'early-bird', 'marathon-day', 'weekend-warrior', 'first-crate', 'vault-starter',
+      'curated-vault-200', 'vault-hoarder', 'vault-titan', 'vault-explorer', 'vault-half-sweep',
+      'vault-completionist', 'favorite-curated', 'favorite-centurion', 'playlist-builder', 'unreleased-hunter',
+      'session-freak', 'era-hopper-3', 'era-archivist', 'era-omni', 'gbgr-loyalist',
+      'wod-veteran', 'drfl-racer', 'outsiders-explorer', 'early-roots-999', 'producer-connoisseur',
+      'producer-encyclopedia', 'lossless-starter', 'lossless-purist', 'audiophile-vault', 'first-synced-lrc',
+      'karaoke-ready', 'lyric-librarian', 'studio-curator', 'five-star-critic', 'tough-critic-50',
+      'tag-organizer', 'sonic-mapper', 'quote-card-archivist', 'vaultle-first-win', 'vaultle-ten-wins',
+      'vaultle-twenty-five-wins', 'vaultle-fifty-wins', 'vaultle-grinder-25', 'vaultle-streak-5', 'vaultle-streak-10',
+      'vaultle-all-modes', 'vaultle-points-5k', 'secret-999-minutes', 'secret-witching-hour', 'secret-single-day-obsession',
+      'secret-triple-era-day', 'secret-vaultle-sniper', 'secret-marathon-binge', 'secret-grail-showcase', 'secret-lyric-poet',
+      'secret-quest-grinder', 'secret-lossless-karaoke', 'secret-deep-diver', 'secret-six-hour-odyssey', 'arena-first-run',
+      'arena-10-runs', 'arena-25-runs', 'arena-60-runs', 'arena-150-runs', 'arena-lyric-fill-5',
+      'arena-era-clash-5', 'arena-blitz-500', 'arena-blitz-1500', 'arena-combo-10', 'arena-bracket-1',
+      'arena-bracket-3', 'arena-bracket-10', 'arena-bracket-25', 'arena-bracket-50', 'mastery-era-lvl-5',
+      'mastery-era-lvl-15', 'mastery-era-lvl-25', 'mastery-era-lvl-40', 'mastery-era-lvl-50', 'mastery-3-eras-10',
+      'mastery-6-eras-10', 'mastery-3-eras-25', 'mastery-total-100', 'mastery-prestige-1', 'mastery-prestige-3',
+      'mastery-prestige-10', 'social-quotes-1', 'social-quotes-5', 'social-quotes-15', 'social-quotes-30',
+      'social-quotes-50', 'social-tierlist-1', 'social-tierlist-5', 'social-pinned-6', 'social-passport-1',
+      'social-data-export-1', 'social-overdrive-1', 'social-shield-1', 'secret-arena-trifecta', 'secret-blitz-unbroken',
+      'secret-all-games-grandmaster', 'secret-double-sovereign', 'secret-quest-titan', 'secret-five-star-vault', 'secret-producer-encyclopedia',
+      'secret-weekend-warrior', 'secret-sunrise-devotion', 'secret-vault-marathon-1000-min', 'secret-bracket-and-tier-master', 'secret-shield-veteran',
+      'secret-999-mythic-soul', 'mixtape-first', 'mixtape-3', 'mixtape-8', 'mixtape-15',
+      'mixtape-tracks-30', 'mixtape-tracks-100', 'mixtape-cover-1', 'mixtape-cover-5', 'mixtape-cover-15',
+      'barfinder-search-1', 'barfinder-search-15', 'barfinder-search-50', 'barfinder-jump-1', 'barfinder-jump-15',
+      'barfinder-jump-50', 'ambient-first', 'ambient-30m', 'ambient-180m', 'bingo-line-1',
+      'bingo-line-5', 'bingo-line-15', 'bingo-line-40', 'bingo-blackout-1', 'bingo-blackout-3',
+      'grail-roll-1', 'grail-roll-5', 'grail-roll-15', 'grail-roll-30', 'grail-roll-60',
+      'perk-first', 'perk-5', 'perk-12', 'perk-20', 'perk-maxed',
+      'discovery-plays-2500', 'prod-mastery-lv10', 'prod-mastery-lv25', 'prod-mastery-lv50', 'prod-mastery-lv75',
+      'prod-mastery-lv100', 'prod-roster-3', 'prod-roster-8', 'prod-roster-5-lv25', 'prod-single-100-plays',
+      'era-mastery-lv65', 'era-mastery-lv85', 'era-mastery-lv100', 'level-250', 'level-500',
+      'level-1000', 'level-2500', 'prestige-xv', 'prestige-xx', 'secret-tape-and-cover',
+      'secret-midnight-ambient-rain', 'secret-bar-concordance-master', 'secret-bingo-and-grail', 'secret-producer-triple-fifty', 'secret-era-triple-75',
+      'secret-perk-architect', 'secret-studio-polymath', 'secret-ambient-marathon', 'secret-level-999-club', 'secret-level-1500',
+      'secret-prestige-xii', 'secret-1000-hours', 'secret-5000-plays', 'secret-streak-365', 'secret-mixtape-empire',
+      'secret-999-eternal-crown',
+    ];
+    expect(BASELINE_206_IDS).toHaveLength(206);
+
+    const empty = computeVaultAchievements(
+      {
+        totalSeconds: 0,
+        totalPlays: 0,
+        trackPlays: {},
+        eraSeconds: {},
+        producerPlays: {},
+        statusPlays: {},
+        dailyActivity: {},
+        verifiedPlayLog: [],
+      },
+      []
+    );
+    const summary = summarizeVaultAchievements(empty);
+    expect(empty.length).toBeGreaterThanOrEqual(280);
+    expect(empty.length).toBeLessThanOrEqual(300);
+    expect(summary.total).toBe(empty.length);
+    expect(Number.isNaN(summary.completionPct)).toBe(false);
+
+    // Zero duplicate IDs & all 206 baseline IDs preserved
+    const idSet = new Set<string>();
+    const validRarities = new Set(['common', 'uncommon', 'rare', 'epic', 'legendary', 'mythic']);
+    for (const ach of empty) {
+      expect(idSet.has(ach.id)).toBe(false);
+      idSet.add(ach.id);
+      expect(ach.title.trim().length).toBeGreaterThan(0);
+      expect(ach.description.trim().length).toBeGreaterThan(0);
+      expect(validRarities.has(ach.rarity)).toBe(true);
+      expect(ach.points).toBeGreaterThan(0);
+    }
+    for (const oldId of BASELINE_206_IDS) {
+      expect(idSet.has(oldId)).toBe(true);
+    }
+
+    // All new Wave 1 chains have contiguous 1..chainTotal steps with zero orphaned links
+    const wave1Chains = [
+      'chain-stem-packs', 'chain-stems-lab', 'chain-notes', 'chain-covers', 'chain-playlists',
+      'chain-active-days', 'chain-unique-tracks', 'chain-boss-weeks', 'chain-quests', 'chain-versions',
+    ];
+    for (const cid of wave1Chains) {
+      const steps = empty.filter((a) => a.chainId === cid);
+      expect(steps.length).toBeGreaterThanOrEqual(3);
+      const expectedTotal = steps[0]!.chainTotal!;
+      expect(steps.length).toBe(expectedTotal);
+      expect(steps.map((s) => s.chainStep).sort((a, b) => (a ?? 0) - (b ?? 0))).toEqual(
+        Array.from({ length: expectedTotal }, (_, i) => i + 1)
+      );
+    }
+
+    // Mock populated state with 45+ unlocked achievements & Wave 1 stem ZIP telemetry
+    const mockTracks = Array.from({ length: 12 }, (_, idx) =>
+      makeTrack({
+        id: `wt-${idx}`,
+        title: idx < 3 ? `Song ${idx} (v2)` : `Track ${idx}`,
+        fileName: idx < 3 ? `Song ${idx} (v2).flac` : `Track ${idx}.flac`,
+        eraCode: ['WIL', 'JUTE', 'AFF', 'HIH', 'JW999', 'BDM', 'ND', 'GBGR', 'WOD', 'DRFL', 'OUT', 'POST'][idx],
+        lossless: true,
+        codec: 'FLAC',
+        hasSyncedLyrics: true,
+        autoTaggedAt: Date.now(),
+        customCoverUrl: 'https://example.com/c.jpg',
+        syncOffsetMs: idx === 0 ? 50 : 0,
+        bpm: 140,
+        musicalKey: 'C minor',
+        rating: 5,
+        isFavorite: true,
+        producers: [{ name: `Prod ${idx}` }],
+        timestampNotes: [{ id: `n-${idx}`, timeSec: 12, text: 'note', createdAt: 1 }],
+        chapters: idx < 5 ? [{ id: `ch-${idx}`, timeSec: 20, label: 'Verse', createdAt: 1 }] : [],
+        cuePoints: idx < 2 ? [{ slot: 1, timeSec: 10, label: 'Intro', color: '#f59e0b', createdAt: 1 }] : [],
+        customSnippets:
+          idx === 0
+            ? [
+                {
+                  id: 'sn-1',
+                  title: 'Hook',
+                  url: 'vault-audio://stream?path=sn1',
+                  tags: [],
+                  tagLabels: [],
+                  category: 'custom',
+                  kind: 'audio' as const,
+                  uploaded: true,
+                  localPath: '/v/sn1.wav',
+                },
+              ]
+            : [],
+      })
+    );
+    const mockLog = Array.from({ length: 60 }, (_, i) => ({
+      id: `log-${i}`,
+      trackId: `wt-${i % 12}`,
+      title: `Track ${i % 12}`,
+      artist: 'Juice WRLD',
+      eraCode: 'DRFL',
+      playedAt: new Date(2026, 11, 20 - (i % 15), 2, 0, 0).getTime(),
+      durationSec: 180,
+      producers: [`Prod ${i % 12}`],
+      status: 'leaked' as const,
+    }));
+    const populated = computeVaultAchievements(
+      {
+        totalSeconds: 40 * 3600,
+        totalPlays: 260,
+        trackPlays: Object.fromEntries(mockTracks.map((t) => [t.id, 22])),
+        eraSeconds: { GBGR: 8000, WOD: 8000, DRFL: 8000, OUT: 8000, POST: 8000, WIL: 8000 },
+        producerPlays: Object.fromEntries(mockTracks.map((_, i) => [`Prod ${i}`, 20])),
+        statusPlays: { released: 60, leaked: 200 },
+        dailyActivity: Object.fromEntries(
+          Array.from({ length: 14 }, (_, d) => [`2026-12-${String(d + 10).padStart(2, '0')}`, { seconds: 3600, plays: 20 }])
+        ),
+        verifiedPlayLog: mockLog,
+      },
+      mockTracks,
+      {
+        playlists: [{ id: 'pl-1', name: 'P1', description: '', coverKey: null, coverUrl: null, trackIds: ['wt-0'], createdAt: 1, updatedAt: 1 }],
+        claimedQuestsCount: 12,
+        claimedBossWeeksCount: 2,
+        stemZipExports: 1,
+        cachedStemsCount: 2,
+        cachedDryStemsCount: 1,
+        customRadiosCount: 1,
+        ambientSessionsStarted: 2,
+      }
+    );
+    const unlockedCount = populated.filter((a) => a.unlocked).length;
+    expect(unlockedCount).toBeGreaterThanOrEqual(45);
+    expect(populated.find((a) => a.id === 'stem-zip-1')?.unlocked).toBe(true);
+    expect(populated.find((a) => a.id === 'stems-cached-1')?.unlocked).toBe(true);
+    expect(populated.find((a) => a.id === 'stems-dry-1')?.unlocked).toBe(true);
+    expect(populated.find((a) => a.id === 'notes-pinned-10')?.unlocked).toBe(true);
+    expect(populated.find((a) => a.id === 'custom-radio-1')?.unlocked).toBe(true);
+
+    // Verify existing 45 unlocked IDs survive syncProgressionAndNotify & recordStemZipExport increments
+    const existing45 = populated.filter((a) => a.unlocked).slice(0, 45).map((a) => a.id);
+    expect(existing45).toHaveLength(45);
+    const prevState = useXpStore.getState();
+    try {
+      useXpStore.setState({
+        hydrated: true,
+        baselineInitialized: false,
+        seenUnlockedAchievementIds: existing45,
+        stemZipExports: 0,
+      });
+      useXpStore.getState().syncProgressionAndNotify(populated, computeLevelFromXp(0));
+      const mergedSeen = useXpStore.getState().seenUnlockedAchievementIds;
+      for (const id of existing45) {
+        expect(mergedSeen).toContain(id);
+      }
+      useXpStore.getState().recordStemZipExport();
+      expect(useXpStore.getState().stemZipExports).toBe(1);
+    } finally {
+      useXpStore.setState({
+        hydrated: prevState.hydrated,
+        baselineInitialized: prevState.baselineInitialized,
+        seenUnlockedAchievementIds: prevState.seenUnlockedAchievementIds,
+        stemZipExports: prevState.stemZipExports,
+      });
+    }
+  });
+
+  it('verifies dynamic Trophy Room placeholder and clean Fullscreen Karaoke layout/S+R removal statically', async () => {
+    const fsp = await import('node:fs/promises');
+    const path = await import('node:path');
+    const root = process.cwd();
+
+    const statsViewSrc = await fsp.readFile(path.join(root, 'src/components/StatsView.tsx'), 'utf8');
+    expect(statsViewSrc).not.toContain('Search 136 trophies...');
+    expect(statsViewSrc).toContain('`Search ${achievementSummary.total} trophies...`');
+
+    const homeStripSrc = await fsp.readFile(
+      path.join(root, 'src/components/HomeCollectorStrip.tsx'),
+      'utf8'
+    );
+    expect(homeStripSrc).not.toContain('206 trophies');
+    expect(homeStripSrc).toContain('{totalTrophiesCount} trophies');
+
+    const karaokeSrc = await fsp.readFile(path.join(root, 'src/components/KaraokeViewer.tsx'), 'utf8');
+    // Top-right toolbar retains SlowedReverbControl
+    expect(karaokeSrc).toContain('<SlowedReverbControl compact popoverAlign="right" popoverPlacement="down" />');
+    // Duplicate left-card S+R pill removed & Like/Covers row balanced in 2 columns
+    expect(karaokeSrc).not.toContain('<span>S+R {slowedReverb.enabled');
+    expect(karaokeSrc).toContain('grid grid-cols-2 gap-2');
+    // Style drawer rendered outside the max-w-[1440px] centered wrapper (flush right edge)
+    const maxWIdx = karaokeSrc.indexOf('max-w-[1440px]');
+    const styleDrawerIdx = karaokeSrc.indexOf('aria-label="Karaoke Style Panel"');
+    expect(maxWIdx).toBeGreaterThan(-1);
+    expect(styleDrawerIdx).toBeGreaterThan(maxWIdx);
+  });
+});

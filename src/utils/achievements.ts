@@ -19,6 +19,7 @@ import {
   type EraMasteryInfo,
   type ProducerMasteryInfo,
 } from './xpEngine';
+import { getNormalizedBaseTitle } from './versionGrouping';
 
 export interface DailyGoalProgress {
   todaySec: number;
@@ -64,6 +65,12 @@ export interface AchievementExtras {
   dailyGrailsCompletedCount?: number;
   perkRanksInvested?: number;
   vaultLevel?: number;
+  // Wave 1 real tracked extras
+  stemZipExports?: number;
+  cachedStemsCount?: number;
+  cachedDryStemsCount?: number;
+  claimedBossWeeksCount?: number;
+  customRadiosCount?: number;
 }
 
 export const ACHIEVEMENT_TIER_POINTS: Record<AchievementTier, number> = {
@@ -114,6 +121,8 @@ export interface AchievementSummary {
   closestLocked: VaultAchievement[];
 }
 
+// Absolute earned-point Trophy Division thresholds preserved unchanged across Wave 1
+// (206 -> 294 achievements) so no existing collector is ever retroactively demoted.
 const VAULT_RANKS: Array<{ minPoints: number; title: string; accent: string }> = [
   { minPoints: 0, title: 'Vault Initiate', accent: '#94a3b8' },
   { minPoints: 200, title: 'Crate Digger', accent: '#60a5fa' },
@@ -145,7 +154,7 @@ function tierToDefaultRarity(tier: AchievementTier): AchievementRarity {
 }
 
 /**
- * Maps core progressive achievement families to 5-step Tier I -> V chains.
+ * Maps core progressive achievement families to multi-tier chains (I -> V).
  */
 const CHAIN_REGISTRY: Record<
   string,
@@ -206,6 +215,58 @@ const CHAIN_REGISTRY: Record<
   'social-quotes-15': { chainId: 'chain-quotes', chainLabel: 'Quote Archivist', chainStep: 3, chainTotal: 5 },
   'social-quotes-30': { chainId: 'chain-quotes', chainLabel: 'Quote Archivist', chainStep: 4, chainTotal: 5 },
   'social-quotes-50': { chainId: 'chain-quotes', chainLabel: 'Quote Archivist', chainStep: 5, chainTotal: 5 },
+
+  // Wave 1 New Multi-Tier Chains (10 chains, 41 achievements)
+  'stem-zip-1': { chainId: 'chain-stem-packs', chainLabel: 'Stem Pack Archivist', chainStep: 1, chainTotal: 4 },
+  'stem-zip-5': { chainId: 'chain-stem-packs', chainLabel: 'Stem Pack Archivist', chainStep: 2, chainTotal: 4 },
+  'stem-zip-15': { chainId: 'chain-stem-packs', chainLabel: 'Stem Pack Archivist', chainStep: 3, chainTotal: 4 },
+  'stem-zip-40': { chainId: 'chain-stem-packs', chainLabel: 'Stem Pack Archivist', chainStep: 4, chainTotal: 4 },
+
+  'stems-cached-1': { chainId: 'chain-stems-lab', chainLabel: 'AI Stem Engineer', chainStep: 1, chainTotal: 4 },
+  'stems-cached-10': { chainId: 'chain-stems-lab', chainLabel: 'AI Stem Engineer', chainStep: 2, chainTotal: 4 },
+  'stems-cached-35': { chainId: 'chain-stems-lab', chainLabel: 'AI Stem Engineer', chainStep: 3, chainTotal: 4 },
+  'stems-cached-100': { chainId: 'chain-stems-lab', chainLabel: 'AI Stem Engineer', chainStep: 4, chainTotal: 4 },
+
+  'notes-pinned-1': { chainId: 'chain-notes', chainLabel: 'Session Chronicler', chainStep: 1, chainTotal: 4 },
+  'notes-pinned-10': { chainId: 'chain-notes', chainLabel: 'Session Chronicler', chainStep: 2, chainTotal: 4 },
+  'notes-pinned-35': { chainId: 'chain-notes', chainLabel: 'Session Chronicler', chainStep: 3, chainTotal: 4 },
+  'notes-pinned-100': { chainId: 'chain-notes', chainLabel: 'Session Chronicler', chainStep: 4, chainTotal: 4 },
+
+  'custom-covers-1': { chainId: 'chain-covers', chainLabel: 'Sleeve Art Curator', chainStep: 1, chainTotal: 4 },
+  'custom-covers-15': { chainId: 'chain-covers', chainLabel: 'Sleeve Art Curator', chainStep: 2, chainTotal: 4 },
+  'custom-covers-50': { chainId: 'chain-covers', chainLabel: 'Sleeve Art Curator', chainStep: 3, chainTotal: 4 },
+  'custom-covers-150': { chainId: 'chain-covers', chainLabel: 'Sleeve Art Curator', chainStep: 4, chainTotal: 4 },
+
+  'playlists-1': { chainId: 'chain-playlists', chainLabel: 'Crate Architect', chainStep: 1, chainTotal: 4 },
+  'playlists-5': { chainId: 'chain-playlists', chainLabel: 'Crate Architect', chainStep: 2, chainTotal: 4 },
+  'playlists-12': { chainId: 'chain-playlists', chainLabel: 'Crate Architect', chainStep: 3, chainTotal: 4 },
+  'playlists-25': { chainId: 'chain-playlists', chainLabel: 'Crate Architect', chainStep: 4, chainTotal: 4 },
+
+  'active-days-7': { chainId: 'chain-active-days', chainLabel: 'Vault Calendar', chainStep: 1, chainTotal: 5 },
+  'active-days-30': { chainId: 'chain-active-days', chainLabel: 'Vault Calendar', chainStep: 2, chainTotal: 5 },
+  'active-days-90': { chainId: 'chain-active-days', chainLabel: 'Vault Calendar', chainStep: 3, chainTotal: 5 },
+  'active-days-180': { chainId: 'chain-active-days', chainLabel: 'Vault Calendar', chainStep: 4, chainTotal: 5 },
+  'active-days-365': { chainId: 'chain-active-days', chainLabel: 'Vault Calendar', chainStep: 5, chainTotal: 5 },
+
+  'unique-played-10': { chainId: 'chain-unique-tracks', chainLabel: 'Vault Explorer', chainStep: 1, chainTotal: 5 },
+  'unique-played-50': { chainId: 'chain-unique-tracks', chainLabel: 'Vault Explorer', chainStep: 2, chainTotal: 5 },
+  'unique-played-200': { chainId: 'chain-unique-tracks', chainLabel: 'Vault Explorer', chainStep: 3, chainTotal: 5 },
+  'unique-played-500': { chainId: 'chain-unique-tracks', chainLabel: 'Vault Explorer', chainStep: 4, chainTotal: 5 },
+  'unique-played-1000': { chainId: 'chain-unique-tracks', chainLabel: 'Vault Explorer', chainStep: 5, chainTotal: 5 },
+
+  'boss-week-1': { chainId: 'chain-boss-weeks', chainLabel: 'Weekly Boss Slayer', chainStep: 1, chainTotal: 4 },
+  'boss-week-4': { chainId: 'chain-boss-weeks', chainLabel: 'Weekly Boss Slayer', chainStep: 2, chainTotal: 4 },
+  'boss-week-12': { chainId: 'chain-boss-weeks', chainLabel: 'Weekly Boss Slayer', chainStep: 3, chainTotal: 4 },
+  'boss-week-26': { chainId: 'chain-boss-weeks', chainLabel: 'Weekly Boss Slayer', chainStep: 4, chainTotal: 4 },
+
+  'quests-claimed-1': { chainId: 'chain-quests', chainLabel: 'Quest Specialist', chainStep: 1, chainTotal: 4 },
+  'quests-claimed-10': { chainId: 'chain-quests', chainLabel: 'Quest Specialist', chainStep: 2, chainTotal: 4 },
+  'quests-claimed-50': { chainId: 'chain-quests', chainLabel: 'Quest Specialist', chainStep: 3, chainTotal: 4 },
+  'quests-claimed-150': { chainId: 'chain-quests', chainLabel: 'Quest Specialist', chainStep: 4, chainTotal: 4 },
+
+  'version-groups-3': { chainId: 'chain-versions', chainLabel: 'Multi-Variant Archivist', chainStep: 1, chainTotal: 3 },
+  'version-groups-15': { chainId: 'chain-versions', chainLabel: 'Multi-Variant Archivist', chainStep: 2, chainTotal: 3 },
+  'version-groups-50': { chainId: 'chain-versions', chainLabel: 'Multi-Variant Archivist', chainStep: 3, chainTotal: 3 },
 };
 
 /**
@@ -283,9 +344,10 @@ function makeAch(
 }
 
 /**
- * Evaluates 136 real verified achievements (across 10 categories including 25 Secret Trophies,
+ * Evaluates 294 real verified achievements (across 13 categories including 48 Secret Trophies,
  * 6-grade Rarity up to Mythic 999, and multi-tier I->V chains) derived purely from local Vault
- * library, playlists, Vaultle, Vault Arena, Grail Brackets, Era Mastery, Prestige, and stats.
+ * library, playlists, AI stems, Vaultle, Vault Arena, Grail Brackets, Era/Producer Mastery,
+ * Prestige, and stats.
  */
 export function computeVaultAchievements(
   stats: Pick<
@@ -551,6 +613,62 @@ export function computeVaultAchievements(
   const dailyGrailsCompletedCount = extras?.dailyGrailsCompletedCount ?? 0;
   const perkRanksInvested = extras?.perkRanksInvested ?? 0;
   const vaultLevel = extras?.vaultLevel ?? 1;
+
+  // Wave 1 real derived metrics (zero dead counters; all sourced from real app state)
+  const stemZipExports = extras?.stemZipExports ?? 0;
+  const cachedStemsCount = extras?.cachedStemsCount ?? 0;
+  const cachedDryStemsCount = extras?.cachedDryStemsCount ?? 0;
+  const claimedBossWeeksCount = extras?.claimedBossWeeksCount ?? 0;
+  const customRadiosCount = extras?.customRadiosCount ?? 0;
+  const releasedPlays = statusPlays.released ?? 0;
+  const wilHours = Math.round(((stats.eraSeconds.WIL ?? 0) / 3600) * 10) / 10;
+  const affHours = Math.round(((stats.eraSeconds.AFF ?? 0) / 3600) * 10) / 10;
+  const hihHours = Math.round(((stats.eraSeconds.HIH ?? 0) / 3600) * 10) / 10;
+  const bdmNdHours =
+    Math.round((((stats.eraSeconds.BDM ?? 0) + (stats.eraSeconds.ND ?? 0)) / 3600) * 10) / 10;
+  const postHours = Math.round(((stats.eraSeconds.POST ?? 0) / 3600) * 10) / 10;
+
+  let totalActiveDays = 0;
+  for (const rec of Object.values(stats.dailyActivity)) {
+    if (rec && (rec.seconds >= 60 || rec.plays >= 1)) totalActiveDays += 1;
+  }
+
+  let totalNotesCount = 0;
+  let totalChaptersCount = 0;
+  let totalCuePointsCount = 0;
+  let totalSnippetsCount = 0;
+  let customCoversCount = 0;
+  let autoTaggedCount = 0;
+  let retimedTracksCount = 0;
+  const ownedCanonicalEras = new Set<string>();
+  const canonicalEraSet = new Set([
+    'WIL', 'JUTE', 'AFF', 'HIH', 'JW999', 'BDM', 'ND', 'GBGR', 'WOD', 'DRFL', 'OUT', 'POST',
+  ]);
+  const baseTitleCounts = new Map<string, number>();
+
+  for (const t of tracks) {
+    totalNotesCount += t.timestampNotes?.length ?? 0;
+    totalChaptersCount += t.chapters?.length ?? 0;
+    totalCuePointsCount += t.cuePoints?.length ?? 0;
+    totalSnippetsCount += t.customSnippets?.length ?? 0;
+    if (t.customCoverKey || t.customCoverUrl) customCoversCount += 1;
+    if (t.autoTaggedAt) autoTaggedCount += 1;
+    if (typeof t.syncOffsetMs === 'number' && t.syncOffsetMs !== 0) retimedTracksCount += 1;
+    if (t.eraCode && canonicalEraSet.has(t.eraCode)) ownedCanonicalEras.add(t.eraCode);
+    const base = getNormalizedBaseTitle({ title: t.title, fileName: t.fileName });
+    if (base) baseTitleCounts.set(base, (baseTitleCounts.get(base) ?? 0) + 1);
+  }
+  const ownedEraCodesCount = ownedCanonicalEras.size;
+  let multiVersionSongsCount = 0;
+  for (const cnt of baseTitleCounts.values()) {
+    if (cnt >= 2) multiVersionSongsCount += 1;
+  }
+
+  const maxPlaylistSize = playlists.reduce((max, p) => Math.max(max, p.trackIds?.length ?? 0), 0);
+  const arenaTotalCorrect =
+    (lyricFillStats?.totalCorrect ?? 0) +
+    (eraClashStats?.totalCorrect ?? 0) +
+    (speedBlitzStats?.totalCorrect ?? 0);
 
   return [
     // ── LISTENING (15) ───────────────────────────────────────────────────────
@@ -2778,6 +2896,938 @@ export function computeVaultAchievements(
       (c, t) => `${c} / ${t} eternal crowns`,
       vaultLevel >= 2500 && prestigeLevel >= 20 && bingoBlackoutWeeksCount >= 1,
       { secret: true, secretHint: 'Reach the final summit of level, ascension, and full-board mastery.' },
+      'mythic'
+    ),
+
+    // ── WAVE 1 EXPANSION: 88 NEW UNIQUE ACHIEVEMENTS (206 -> 294) ────────────
+    // 1. Stem Pack Archivist Chain (4)
+    makeAch(
+      'stem-zip-1',
+      'First Stem Pack',
+      'Export your first lossless AI Stems .zip pack (Vocals + Instrumental).',
+      'studio',
+      'bronze',
+      stemZipExports,
+      1,
+      (c, t) => `${c} / ${t} ZIP pack`
+    ),
+    makeAch(
+      'stem-zip-5',
+      'Pack Runner',
+      'Export 5 AI Stems .zip packs from Vocal Isolator or Stems Vault.',
+      'studio',
+      'silver',
+      stemZipExports,
+      5,
+      (c, t) => `${c} / ${t} ZIP packs`
+    ),
+    makeAch(
+      'stem-zip-15',
+      'Stem Librarian',
+      'Archive 15 lossless AI Stems .zip packs for remixing or safekeeping.',
+      'studio',
+      'gold',
+      stemZipExports,
+      15,
+      (c, t) => `${c} / ${t} ZIP packs`
+    ),
+    makeAch(
+      'stem-zip-40',
+      'Pack Rat Archivist',
+      'Export 40 AI Stems .zip packs across your Juice WRLD library.',
+      'studio',
+      'diamond',
+      stemZipExports,
+      40,
+      (c, t) => `${c} / ${t} ZIP packs`
+    ),
+
+    // 2. AI Stem Engineer Chain (4)
+    makeAch(
+      'stems-cached-1',
+      'First Separation',
+      'Isolate your first track with the local BS-RoFormer / Mel-Band RoFormer engine.',
+      'studio',
+      'bronze',
+      cachedStemsCount,
+      1,
+      (c, t) => `${c} / ${t} track`
+    ),
+    makeAch(
+      'stems-cached-10',
+      'Multitrack Enthusiast',
+      'Keep 10 tracks separated in your local AI Stems Vault cache.',
+      'studio',
+      'silver',
+      cachedStemsCount,
+      10,
+      (c, t) => `${c} / ${t} tracks`
+    ),
+    makeAch(
+      'stems-cached-35',
+      'Booth Engineer',
+      'Build a local cache of 35 separated tracks in your Stems Vault.',
+      'studio',
+      'gold',
+      cachedStemsCount,
+      35,
+      (c, t) => `${c} / ${t} tracks`
+    ),
+    makeAch(
+      'stems-cached-100',
+      'Master Separation Lab',
+      'Isolate 100 tracks locally with AI vocal & instrumental stems.',
+      'studio',
+      'diamond',
+      cachedStemsCount,
+      100,
+      (c, t) => `${c} / ${t} tracks`
+    ),
+
+    // 3. Session Chronicler (Timestamp Notes) Chain (4)
+    makeAch(
+      'notes-pinned-1',
+      'Margin Note',
+      'Pin your first timestamped listening note onto a track.',
+      'studio',
+      'bronze',
+      totalNotesCount,
+      1,
+      (c, t) => `${c} / ${t} note`
+    ),
+    makeAch(
+      'notes-pinned-10',
+      'Liner Note Writer',
+      'Pin 10 timestamped notes capturing verses, beat switches, or lore.',
+      'studio',
+      'silver',
+      totalNotesCount,
+      10,
+      (c, t) => `${c} / ${t} notes`
+    ),
+    makeAch(
+      'notes-pinned-35',
+      'Session Annotator',
+      'Accumulate 35 timestamped listening notes across your library.',
+      'studio',
+      'gold',
+      totalNotesCount,
+      35,
+      (c, t) => `${c} / ${t} notes`
+    ),
+    makeAch(
+      'notes-pinned-100',
+      'Vault Historian Notes',
+      'Log 100 timestamped listening notes throughout the archive.',
+      'studio',
+      'diamond',
+      totalNotesCount,
+      100,
+      (c, t) => `${c} / ${t} notes`
+    ),
+
+    // 4. Sleeve Art Curator (Custom / Alt Covers) Chain (4)
+    makeAch(
+      'custom-covers-1',
+      'Fresh Sleeve',
+      'Apply a custom or alternate cover art image to a track.',
+      'collection',
+      'bronze',
+      customCoversCount,
+      1,
+      (c, t) => `${c} / ${t} cover`
+    ),
+    makeAch(
+      'custom-covers-15',
+      'Cover Collector',
+      'Customize sleeve artwork for 15 tracks in your Vault.',
+      'collection',
+      'silver',
+      customCoversCount,
+      15,
+      (c, t) => `${c} / ${t} covers`
+    ),
+    makeAch(
+      'custom-covers-50',
+      'Gallery Curator',
+      'Assign custom or alternate artwork to 50 local tracks.',
+      'collection',
+      'gold',
+      customCoversCount,
+      50,
+      (c, t) => `${c} / ${t} covers`
+    ),
+    makeAch(
+      'custom-covers-150',
+      'Art Direction Master',
+      'Curate custom or alternate sleeve art across 150 local tracks.',
+      'collection',
+      'diamond',
+      customCoversCount,
+      150,
+      (c, t) => `${c} / ${t} covers`
+    ),
+
+    // 5. Crate Architect (Playlists) Chain (4)
+    makeAch(
+      'playlists-1',
+      'First Playlist',
+      'Create your first custom playlist inside 999 Vault.',
+      'collection',
+      'bronze',
+      playlistCount,
+      1,
+      (c, t) => `${c} / ${t} playlist`
+    ),
+    makeAch(
+      'playlists-5',
+      'Rotation Builder',
+      'Curate 5 custom playlists across different moods or eras.',
+      'collection',
+      'silver',
+      playlistCount,
+      5,
+      (c, t) => `${c} / ${t} playlists`
+    ),
+    makeAch(
+      'playlists-12',
+      'Shelf Organizer',
+      'Maintain 12 custom playlists across your local library.',
+      'collection',
+      'gold',
+      playlistCount,
+      12,
+      (c, t) => `${c} / ${t} playlists`
+    ),
+    makeAch(
+      'playlists-25',
+      'Grand Playlist Architect',
+      'Assemble 25 distinct playlists across your Juice WRLD archive.',
+      'collection',
+      'diamond',
+      playlistCount,
+      25,
+      (c, t) => `${c} / ${t} playlists`
+    ),
+
+    // 6. Vault Calendar (Total Active Days) Chain (5)
+    makeAch(
+      'active-days-7',
+      'First Week Logged',
+      'Spin music on 7 distinct calendar days inside 999 Vault.',
+      'streak',
+      'bronze',
+      totalActiveDays,
+      7,
+      (c, t) => `${c} / ${t} days`
+    ),
+    makeAch(
+      'active-days-30',
+      'One Month Active',
+      'Log active listening across 30 distinct calendar days.',
+      'streak',
+      'silver',
+      totalActiveDays,
+      30,
+      (c, t) => `${c} / ${t} days`
+    ),
+    makeAch(
+      'active-days-90',
+      'Quarter-Year Veteran',
+      'Log active listening across 90 distinct calendar days.',
+      'streak',
+      'gold',
+      totalActiveDays,
+      90,
+      (c, t) => `${c} / ${t} days`
+    ),
+    makeAch(
+      'active-days-180',
+      'Half-Year Resident',
+      'Log active listening across 180 distinct calendar days.',
+      'streak',
+      'diamond',
+      totalActiveDays,
+      180,
+      (c, t) => `${c} / ${t} days`
+    ),
+    makeAch(
+      'active-days-365',
+      'Full-Year Resident',
+      'Log active listening across 365 distinct calendar days.',
+      'streak',
+      'legendary',
+      totalActiveDays,
+      365,
+      (c, t) => `${c} / ${t} days`
+    ),
+
+    // 7. Vault Explorer (Unique Tracks Played) Chain (5)
+    makeAch(
+      'unique-played-10',
+      'First Ten Cuts',
+      'Complete verified plays on 10 unique tracks.',
+      'listening',
+      'bronze',
+      uniquePlayed,
+      10,
+      (c, t) => `${c} / ${t} tracks`
+    ),
+    makeAch(
+      'unique-played-50',
+      'Fifty Unique Spins',
+      'Complete verified plays on 50 unique tracks.',
+      'listening',
+      'silver',
+      uniquePlayed,
+      50,
+      (c, t) => `${c} / ${t} tracks`
+    ),
+    makeAch(
+      'unique-played-200',
+      'Two-Hundred Deep',
+      'Complete verified plays on 200 unique tracks.',
+      'listening',
+      'gold',
+      uniquePlayed,
+      200,
+      (c, t) => `${c} / ${t} tracks`
+    ),
+    makeAch(
+      'unique-played-500',
+      'Five-Hundred Explorer',
+      'Complete verified plays on 500 unique tracks.',
+      'listening',
+      'diamond',
+      uniquePlayed,
+      500,
+      (c, t) => `${c} / ${t} tracks`
+    ),
+    makeAch(
+      'unique-played-1000',
+      'Thousand-Track Archaeologist',
+      'Complete verified plays on 1,000 unique tracks in your Vault.',
+      'listening',
+      'legendary',
+      uniquePlayed,
+      1000,
+      (c, t) => `${c} / ${t} tracks`
+    ),
+
+    // 8. Weekly Boss Slayer Chain (4)
+    makeAch(
+      'boss-week-1',
+      'First Boss Cleared',
+      'Defeat and claim your first Weekly Boss Milestone.',
+      'discovery',
+      'bronze',
+      claimedBossWeeksCount,
+      1,
+      (c, t) => `${c} / ${t} boss`
+    ),
+    makeAch(
+      'boss-week-4',
+      'Monthly Boss Hunter',
+      'Claim 4 Weekly Boss Milestones across the rotating roster.',
+      'discovery',
+      'silver',
+      claimedBossWeeksCount,
+      4,
+      (c, t) => `${c} / ${t} bosses`
+    ),
+    makeAch(
+      'boss-week-12',
+      'Boss Roster Conqueror',
+      'Claim 12 Weekly Boss Milestones inside the XP Hub.',
+      'discovery',
+      'gold',
+      claimedBossWeeksCount,
+      12,
+      (c, t) => `${c} / ${t} bosses`
+    ),
+    makeAch(
+      'boss-week-26',
+      'Half-Year Boss Legend',
+      'Claim 26 Weekly Boss Milestones across half a year of play.',
+      'discovery',
+      'diamond',
+      claimedBossWeeksCount,
+      26,
+      (c, t) => `${c} / ${t} bosses`
+    ),
+
+    // 9. Quest Specialist Chain (4)
+    makeAch(
+      'quests-claimed-1',
+      'Quest Starter',
+      'Complete and claim your first Daily or Weekly quest.',
+      'discovery',
+      'bronze',
+      claimedQuestsCount,
+      1,
+      (c, t) => `${c} / ${t} quest`
+    ),
+    makeAch(
+      'quests-claimed-10',
+      'Quest Regular',
+      'Claim 10 completed quests from the rotating quest board.',
+      'discovery',
+      'silver',
+      claimedQuestsCount,
+      10,
+      (c, t) => `${c} / ${t} quests`
+    ),
+    makeAch(
+      'quests-claimed-50',
+      'Bounty Specialist',
+      'Claim 50 completed Daily or Weekly quests.',
+      'discovery',
+      'gold',
+      claimedQuestsCount,
+      50,
+      (c, t) => `${c} / ${t} quests`
+    ),
+    makeAch(
+      'quests-claimed-150',
+      'Quest Grandmaster',
+      'Claim 150 completed quests across the archive.',
+      'discovery',
+      'diamond',
+      claimedQuestsCount,
+      150,
+      (c, t) => `${c} / ${t} quests`
+    ),
+
+    // 10. Multi-Variant Archivist Chain (3)
+    makeAch(
+      'version-groups-3',
+      'Alternate Take Collector',
+      'Hold multiple versions (e.g. OG, v2, Session Edit) for 3 distinct songs.',
+      'collection',
+      'bronze',
+      multiVersionSongsCount,
+      3,
+      (c, t) => `${c} / ${t} songs`
+    ),
+    makeAch(
+      'version-groups-15',
+      'Version Comparison Lab',
+      'Keep alternate versions for 15 distinct songs in your local Vault.',
+      'collection',
+      'silver',
+      multiVersionSongsCount,
+      15,
+      (c, t) => `${c} / ${t} songs`
+    ),
+    makeAch(
+      'version-groups-50',
+      'Multi-Variant Archivist',
+      'Preserve multiple versions/mixes across 50 distinct songs.',
+      'collection',
+      'gold',
+      multiVersionSongsCount,
+      50,
+      (c, t) => `${c} / ${t} songs`
+    ),
+
+    // ── Standalone Wave 1 Listening (+6) ─────────────────────────────────────
+    makeAch(
+      'single-track-25',
+      'Favorite Anthem',
+      'Log 25 verified plays on a single track.',
+      'listening',
+      'silver',
+      maxSingleTrackPlays,
+      25,
+      (c, t) => `${c} / ${t} plays`
+    ),
+    makeAch(
+      'single-track-100',
+      'Century Anthem',
+      'Log 100 verified plays on a single track.',
+      'listening',
+      'gold',
+      maxSingleTrackPlays,
+      100,
+      (c, t) => `${c} / ${t} plays`
+    ),
+    makeAch(
+      'single-track-250',
+      'Immortal Anthem',
+      'Log 250 verified plays on a single beloved track.',
+      'listening',
+      'diamond',
+      maxSingleTrackPlays,
+      250,
+      (c, t) => `${c} / ${t} plays`
+    ),
+    makeAch(
+      'released-plays-50',
+      'Official Discography Fan',
+      'Complete 50 verified plays on officially released tracks.',
+      'listening',
+      'bronze',
+      releasedPlays,
+      50,
+      (c, t) => `${c} / ${t} plays`
+    ),
+    makeAch(
+      'unreleased-plays-100',
+      'Vault Insider',
+      'Log 100 verified plays on leaked or unsurfaced tracks.',
+      'listening',
+      'gold',
+      unreleasedPlays,
+      100,
+      (c, t) => `${c} / ${t} plays`
+    ),
+    makeAch(
+      'unreleased-plays-500',
+      'Shadow Catalog Sovereign',
+      'Log 500 verified plays on leaked or unsurfaced tracks.',
+      'listening',
+      'legendary',
+      unreleasedPlays,
+      500,
+      (c, t) => `${c} / ${t} plays`
+    ),
+
+    // ── Standalone Wave 1 Streak (+4) ────────────────────────────────────────
+    makeAch(
+      'goal-days-total-30',
+      'Thirty-Day Discipline',
+      'Hit your daily listening goal on 30 total calendar days.',
+      'streak',
+      'gold',
+      totalGoalDaysMet,
+      30,
+      (c, t) => `${c} / ${t} days`
+    ),
+    makeAch(
+      'goal-days-total-100',
+      'Centurion Routine',
+      'Hit your daily listening goal on 100 total calendar days.',
+      'streak',
+      'diamond',
+      totalGoalDaysMet,
+      100,
+      (c, t) => `${c} / ${t} days`
+    ),
+    makeAch(
+      'peak-day-25-plays',
+      'Heavy Rotation Day',
+      'Log 25 verified plays inside a single calendar day.',
+      'streak',
+      'silver',
+      peakDayPlays,
+      25,
+      (c, t) => `${c} / ${t} plays`
+    ),
+    makeAch(
+      'peak-day-50-plays',
+      'All-Day Session',
+      'Log 50 verified plays inside a single calendar day.',
+      'streak',
+      'gold',
+      peakDayPlays,
+      50,
+      (c, t) => `${c} / ${t} plays`
+    ),
+
+    // ── Standalone Wave 1 Collection (+6) ────────────────────────────────────
+    makeAch(
+      'favorites-25',
+      'Shortlist of Classics',
+      'Mark 25 tracks as Favorites in your Vault.',
+      'collection',
+      'silver',
+      favoritesCount,
+      25,
+      (c, t) => `${c} / ${t} favorites`
+    ),
+    makeAch(
+      'favorites-250',
+      'Hall of Favorites',
+      'Mark 250 tracks as Favorites across your archive.',
+      'collection',
+      'diamond',
+      favoritesCount,
+      250,
+      (c, t) => `${c} / ${t} favorites`
+    ),
+    makeAch(
+      'autotagged-50',
+      'Clean Catalog Start',
+      'Auto-tag 50 local tracks with metadata from juicewrld.io.',
+      'collection',
+      'bronze',
+      autoTaggedCount,
+      50,
+      (c, t) => `${c} / ${t} tagged`
+    ),
+    makeAch(
+      'autotagged-500',
+      'Database Perfectionist',
+      'Auto-tag 500 local tracks with metadata from juicewrld.io.',
+      'collection',
+      'gold',
+      autoTaggedCount,
+      500,
+      (c, t) => `${c} / ${t} tagged`
+    ),
+    makeAch(
+      'playlist-mega-50',
+      'Marathon Playlist',
+      'Build a single playlist holding at least 50 tracks.',
+      'collection',
+      'silver',
+      maxPlaylistSize,
+      50,
+      (c, t) => `${c} / ${t} tracks`
+    ),
+    makeAch(
+      'custom-radio-1',
+      'Pirate Broadcaster',
+      'Create your first custom rule-based Radio Station.',
+      'collection',
+      'bronze',
+      customRadiosCount,
+      1,
+      (c, t) => `${c} / ${t} station`
+    ),
+
+    // ── Standalone Wave 1 Eras (+6) ──────────────────────────────────────────
+    makeAch(
+      'wil-roots-2h',
+      'Early JuiceTheKidd Historian',
+      'Listen for 2+ hours to What Is Love? (2015) era tracks.',
+      'eras',
+      'silver',
+      wilHours,
+      2,
+      (c, t) => `${c}h / ${t}h`
+    ),
+    makeAch(
+      'affliction-2h',
+      'Affliction Listener',
+      'Listen for 2+ hours to affliction (2016–2017) era tracks.',
+      'eras',
+      'silver',
+      affHours,
+      2,
+      (c, t) => `${c}h / ${t}h`
+    ),
+    makeAch(
+      'hih-999-2h',
+      'Heartbroken In Hollywood',
+      'Listen for 2+ hours to Heartbroken In Hollywood 9 9 9 era tracks.',
+      'eras',
+      'silver',
+      hihHours,
+      2,
+      (c, t) => `${c}h / ${t}h`
+    ),
+    makeAch(
+      'bdm-nd-3h',
+      'Late 2017 Transition',
+      'Listen for 3+ hours across BINGEDRINKINGMUSIC & NOTHING\'S DIFFERENT </3.',
+      'eras',
+      'silver',
+      bdmNdHours,
+      3,
+      (c, t) => `${c}h / ${t}h`
+    ),
+    makeAch(
+      'posthumous-10h',
+      'Legacy Continues',
+      'Listen for 10+ hours to Posthumous era releases and sessions.',
+      'eras',
+      'gold',
+      postHours,
+      10,
+      (c, t) => `${c}h / ${t}h`
+    ),
+    makeAch(
+      'era-all-12-owned',
+      'Complete 12-Era Timeline',
+      'Hold at least one tagged track from all 12 chronological Juice WRLD eras.',
+      'eras',
+      'diamond',
+      ownedEraCodesCount,
+      12,
+      (c, t) => `${c} / ${t} eras`
+    ),
+
+    // ── Standalone Wave 1 Studio (+9) ────────────────────────────────────────
+    makeAch(
+      'stems-dry-1',
+      'Dry Vocal Debut',
+      'Generate your first AI De-Reverb dry vocal stem (vocals_dry.flac).',
+      'studio',
+      'bronze',
+      cachedDryStemsCount,
+      1,
+      (c, t) => `${c} / ${t} dry stem`
+    ),
+    makeAch(
+      'stems-dry-10',
+      'Dead Room Specialist',
+      'Cache 10 AI De-Reverb dry vocal stems locally.',
+      'studio',
+      'gold',
+      cachedDryStemsCount,
+      10,
+      (c, t) => `${c} / ${t} dry stems`
+    ),
+    makeAch(
+      'lyric-retime-1',
+      'Syllable Sculptor',
+      'Dial in a custom per-song karaoke sync offset on a track.',
+      'studio',
+      'bronze',
+      retimedTracksCount,
+      1,
+      (c, t) => `${c} / ${t} retimed`
+    ),
+    makeAch(
+      'lyric-retime-10',
+      'Millisecond Precision',
+      'Fine-tune custom karaoke sync offsets across 10 different tracks.',
+      'studio',
+      'silver',
+      retimedTracksCount,
+      10,
+      (c, t) => `${c} / ${t} retimed`
+    ),
+    makeAch(
+      'chapters-pinned-5',
+      'Session Bookmarker',
+      'Drop 5 waveform chapter markers across your tracks or sessions.',
+      'studio',
+      'bronze',
+      totalChaptersCount,
+      5,
+      (c, t) => `${c} / ${t} chapters`
+    ),
+    makeAch(
+      'cues-placed-10',
+      'Cue Point DJ',
+      'Place 10 hot cue points across your local library.',
+      'studio',
+      'silver',
+      totalCuePointsCount,
+      10,
+      (c, t) => `${c} / ${t} cues`
+    ),
+    makeAch(
+      'snippets-saved-1',
+      'Clip Keeper',
+      'Save your first custom audio snippet inside the Vault.',
+      'studio',
+      'bronze',
+      totalSnippetsCount,
+      1,
+      (c, t) => `${c} / ${t} snippet`
+    ),
+    makeAch(
+      'snippets-saved-10',
+      'Snippet Curator',
+      'Save 10 custom audio snippets across your local tracks.',
+      'studio',
+      'gold',
+      totalSnippetsCount,
+      10,
+      (c, t) => `${c} / ${t} snippets`
+    ),
+    makeAch(
+      'harmonic-vault-250',
+      'Camelot Encyclopedia',
+      'Analyze both BPM and Musical Key across 250 local tracks.',
+      'studio',
+      'gold',
+      analyzedHarmonicCount,
+      250,
+      (c, t) => `${c} / ${t} tracks`
+    ),
+
+    // ── Standalone Wave 1 Mixtapes / Bar Finder / Ambient (+4) ───────────────
+    makeAch(
+      'ambient-sessions-10',
+      'Booth Regular',
+      'Start 10 Ambient Soundscape Lab sessions while listening.',
+      'mixtapes',
+      'silver',
+      ambientSessionsStarted,
+      10,
+      (c, t) => `${c} / ${t} sessions`
+    ),
+    makeAch(
+      'ambient-sessions-50',
+      'Atmosphere Architect',
+      'Start 50 Ambient Soundscape Lab sessions across your library.',
+      'mixtapes',
+      'gold',
+      ambientSessionsStarted,
+      50,
+      (c, t) => `${c} / ${t} sessions`
+    ),
+    makeAch(
+      'barfinder-search-150',
+      'Lyric Concordance Pro',
+      'Run 150 Bar Finder searches across your local lyrics archive.',
+      'mixtapes',
+      'diamond',
+      barFinderSearches,
+      150,
+      (c, t) => `${c} / ${t} searches`
+    ),
+    makeAch(
+      'mixtape-tracks-250',
+      'Double-Album Empire',
+      'Sequence 250 total tracks across your custom Tape Deck mixtapes.',
+      'mixtapes',
+      'diamond',
+      mixtapeTracksTotal,
+      250,
+      (c, t) => `${c} / ${t} tracks`
+    ),
+
+    // ── Standalone Wave 1 Vaultle, Arena & Producers (+6) ────────────────────
+    makeAch(
+      'vaultle-first-guess-5',
+      'Instant Recall',
+      'Win 5 Vaultle rounds on the very first guess.',
+      'vaultle',
+      'gold',
+      vaultleFirstGuessWins,
+      5,
+      (c, t) => `${c} / ${t} first-guess wins`
+    ),
+    makeAch(
+      'vaultle-points-15k',
+      'Vaultle Hall of Fame',
+      'Accumulate 15,000 total points across all Vaultle modes.',
+      'vaultle',
+      'legendary',
+      vaultleTotalPoints,
+      15000,
+      (c, t) => `${c.toLocaleString()} / ${t.toLocaleString()} pts`
+    ),
+    makeAch(
+      'arena-correct-100',
+      'Sharp Memory',
+      'Answer 100 Vault Arena prompts correctly.',
+      'arena',
+      'silver',
+      arenaTotalCorrect,
+      100,
+      (c, t) => `${c} / ${t} correct`
+    ),
+    makeAch(
+      'arena-correct-500',
+      'Walking Encyclopedia',
+      'Answer 500 Vault Arena prompts correctly.',
+      'arena',
+      'gold',
+      arenaTotalCorrect,
+      500,
+      (c, t) => `${c} / ${t} correct`
+    ),
+    makeAch(
+      'prod-distinct-25',
+      'Full Credits Reader',
+      'Play verified tracks produced by 25 distinct producers.',
+      'producers',
+      'silver',
+      distinctProducersPlayed,
+      25,
+      (c, t) => `${c} / ${t} producers`
+    ),
+    makeAch(
+      'prod-single-500-plays',
+      'Executive Collaborator',
+      'Log 500 verified plays on tracks from a single producer.',
+      'producers',
+      'legendary',
+      topProducerPlays,
+      500,
+      (c, t) => `${c} / ${t} plays`
+    ),
+
+    // ── Standalone Wave 1 Secret Trophies (+6 -> Total 48 Secrets) ───────────
+    makeAch(
+      'secret-stem-pack-midnight',
+      'Midnight Stem Courier',
+      'Export an AI Stems .zip pack AND log 5+ late-night verified plays (12AM–5AM).',
+      'secret',
+      'gold',
+      (stemZipExports >= 1 ? 1 : 0) + (lateNightPlays >= 5 ? 1 : 0),
+      2,
+      (c, t) => `${c} / ${t} conditions`,
+      stemZipExports >= 1 && lateNightPlays >= 5,
+      { secret: true, secretHint: 'Archive a .zip stem pack while keeping the studio awake past midnight.' }
+    ),
+    makeAch(
+      'secret-harmonic-archivist',
+      'Key-Locked Librarian',
+      'Analyze BPM & Key on 50+ tracks AND hold 3+ multi-version song groups.',
+      'secret',
+      'gold',
+      (analyzedHarmonicCount >= 50 ? 1 : 0) + (multiVersionSongsCount >= 3 ? 1 : 0),
+      2,
+      (c, t) => `${c} / ${t} conditions`,
+      analyzedHarmonicCount >= 50 && multiVersionSongsCount >= 3,
+      { secret: true, secretHint: 'Map harmonic keys alongside multiple alternate takes of the same cut.' }
+    ),
+    makeAch(
+      'secret-boss-and-blackout',
+      'Apex Weekly Grinder',
+      'Clear 4 Weekly Boss Milestones AND finish at least 1 Weekly Bingo Blackout.',
+      'secret',
+      'diamond',
+      (claimedBossWeeksCount >= 4 ? 1 : 0) + (bingoBlackoutWeeksCount >= 1 ? 1 : 0),
+      2,
+      (c, t) => `${c} / ${t} milestones`,
+      claimedBossWeeksCount >= 4 && bingoBlackoutWeeksCount >= 1,
+      { secret: true, secretHint: 'Slay four weekly bosses and black out an entire bingo card.' }
+    ),
+    makeAch(
+      'secret-omni-era-collector',
+      'Chronicle Complete',
+      'Own tracks in all 12 canonical eras AND push 3+ eras past Mastery Level 10.',
+      'secret',
+      'legendary',
+      (ownedEraCodesCount >= 12 ? 1 : 0) + (erasMastery10Plus >= 3 ? 1 : 0),
+      2,
+      (c, t) => `${c} / ${t} milestones`,
+      ownedEraCodesCount >= 12 && erasMastery10Plus >= 3,
+      { secret: true, secretHint: 'Collect every canonical Juice WRLD era and master three of them.' },
+      'mythic'
+    ),
+    makeAch(
+      'secret-stem-studio-grandmaster',
+      '999 Mastering Suite',
+      'Cache 50+ isolated AI stems, generate 10+ dry vocals, AND export 15+ .zip stem packs.',
+      'secret',
+      'legendary',
+      (cachedStemsCount >= 50 ? 1 : 0) + (cachedDryStemsCount >= 10 ? 1 : 0) + (stemZipExports >= 15 ? 1 : 0),
+      3,
+      (c, t) => `${c} / ${t} milestones`,
+      cachedStemsCount >= 50 && cachedDryStemsCount >= 10 && stemZipExports >= 15,
+      { secret: true, secretHint: 'Command separation, AI de-reverb, and stem pack archiving at scale.' },
+      'mythic'
+    ),
+    makeAch(
+      'secret-two-thousand-unique',
+      'Deep Vault Completionist',
+      'Complete verified plays on 1,500 unique tracks in your local archive.',
+      'secret',
+      'legendary',
+      uniquePlayed,
+      1500,
+      (c, t) => `${c.toLocaleString()} / ${t.toLocaleString()} tracks`,
+      undefined,
+      { secret: true, secretHint: 'Leave virtually no track unheard across a massive local vault.' },
       'mythic'
     ),
   ];

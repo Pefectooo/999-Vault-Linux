@@ -31,6 +31,8 @@ import {
   computeSonicAndVaultAnalytics,
 } from '../utils/statsHelpers';
 import { computeVaultAchievements, summarizeVaultAchievements } from '../utils/achievements';
+import { useStemsStore } from '../stores/useStemsStore';
+import { useRadioStore } from '../stores/useRadioStore';
 import { TrackCover } from './TrackCover';
 import type { AudioTrack } from '../types';
 
@@ -135,6 +137,11 @@ export const WrappedCardModal: React.FC<WrappedCardModalProps> = ({
   const dailyActivity = useStatsStore((s) => s.dailyActivity);
   const verifiedPlayLog = useStatsStore((s) => s.verifiedPlayLog);
   const tracks = useLibraryStore((s) => s.tracks);
+  const stemsCacheEntries = useStemsStore((s) => s.cacheEntries);
+  const stemsReadyByTrackId = useStemsStore((s) => s.readyByTrackId);
+  const customRadioCount = useRadioStore((s) => s.customStations.length);
+  const stemZipExports = useXpStore((s) => s.stemZipExports ?? 0);
+  const claimedBossWeeks = useXpStore((s) => s.claimedBossWeeks ?? {});
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -254,6 +261,19 @@ export const WrappedCardModal: React.FC<WrappedCardModalProps> = ({
           pinnedAchievementsCount: pinnedAchievementIds.length,
           passportExportCount,
           dataExportCount,
+          stemZipExports,
+          cachedStemsCount: new Set([
+            ...stemsCacheEntries.map((e) => e.trackHash),
+            ...Object.values(stemsReadyByTrackId).map((e) => e.trackHash),
+          ]).size,
+          cachedDryStemsCount: new Set([
+            ...stemsCacheEntries.filter((e) => e.hasDryVocals).map((e) => e.trackHash),
+            ...Object.values(stemsReadyByTrackId)
+              .filter((e) => e.hasDryVocals)
+              .map((e) => e.trackHash),
+          ]).size,
+          claimedBossWeeksCount: Object.keys(claimedBossWeeks).length,
+          customRadiosCount: customRadioCount,
         }
       ),
     [
@@ -282,6 +302,11 @@ export const WrappedCardModal: React.FC<WrappedCardModalProps> = ({
       pinnedAchievementIds.length,
       passportExportCount,
       dataExportCount,
+      stemZipExports,
+      stemsCacheEntries,
+      stemsReadyByTrackId,
+      claimedBossWeeks,
+      customRadioCount,
     ]
   );
 

@@ -93,6 +93,7 @@ const EMPTY_XP_PROFILE: XpProfileData = {
   barFinderJumps: 0,
   ambientMinutes: 0,
   ambientSessionsStarted: 0,
+  stemZipExports: 0,
   xpResetBaseline: 0,
   progressionResetAt: null,
 };
@@ -182,6 +183,7 @@ interface XpStoreState extends XpProfileData {
   recordBarFinderJump: () => void;
   recordAmbientSessionStart: () => void;
   addAmbientMinutes: (minutes: number) => void;
+  recordStemZipExport: () => void;
   syncProgressionAndNotify: (
     achievements: VaultAchievement[],
     levelInfo: LevelProgressInfo
@@ -349,6 +351,10 @@ export const useXpStore = create<XpStoreState>((set, get) => ({
         typeof saved.ambientSessionsStarted === 'number'
           ? Math.max(0, saved.ambientSessionsStarted)
           : 0,
+      stemZipExports:
+        typeof saved.stemZipExports === 'number' && Number.isFinite(saved.stemZipExports)
+          ? Math.max(0, Math.floor(saved.stemZipExports))
+          : 0,
       xpResetBaseline:
         typeof saved.xpResetBaseline === 'number' && Number.isFinite(saved.xpResetBaseline)
           ? Math.max(0, Math.round(saved.xpResetBaseline))
@@ -383,7 +389,7 @@ export const useXpStore = create<XpStoreState>((set, get) => ({
       streakShieldDates: s.streakShieldDates.slice(-90),
       streakShieldAutoProtect: s.streakShieldAutoProtect,
       pinnedAchievementIds: s.pinnedAchievementIds.slice(0, 9),
-      seenUnlockedAchievementIds: s.seenUnlockedAchievementIds.slice(0, 400),
+      seenUnlockedAchievementIds: s.seenUnlockedAchievementIds.slice(0, 600),
       lastCelebratedLevel: s.lastCelebratedLevel,
       arenaStats: s.arenaStats,
       savedTournaments: s.savedTournaments.slice(0, 50),
@@ -401,6 +407,7 @@ export const useXpStore = create<XpStoreState>((set, get) => ({
       barFinderJumps: s.barFinderJumps,
       ambientMinutes: Math.round(s.ambientMinutes * 10) / 10,
       ambientSessionsStarted: s.ambientSessionsStarted,
+      stemZipExports: s.stemZipExports ?? 0,
       xpResetBaseline: s.xpResetBaseline ?? 0,
       progressionResetAt: s.progressionResetAt ?? null,
     };
@@ -1095,6 +1102,14 @@ export const useXpStore = create<XpStoreState>((set, get) => ({
   addAmbientMinutes: (minutes) => {
     if (!Number.isFinite(minutes) || minutes <= 0) return;
     set((s) => ({ ambientMinutes: s.ambientMinutes + minutes }));
+    scheduleXpPersist(() => get().persist());
+  },
+
+  recordStemZipExport: () => {
+    set((s) => ({ stemZipExports: (s.stemZipExports ?? 0) + 1 }));
+    get().logXpEvent('curation', 15, 'Stem Pack Exported (.zip)', 'Archived isolated stems pack', {
+      silentToast: true,
+    });
     scheduleXpPersist(() => get().persist());
   },
 

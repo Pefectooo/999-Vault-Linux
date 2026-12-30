@@ -10,6 +10,8 @@ import type {
   StemsEngineStatus,
   StemsJobProgress,
   StemsSetupProgress,
+  StemZipExportPayload,
+  StemZipExportResult,
   SweepResult,
 } from '../types';
 import { searchLyricsContent, type LocalLyricSearchHit } from './lyricSearch';
@@ -225,6 +227,7 @@ export interface VaultBridgeApi {
     ) => Promise<{ ok: boolean; freedBytes: number; status: StemsEngineStatus }>;
     cancel: (trackId?: string) => Promise<boolean>;
     exportStem: (sourceStemPath: string, defaultName: string) => Promise<string | null>;
+    exportZip: (payload: StemZipExportPayload) => Promise<StemZipExportResult>;
     onSetupProgress: (cb: (progress: StemsSetupProgress) => void) => () => void;
     onJobProgress: (cb: (progress: StemsJobProgress) => void) => () => void;
   };
@@ -727,6 +730,15 @@ const browserFallbackApi: VaultBridgeApi = {
     }),
     cancel: async () => false,
     exportStem: async () => null,
+    exportZip: async () => ({
+      cancelled: true,
+      filePath: null,
+      fileCount: 0,
+      totalBytes: 0,
+      includedFiles: [],
+      includedDryVocals: false,
+      includedLyrics: false,
+    }),
     onSetupProgress: () => () => {},
     onJobProgress: () => () => {},
   },

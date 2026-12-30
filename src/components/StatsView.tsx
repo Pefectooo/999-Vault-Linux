@@ -42,6 +42,8 @@ import { useUIStore } from '../stores/useUIStore';
 import { useGamesStore } from '../stores/useGamesStore';
 import { usePlaylistStore } from '../stores/usePlaylistStore';
 import { useXpStore } from '../stores/useXpStore';
+import { useStemsStore } from '../stores/useStemsStore';
+import { useRadioStore } from '../stores/useRadioStore';
 import { ERA_STATIONS, getEraAccent } from '../constants/eras';
 import { formatBytes, formatMinutes } from '../utils/format';
 import {
@@ -159,10 +161,14 @@ export const StatsView: React.FC = () => {
   const barFinderJumps = useXpStore((s) => s.barFinderJumps);
   const ambientMinutes = useXpStore((s) => s.ambientMinutes);
   const ambientSessionsStarted = useXpStore((s) => s.ambientSessionsStarted);
+  const stemZipExports = useXpStore((s) => s.stemZipExports ?? 0);
   const xpResetBaseline = useXpStore((s) => s.xpResetBaseline ?? 0);
   const progressionResetAt = useXpStore((s) => s.progressionResetAt ?? null);
   const togglePinnedAchievement = useXpStore((s) => s.togglePinnedAchievement);
   const recordDataExport = useXpStore((s) => s.recordDataExport);
+  const stemsCacheEntries = useStemsStore((s) => s.cacheEntries);
+  const stemsReadyByTrackId = useStemsStore((s) => s.readyByTrackId);
+  const customRadioCount = useRadioStore((s) => s.customStations.length);
 
   const [confirmReset, setConfirmReset] = useState(false);
   const [wrappedOpen, setWrappedOpen] = useState(false);
@@ -443,6 +449,19 @@ export const StatsView: React.FC = () => {
           bingoBlackoutWeeksCount: bingoBlackoutWeeks.length,
           dailyGrailsCompletedCount,
           perkRanksInvested: perkMods.totalRanksInvested,
+          stemZipExports,
+          cachedStemsCount: new Set([
+            ...stemsCacheEntries.map((e) => e.trackHash),
+            ...Object.values(stemsReadyByTrackId).map((e) => e.trackHash),
+          ]).size,
+          cachedDryStemsCount: new Set([
+            ...stemsCacheEntries.filter((e) => e.hasDryVocals).map((e) => e.trackHash),
+            ...Object.values(stemsReadyByTrackId)
+              .filter((e) => e.hasDryVocals)
+              .map((e) => e.trackHash),
+          ]).size,
+          claimedBossWeeksCount: Object.keys(claimedBossWeeks).length,
+          customRadiosCount: customRadioCount,
         }
       ),
     [
@@ -481,9 +500,14 @@ export const StatsView: React.FC = () => {
       ambientMinutes,
       ambientSessionsStarted,
       claimedBingoLines,
+      claimedBossWeeks,
       bingoBlackoutWeeks.length,
       dailyGrailsCompletedCount,
       perkMods.totalRanksInvested,
+      stemZipExports,
+      stemsCacheEntries,
+      stemsReadyByTrackId,
+      customRadioCount,
     ]
   );
 
@@ -2233,7 +2257,7 @@ export const StatsView: React.FC = () => {
       {/* Saved Lyric Quote Cards Gallery */}
       <SavedLyricQuotesSection quotes={savedQuotes} tracks={tracks} />
 
-      {/* 999 Vault Trophy Room (136 Achievements incl. 25 Secret Trophies, 6 Rarities & Tier I-V Chains) */}
+      {/* 999 Vault Trophy Room (Dynamic Catalog, 6 Rarities & Multi-Tier Chains) */}
       <section className="vault-glass rounded-2xl border p-5 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
@@ -2261,7 +2285,7 @@ export const StatsView: React.FC = () => {
                 type="text"
                 value={achievementSearch}
                 onChange={(e) => setAchievementSearch(e.target.value)}
-                placeholder="Search 136 trophies..."
+                placeholder={`Search ${achievementSummary.total} trophies...`}
                 className="vault-input pl-7 pr-2.5 py-1 text-[11px] text-white placeholder:text-[var(--text-muted)] w-44"
               />
             </div>

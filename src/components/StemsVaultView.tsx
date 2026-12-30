@@ -15,6 +15,7 @@ import {
   HardDrive,
   ListChecks,
   StopCircle,
+  Archive,
 } from 'lucide-react';
 import {
   useStemsStore,
@@ -71,6 +72,8 @@ export const StemsVaultView: React.FC = () => {
   const separateAndActivateTrack = useStemsStore((s) => s.separateAndActivateTrack);
   const dereverbTrack = useStemsStore((s) => s.dereverbTrack);
   const exportTrackStem = useStemsStore((s) => s.exportTrackStem);
+  const exportingZipTrackId = useStemsStore((s) => s.exportingZipTrackId);
+  const exportTrackStemZip = useStemsStore((s) => s.exportTrackStemZip);
   const enqueueBatchSeparation = useStemsStore((s) => s.enqueueBatchSeparation);
   const removeBatchItem = useStemsStore((s) => s.removeBatchItem);
   const clearCompletedBatch = useStemsStore((s) => s.clearCompletedBatch);
@@ -614,6 +617,25 @@ export const StemsVaultView: React.FC = () => {
                           title="Export cleaned vocals (FLAC)"
                         >
                           <Download size={13.5} />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={exportingZipTrackId === group.matchedTrack!.id}
+                          onClick={() =>
+                            void exportTrackStemZip(
+                              group.matchedTrack!,
+                              group.bestVariant.performanceMode
+                            )
+                          }
+                          className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.12] border border-white/[0.08] text-[11px] font-medium text-white/85 hover:text-white transition disabled:opacity-50"
+                          title="Export lossless .zip pack (Vocals + Instrumental + Dry Vocals/.lrc if present + README.txt)"
+                        >
+                          {exportingZipTrackId === group.matchedTrack!.id ? (
+                            <Loader2 size={12} className="animate-spin" style={{ color: 'var(--accent)' }} />
+                          ) : (
+                            <Archive size={12} style={{ color: 'var(--accent)' }} />
+                          )}
+                          <span>{exportingZipTrackId === group.matchedTrack!.id ? 'Packing…' : 'ZIP Pack'}</span>
                         </button>
                       </>
                     )}

@@ -427,4 +427,26 @@ export interface StemsCacheListItem {
   lastAccessedAt: number;
 }
 
+export interface StemZipExportPayload {
+  trackId: string;
+  trackTitle: string;
+  trackArtist?: string | null;
+  eraName?: string | null;
+  bpm?: number | null;
+  musicalKey?: string | null;
+  performanceMode?: StemPerformanceMode | null;
+  vocalsPath: string;
+  instrumentalPath: string;
+  dryVocalsPath?: string | null;
+  sidecarLrcPath?: string | null;
+}
 
+export interface StemZipExportResult {
+  cancelled: boolean;
+  filePath: string | null;
+  fileCount: number;
+  totalBytes: number;
+  includedFiles: string[];
+  includedDryVocals: boolean;
+  includedLyrics: boolean;
+}

@@ -5,6 +5,8 @@ import { useStatsStore } from '../stores/useStatsStore';
 import { usePlaylistStore } from '../stores/usePlaylistStore';
 import { useGamesStore } from '../stores/useGamesStore';
 import { useXpStore } from '../stores/useXpStore';
+import { useStemsStore } from '../stores/useStemsStore';
+import { useRadioStore } from '../stores/useRadioStore';
 import { useUIStore } from '../stores/useUIStore';
 import {
   ACHIEVEMENT_RARITY_META,
@@ -97,7 +99,11 @@ export const ProgressionHudOverlay: React.FC = () => {
   const barFinderJumps = useXpStore((s) => s.barFinderJumps);
   const ambientMinutes = useXpStore((s) => s.ambientMinutes);
   const ambientSessionsStarted = useXpStore((s) => s.ambientSessionsStarted);
+  const stemZipExports = useXpStore((s) => s.stemZipExports ?? 0);
   const xpResetBaseline = useXpStore((s) => s.xpResetBaseline ?? 0);
+  const stemsCacheEntries = useStemsStore((s) => s.cacheEntries);
+  const stemsReadyByTrackId = useStemsStore((s) => s.readyByTrackId);
+  const customRadioCount = useRadioStore((s) => s.customStations.length);
 
   const liveXpToasts = useXpStore((s) => s.liveXpToasts);
   const trophyUnlockToasts = useXpStore((s) => s.trophyUnlockToasts);
@@ -176,6 +182,19 @@ export const ProgressionHudOverlay: React.FC = () => {
         bingoBlackoutWeeksCount: bingoBlackoutWeeks.length,
         dailyGrailsCompletedCount,
         perkRanksInvested: perkMods.totalRanksInvested,
+        stemZipExports,
+        cachedStemsCount: new Set([
+          ...stemsCacheEntries.map((e) => e.trackHash),
+          ...Object.values(stemsReadyByTrackId).map((e) => e.trackHash),
+        ]).size,
+        cachedDryStemsCount: new Set([
+          ...stemsCacheEntries.filter((e) => e.hasDryVocals).map((e) => e.trackHash),
+          ...Object.values(stemsReadyByTrackId)
+            .filter((e) => e.hasDryVocals)
+            .map((e) => e.trackHash),
+        ]).size,
+        claimedBossWeeksCount: Object.keys(claimedBossWeeks).length,
+        customRadiosCount: customRadioCount,
       }
     );
     const achSummary = summarizeVaultAchievements(achs);
@@ -246,6 +265,10 @@ export const ProgressionHudOverlay: React.FC = () => {
     barFinderJumps,
     ambientMinutes,
     ambientSessionsStarted,
+    stemZipExports,
+    stemsCacheEntries,
+    stemsReadyByTrackId,
+    customRadioCount,
     xpResetBaseline,
   ]);
 

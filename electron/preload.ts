@@ -13,6 +13,8 @@ import type {
   StemsEngineStatus,
   StemsJobProgress,
   StemsSetupProgress,
+  StemZipExportPayload,
+  StemZipExportResult,
 } from './types.js';
 
 const vaultApi = {
@@ -276,6 +278,8 @@ const vaultApi = {
     cancel: (trackId?: string): Promise<boolean> => ipcRenderer.invoke('stems:cancel', trackId),
     exportStem: (sourceStemPath: string, defaultName: string): Promise<string | null> =>
       ipcRenderer.invoke('stems:exportStem', sourceStemPath, defaultName),
+    exportZip: (payload: StemZipExportPayload): Promise<StemZipExportResult> =>
+      ipcRenderer.invoke('stems:exportZip', payload),
     onSetupProgress: (cb: (progress: StemsSetupProgress) => void): (() => void) => {
       const listener = (_e: unknown, progress: StemsSetupProgress) => cb(progress);
       ipcRenderer.on('stems:setupProgress', listener);
