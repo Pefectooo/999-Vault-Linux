@@ -7627,6 +7627,7 @@ describe('Wave 3.2 — Declarative Non-Overlapping Layout, Cover Materialization
         accentHex: compiled169.style.accentHex,
         fontFilePath: compiled169.style.resolvedVideoStyle.fontFilePath,
         preferVaapi: false,
+        animatedBackdrop: false,
       });
 
       expect(res169.ok, res169.error).toBe(true);
@@ -7695,8 +7696,8 @@ describe('Wave 3.2 — Declarative Non-Overlapping Layout, Cover Materialization
           out169,
           '-vf',
           'select=between(n\\,114\\,123)',
-          '-vsync',
-          '0',
+          '-fps_mode',
+          'passthrough',
           '-f',
           'rawvideo',
           '-pix_fmt',
