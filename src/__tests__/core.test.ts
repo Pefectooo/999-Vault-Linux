@@ -6498,6 +6498,7 @@ describe('Wave 3 — Clip Maker ASS Karaoke Compiler & Real Headless FFmpeg MP4 
       endSec: 20,
       playbackRate: 0.8,
       aspect: '9:16',
+      animationMode: 'fill',
       stylePreset: 'active',
       activeKaraoke: {
         adaptiveColor: false,
@@ -7161,6 +7162,776 @@ describe('Wave 3.1 — Fullscreen-Style Karaoke Video Layout, Exact Style Inheri
     }
   }, 60_000);
 });
+
+describe('Wave 3.2 — Declarative Non-Overlapping Layout, Cover Materialization, True 60fps Fluidity & 7 Animation Modes', () => {
+  it('enforces strict sub-box containment (spectrumLabelBox + spectrumBarsBox inside spectrumBox) and 16:9 vertical clearances', async () => {
+    const {
+      computeClipLayoutGeometry,
+      rectsOverlap,
+      rectContains,
+    } = await import('../audio/karaokeVideoLayout');
+
+    for (const aspect of ['16:9', '9:16', '1:1'] as const) {
+      for (const lineCount of [3, 5] as const) {
+        const geo = computeClipLayoutGeometry({
+          aspect,
+          showHeader: true,
+          showSpectrum: true,
+          hasCover: true,
+          hasLyrics: true,
+          hasMetadata: aspect === '16:9',
+          lineCount,
+        });
+
+        expect(geo.spectrumBox).not.toBeNull();
+        expect(geo.spectrumLabelBox).not.toBeNull();
+        expect(geo.spectrumBarsBox).not.toBeNull();
+
+        // Both spectrumLabelBox and spectrumBarsBox MUST live strictly inside spectrumBox and never overlap each other
+        expect(rectContains(geo.spectrumBox!, geo.spectrumLabelBox!)).toBe(true);
+        expect(rectContains(geo.spectrumBox!, geo.spectrumBarsBox!)).toBe(true);
+        expect(rectsOverlap(geo.spectrumLabelBox!, geo.spectrumBarsBox!, 4)).toBe(false);
+        expect(geo.spectrumBarsBox!.y).toBeGreaterThanOrEqual(
+          geo.spectrumLabelBox!.y + geo.spectrumLabelBox!.height + 4
+        );
+
+        if (aspect === '16:9') {
+          expect(geo.coverBox).not.toBeNull();
+          expect(geo.headerBox).not.toBeNull();
+          expect(geo.metadataBox).not.toBeNull();
+          expect(geo.lyricsBox).not.toBeNull();
+
+          const coverToHeaderGap = geo.headerBox!.y - (geo.coverBox!.y + geo.coverBox!.height);
+          const headerToSpectrumGap = geo.spectrumBox!.y - (geo.headerBox!.y + geo.headerBox!.height);
+          const spectrumToMetaGap = geo.metadataBox!.y - (geo.spectrumBox!.y + geo.spectrumBox!.height);
+
+          expect(coverToHeaderGap).toBeGreaterThanOrEqual(28);
+          expect(headerToSpectrumGap).toBeGreaterThanOrEqual(24);
+          expect(spectrumToMetaGap).toBeGreaterThanOrEqual(20);
+          expect(geo.progressBarBox.y).toBeGreaterThanOrEqual(
+            geo.metadataBox!.y + geo.metadataBox!.height + 8
+          );
+          expect(geo.progressBarBox.y).toBeGreaterThanOrEqual(
+            geo.lyricsBox!.y + geo.lyricsBox!.height + 8
+          );
+        }
+      }
+    }
+  });
+
+  it('guards against DEFAULT_ADAPTIVE_PALETTE amber hijacking and resolves live CSS accent + exact ASS BGR tags', async () => {
+    const {
+      isDefaultFallbackAdaptivePalette,
+      cssColorToAssColor,
+      cssColorToAssBgrTag,
+      resolveKaraokeVideoStyle,
+    } = await import('../audio/resolveKaraokeVideoStyle');
+
+    expect(
+      isDefaultFallbackAdaptivePalette({
+        dominant: '#d97706',
+        vibrant: '#f59e0b',
+        glow: 'rgba(245, 158, 11, 0.35)',
+      })
+    ).toBe(true);
+    expect(
+      isDefaultFallbackAdaptivePalette({
+        dominant: '#65A30D',
+        vibrant: '#84CC16',
+        glow: 'rgba(132, 204, 22, 0.42)',
+      })
+    ).toBe(false);
+
+    expect(cssColorToAssColor('#84CC16', 1)).toBe('&H0016CC84');
+    expect(cssColorToAssBgrTag('#84CC16')).toBe('&H16CC84&');
+
+    // When adaptivePalette is the amber default fallback but liveCssAccentHex is neon green, neon green wins!
+    const resolved = resolveKaraokeVideoStyle({
+      preset: 'active',
+      activeKaraoke: {
+        adaptiveColor: true,
+        visualMode: 'pop',
+        wordHighlightColor: '#f59e0b',
+        textTransform: 'uppercase',
+      },
+      adaptivePalette: {
+        dominant: '#d97706',
+        vibrant: '#f59e0b',
+      },
+      liveCssAccentHex: '#84CC16',
+      lineCount: 3,
+    });
+
+    expect(resolved.accentHex).toBe('#84CC16');
+    expect(resolved.animationMode).toBe('pop');
+    expect(resolved.isAdaptive).toBe(true);
+  });
+
+  it('materializes cover art from file path, file:// URL, and data:image/png;base64 into guaranteed opaque RGB24 cover.png', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const { resolveAndMaterializeCoverPng } = await import('../../electron/clipVideoExporter');
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), '999-vault-cover-mat-'));
+    try {
+      const srcPng = path.join(tmpDir, 'src_green.png');
+      const gen = spawnSync('ffmpeg', [
+        '-y',
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=c=0x84CC16:s=128x128:d=0.1',
+        '-frames:v',
+        '1',
+        srcPng,
+      ]);
+      expect(gen.status).toBe(0);
+      const rawBytes = await fs.readFile(srcPng);
+      const dataUrl = `data:image/png;base64,${rawBytes.toString('base64')}`;
+
+      const pathDir = path.join(tmpDir, 'from_path');
+      const fileUrlDir = path.join(tmpDir, 'from_fileurl');
+      const dataUrlDir = path.join(tmpDir, 'from_dataurl');
+      const missingDir = path.join(tmpDir, 'from_missing');
+      await Promise.all([
+        fs.mkdir(pathDir, { recursive: true }),
+        fs.mkdir(fileUrlDir, { recursive: true }),
+        fs.mkdir(dataUrlDir, { recursive: true }),
+        fs.mkdir(missingDir, { recursive: true }),
+      ]);
+
+      const fromPath = await resolveAndMaterializeCoverPng({
+        tmpDir: pathDir,
+        coverImagePath: srcPng,
+      });
+      expect(fromPath.loaded).toBe(true);
+      expect(fromPath.source).toBe('file');
+      expect(fromPath.coverPngPath).toBe(path.join(pathDir, 'cover.png'));
+
+      const fromFileUrl = await resolveAndMaterializeCoverPng({
+        tmpDir: fileUrlDir,
+        coverImagePath: `file://${srcPng}`,
+      });
+      expect(fromFileUrl.loaded).toBe(true);
+
+      const fromDataUrl = await resolveAndMaterializeCoverPng({
+        tmpDir: dataUrlDir,
+        coverDataUrl: dataUrl,
+      });
+      expect(fromDataUrl.loaded).toBe(true);
+      expect(fromDataUrl.source).toBe('dataUrl');
+      expect(fromDataUrl.warning).toBeUndefined();
+
+      const fromMissing = await resolveAndMaterializeCoverPng({
+        tmpDir: missingDir,
+        coverImagePath: path.join(tmpDir, 'does_not_exist.png'),
+      });
+      expect(fromMissing.loaded).toBe(false);
+      expect(fromMissing.warning).toBeTruthy();
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('compiles zero-truncation 3-line & 5-line stacks and all 7 animation modes with smooth \\move glides and double-time clamping', async () => {
+    const { compileClipAssSubtitles } = await import('../audio/clipAssCompiler');
+    const { VALID_CLIP_ANIMATION_MODES } = await import('../audio/resolveKaraokeVideoStyle');
+
+    const longLinesLrc = [
+      '[00:00.20]Crossing over every single timezone chasing down the midnight horizon',
+      '[00:01.00]Driving down the highway with the neon emerald dashboard glowing bright',
+      '[00:01.90]<00:01.90>Living <00:02.15>in <00:02.35>two <00:02.55>different <00:02.85>time <00:03.10>zones <00:03.40>watching <00:03.65>constellations',
+      '[00:04.00]Never letting static break the melody inside the late night studio',
+      '[00:04.80]Hold the rhythm steady til the morning sunlight hits the windshield',
+    ].join('\n');
+
+    // 1. Verify ZERO ellipsis truncation on 55+ char lines in BOTH 3-line and 5-line modes
+    for (const lineCount of [3, 5] as const) {
+      const compiled = compileClipAssSubtitles({
+        rawLrc: longLinesLrc,
+        startSec: 0,
+        endSec: 5.5,
+        aspect: '16:9',
+        lineCount,
+        stylePreset: 'active',
+        activeKaraoke: {
+          adaptiveColor: true,
+          visualMode: 'pop',
+          textTransform: 'uppercase',
+          glowIntensity: 0.85,
+        },
+        adaptivePalette: { vibrant: '#84CC16' },
+        includeLyrics: true,
+        showHeader: true,
+        showSpectrum: true,
+        hasCover: true,
+        trackTitle: 'Time Zones',
+        trackArtist: 'Juice WRLD',
+        metadata: {
+          statusLabel: 'Leaked',
+          eraCode: 'DRFL',
+          eraName: 'Death Race for Love',
+          recordedDate: 'May 2019',
+          producers: ['Nick Mira', 'DT'],
+        },
+      });
+
+      const dialogueLines = compiled.assContent
+        .split('\n')
+        .filter((l) => l.startsWith('Dialogue:'));
+      const lyricDialogues = dialogueLines.filter((l) =>
+        /,(Karaoke|ActiveGlow|ContextLine|OuterLine),/.test(l)
+      );
+
+      // Zero ellipsis truncation anywhere in lyric lines!
+      for (const dl of lyricDialogues) {
+        expect(dl).not.toContain('…');
+        expect(dl).not.toContain('...');
+      }
+
+      // Every cue's final word survives intact (including outer ±2 lines in 5-line mode)
+      const joinedLyrics = lyricDialogues.join('\n');
+      expect(joinedLyrics).toContain('HORIZON');
+      expect(joinedLyrics).toContain('BRIGHT');
+      expect(joinedLyrics).toContain('CONSTELLATIONS');
+      expect(joinedLyrics).toContain('STUDIO');
+      expect(joinedLyrics).toContain('WINDSHIELD');
+
+      // Smooth \move transitions present on slot transitions
+      expect(joinedLyrics).toContain('\\move(');
+      // LIVE SPECTRUM + ACTIVE badges and readable two-column metadata table present
+      expect(compiled.assContent).toContain('LIVE SPECTRUM');
+      expect(compiled.assContent).toContain('ACTIVE');
+      expect(compiled.assContent).toContain('RECORDED');
+      expect(compiled.assContent).toContain('PRODUCERS');
+    }
+
+    // 2. Verify all 7 Fullscreen Karaoke animation modes emit distinct mode-faithful ASS tags
+    expect(VALID_CLIP_ANIMATION_MODES).toEqual([
+      'verse',
+      'word',
+      'pop',
+      'letter',
+      'fill',
+      'spotlight',
+      'bounce',
+    ]);
+
+    const modeOutputs = new Map<string, string>();
+    for (const mode of VALID_CLIP_ANIMATION_MODES) {
+      const compiled = compileClipAssSubtitles({
+        rawLrc: longLinesLrc,
+        startSec: 0,
+        endSec: 5.5,
+        aspect: '16:9',
+        lineCount: 3,
+        animationMode: mode,
+        stylePreset: 'active',
+        activeKaraoke: { adaptiveColor: true, textTransform: 'uppercase' },
+        adaptivePalette: { vibrant: '#84CC16' },
+        includeLyrics: true,
+        showHeader: false,
+        trackTitle: 'Time Zones',
+        trackArtist: 'Juice WRLD',
+      });
+
+      expect(compiled.style.animationMode).toBe(mode);
+      expect(compiled.assContent).toContain('\\move(');
+      expect(compiled.assContent).not.toMatch(/Dialogue: \d+,-/);
+
+      const activeCueLine = compiled.assContent
+        .split('\n')
+        .find((l) => l.startsWith('Dialogue: 2,0:00:01.90,0:00:04.00,Karaoke'));
+      expect(activeCueLine, `Missing active cue for mode=${mode}`).toBeDefined();
+      modeOutputs.set(mode, activeCueLine!);
+
+      if (mode === 'pop' || mode === 'bounce') {
+        expect(activeCueLine).toContain('\\fscx');
+        expect(activeCueLine).toContain('\\fscy');
+      }
+      if (mode === 'fill') {
+        expect(activeCueLine).toContain('\\kf');
+      }
+      if (mode === 'word') {
+        expect(activeCueLine).toMatch(/\\1c&H[0-9A-F]{6}&\\t\(/);
+      }
+      if (mode === 'spotlight') {
+        expect(activeCueLine).toContain('\\fscx102\\fscy102');
+        const activeGlowLine = compiled.assContent
+          .split('\n')
+          .find((l) => l.startsWith('Dialogue: 1,0:00:01.90,0:00:04.00,ActiveGlow'));
+        expect(activeGlowLine).toContain('\\blur');
+      }
+      if (mode === 'letter') {
+        expect(activeCueLine).toMatch(/\\t\(\d+,\d+,\\1c/);
+      }
+    }
+
+    // Confirm modes are genuinely distinct (not identical templates)
+    expect(modeOutputs.get('pop')).not.toBe(modeOutputs.get('verse'));
+    expect(modeOutputs.get('letter')).not.toBe(modeOutputs.get('fill'));
+    expect(modeOutputs.get('spotlight')).not.toBe(modeOutputs.get('bounce'));
+
+    // 3. Rapid double-time cues clamp moveDurMs <= 35% of cue duration with zero negative timestamps
+    const rapidLrc = [
+      '[00:00.10]Fast bar one',
+      '[00:00.32]Fast bar two',
+      '[00:00.54]Fast bar three',
+      '[00:00.76]Fast bar four',
+    ].join('\n');
+    const rapidCompiled = compileClipAssSubtitles({
+      rawLrc: rapidLrc,
+      startSec: 0,
+      endSec: 0.98,
+      aspect: '16:9',
+      lineCount: 3,
+      animationMode: 'pop',
+      stylePreset: 'active',
+      adaptivePalette: { vibrant: '#84CC16' },
+      includeLyrics: true,
+      showHeader: false,
+      trackTitle: 'Time Zones',
+      trackArtist: 'Juice WRLD',
+    });
+    const moveMatches = [...rapidCompiled.assContent.matchAll(/\\move\([^,]+,[^,]+,[^,]+,[^,]+,(\d+),(\d+)\)/g)];
+    expect(moveMatches.length).toBeGreaterThan(0);
+    for (const m of moveMatches) {
+      const t1 = Number(m[1]);
+      const t2 = Number(m[2]);
+      expect(t1).toBeGreaterThanOrEqual(0);
+      expect(t2 - t1).toBeLessThanOrEqual(85); // <= 35% of 220ms (clamped cleanly)
+    }
+  });
+
+  it('renders true 60fps CFR 16:9 MP4 (data-URL green cover, 3 lines, Pop mode) with zero frozen consecutive frames across transition window + clean midpoint pixels + 9:16 sanity render', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const { compileClipAssSubtitles } = await import('../audio/clipAssCompiler');
+    const {
+      probeFfmpegCapabilities,
+      exportClipKaraokeVideo,
+    } = await import('../../electron/clipVideoExporter');
+
+    const caps = await probeFfmpegCapabilities(true);
+    expect(caps.ffmpegAvailable).toBe(true);
+    expect(caps.ffprobeAvailable).toBe(true);
+
+    // Synthesize 4.0s rich dynamic multi-harmonic stereo WAV (varying amplitude/frequency so spectrum moves every 16.67ms frame!)
+    const sr = 48000;
+    const durationSec = 4.0;
+    const frames = Math.round(sr * durationSec);
+    const left = new Float32Array(frames);
+    const right = new Float32Array(frames);
+    for (let i = 0; i < frames; i++) {
+      const t = i / sr;
+      const pulse = 0.55 + 0.45 * Math.sin(2 * Math.PI * 3.7 * t);
+      const sweepHz = 220 + 680 * (0.5 + 0.5 * Math.sin(2 * Math.PI * 2.1 * t));
+      const sig =
+        pulse *
+        (0.28 * Math.sin(2 * Math.PI * 96 * t) +
+          0.22 * Math.sin(2 * Math.PI * sweepHz * t) +
+          0.18 * Math.sin(2 * Math.PI * 1420 * t) +
+          0.14 * Math.sin(2 * Math.PI * 3100 * t));
+      left[i] = sig;
+      right[i] = sig * (0.85 + 0.15 * Math.cos(2 * Math.PI * 4.3 * t));
+    }
+    const wavBytes = encodePcmChannelsToWav([left, right], sr);
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), '999-vault-wave32-60fps-'));
+    try {
+      // Generate bright neon green #84CC16 cover PNG and pass as data:image/png;base64,... for 16:9
+      const greenCoverPath = path.join(tmpDir, 'time_zones_green.png');
+      const genCover = spawnSync('ffmpeg', [
+        '-y',
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=c=0x84CC16:s=256x256:d=0.1',
+        '-frames:v',
+        '1',
+        greenCoverPath,
+      ]);
+      expect(genCover.status).toBe(0);
+      const coverDataUrl = `data:image/png;base64,${(await fs.readFile(greenCoverPath)).toString('base64')}`;
+
+      // Cue switch at t=1.90s right inside our 10-frame smoothness window (frames 114..123 = 1.90s..2.05s)
+      const testLrc = [
+        '[00:00.20]Previous bar glides upward smoothly without clipping any words',
+        '[00:01.90]<00:01.90>Living <00:02.08>in <00:02.22>two <00:02.38>different <00:02.60>time <00:02.82>zones <00:03.02>tonight',
+        '[00:03.25]Upcoming bar stays crystal clear underneath the glowing line',
+      ].join('\n');
+
+      const compiled169 = compileClipAssSubtitles({
+        rawLrc: testLrc,
+        startSec: 0,
+        endSec: durationSec,
+        aspect: '16:9',
+        lineCount: 3,
+        animationMode: 'pop',
+        stylePreset: 'active',
+        activeKaraoke: {
+          adaptiveColor: true,
+          visualMode: 'pop',
+          fontFamily: "'Anton', 'Outfit', sans-serif",
+          fontWeight: 800,
+          textTransform: 'uppercase',
+          alignment: 'center',
+          highlightEffect: 'neon-glow',
+          glowIntensity: 0.85,
+          wordHighlightColor: '#f59e0b',
+        },
+        adaptivePalette: {
+          vibrant: '#84CC16',
+          dominant: '#65A30D',
+          glow: 'rgba(132, 204, 22, 0.44)',
+        },
+        installedFonts: caps.installedFonts,
+        installedFontFiles: caps.installedFontFiles,
+        includeLyrics: true,
+        showHeader: true,
+        showSpectrum: true,
+        hasCover: true,
+        trackTitle: 'Time Zones',
+        trackArtist: 'Juice WRLD',
+        metadata: {
+          statusLabel: 'Leaked',
+          eraCode: 'DRFL',
+          eraName: 'Death Race for Love',
+          recordedDate: 'May 2019',
+          producers: ['Nick Mira', 'DT'],
+        },
+      });
+
+      const out169 = path.join(tmpDir, 'wave32-16x9-60fps.mp4');
+      const res169 = await exportClipKaraokeVideo({
+        jobId: 'wave32-169-60fps',
+        wavBytes,
+        outputPath: out169,
+        durationSec,
+        aspect: '16:9',
+        fps: 60,
+        lineCount: 3,
+        animationMode: 'pop',
+        assContent: compiled169.assContent,
+        hasAssEvents: compiled169.hasEvents,
+        hasLyrics: compiled169.hasLyricsEvents,
+        hasMetadata: compiled169.hasMetadataBlock,
+        coverImagePath: null,
+        coverDataUrl,
+        showHeader: true,
+        showWaveform: true,
+        accentHex: compiled169.style.accentHex,
+        fontFilePath: compiled169.style.resolvedVideoStyle.fontFilePath,
+        preferVaapi: false,
+      });
+
+      expect(res169.ok, res169.error).toBe(true);
+      expect(res169.coverLoaded).toBe(true);
+      expect(res169.warnings ?? []).toHaveLength(0);
+      expect(res169.width).toBe(1920);
+      expect(res169.height).toBe(1080);
+
+      // 1. Strict 60fps CFR ffprobe audit (with -count_frames)
+      const probeRes = spawnSync(
+        'ffprobe',
+        [
+          '-v',
+          'error',
+          '-count_frames',
+          '-print_format',
+          'json',
+          '-show_format',
+          '-show_streams',
+          out169,
+        ],
+        { encoding: 'utf8' }
+      );
+      expect(probeRes.status).toBe(0);
+      const probed = JSON.parse(probeRes.stdout) as {
+        format: { duration: string };
+        streams: Array<{
+          codec_type: string;
+          codec_name: string;
+          pix_fmt?: string;
+          width?: number;
+          height?: number;
+          r_frame_rate?: string;
+          avg_frame_rate?: string;
+          nb_read_frames?: string;
+          sample_rate?: string;
+          channels?: number;
+        }>;
+      };
+      const vStream = probed.streams.find((s) => s.codec_type === 'video');
+      const aStream = probed.streams.find((s) => s.codec_type === 'audio');
+      expect(vStream?.codec_name).toBe('h264');
+      expect(vStream?.pix_fmt).toBe('yuv420p');
+      expect(vStream?.width).toBe(1920);
+      expect(vStream?.height).toBe(1080);
+      expect(vStream?.r_frame_rate).toBe('60/1');
+      expect(vStream?.avg_frame_rate).toBe('60/1');
+      const totalFrames = Number(vStream?.nb_read_frames ?? '0');
+      expect(totalFrames).toBeGreaterThanOrEqual(237);
+      expect(totalFrames).toBeLessThanOrEqual(243);
+      expect(aStream?.codec_name).toBe('aac');
+      expect(aStream?.sample_rate).toBe('48000');
+      expect(aStream?.channels).toBe(2);
+
+      // 2. True-60fps 10-consecutive-frame motion audit across transition window (frames 114..123 = t=1.90s..2.05s)
+      const frameW = 1920;
+      const frameH = 1080;
+      const frameBytes = frameW * frameH * 3;
+      const raw10 = spawnSync(
+        'ffmpeg',
+        [
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-i',
+          out169,
+          '-vf',
+          'select=between(n\\,114\\,123)',
+          '-vsync',
+          '0',
+          '-f',
+          'rawvideo',
+          '-pix_fmt',
+          'rgb24',
+          'pipe:1',
+        ],
+        { maxBuffer: frameBytes * 11 }
+      );
+      expect(raw10.status).toBe(0);
+      const framesBuf = raw10.stdout as Buffer;
+      expect(framesBuf.length).toBe(frameBytes * 10);
+
+      const {
+        coverBox,
+        headerBox,
+        spectrumBarsBox,
+        lyricsBox,
+        progressBarBox,
+      } = compiled169.layout;
+      expect(coverBox).not.toBeNull();
+      expect(headerBox).not.toBeNull();
+      expect(spectrumBarsBox).not.toBeNull();
+      expect(lyricsBox).not.toBeNull();
+
+      const computeRectDelta = (
+        bufA: Buffer,
+        offsetA: number,
+        bufB: Buffer,
+        offsetB: number,
+        rect: { x: number; y: number; width: number; height: number },
+        stride = 2
+      ): number => {
+        let sumDiff = 0;
+        let samples = 0;
+        const yEnd = rect.y + rect.height;
+        const xEnd = rect.x + rect.width;
+        for (let y = rect.y; y < yEnd; y += stride) {
+          for (let x = rect.x; x < xEnd; x += stride) {
+            const p = (y * frameW + x) * 3;
+            sumDiff +=
+              Math.abs(bufA[offsetA + p]! - bufB[offsetB + p]!) +
+              Math.abs(bufA[offsetA + p + 1]! - bufB[offsetB + p + 1]!) +
+              Math.abs(bufA[offsetA + p + 2]! - bufB[offsetB + p + 2]!);
+            samples += 3;
+          }
+        }
+        return samples > 0 ? sumDiff / samples : 0;
+      };
+
+      const fullPairDeltas: number[] = [];
+      const specPairDeltas: number[] = [];
+      const lyricsPairDeltas: number[] = [];
+      for (let i = 0; i < 9; i++) {
+        const offA = i * frameBytes;
+        const offB = (i + 1) * frameBytes;
+        const specDelta = computeRectDelta(framesBuf, offA, framesBuf, offB, spectrumBarsBox!, 1);
+        const lyrDelta = computeRectDelta(framesBuf, offA, framesBuf, offB, lyricsBox!, 2);
+        const pbDelta = computeRectDelta(framesBuf, offA, framesBuf, offB, progressBarBox, 1);
+        specPairDeltas.push(specDelta);
+        lyricsPairDeltas.push(lyrDelta);
+        fullPairDeltas.push(specDelta + lyrDelta + pbDelta);
+      }
+
+      // EVERY single one of the 9 consecutive 60fps frame pairs must have real motion (zero 2-3-2-3 duplicate pauses!)
+      for (let i = 0; i < 9; i++) {
+        expect(
+          fullPairDeltas[i]!,
+          `Frozen duplicate frame pair detected at transition step ${i} (spec=${specPairDeltas[i]?.toFixed(3)}, lyr=${lyricsPairDeltas[i]?.toFixed(3)})`
+        ).toBeGreaterThan(0.05);
+      }
+      // Spectrum bars and lyric \move glide both animate smoothly across consecutive 60fps frames
+      expect(specPairDeltas.filter((d) => d > 0.05).length).toBeGreaterThanOrEqual(8);
+      expect(lyricsPairDeltas.filter((d) => d > 0.05).length).toBeGreaterThanOrEqual(7);
+
+      // 3. Settled frame at t=2.40s (after the 240ms \move glide completes cleanly) for full-layout pixel audit
+      const settledRaw = spawnSync(
+        'ffmpeg',
+        [
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-ss',
+          '2.40',
+          '-i',
+          out169,
+          '-frames:v',
+          '1',
+          '-f',
+          'rawvideo',
+          '-pix_fmt',
+          'rgb24',
+          'pipe:1',
+        ],
+        { maxBuffer: frameBytes + 65536 }
+      );
+      expect(settledRaw.status).toBe(0);
+      const settledBuf = settledRaw.stdout as Buffer;
+      expect(settledBuf.length).toBe(frameBytes);
+
+      const scanRect = (rect: { x: number; y: number; width: number; height: number }) => {
+        let greenPx = 0;
+        let orangePx = 0;
+        let brightPx = 0;
+        for (let y = rect.y; y < rect.y + rect.height; y += 2) {
+          for (let x = rect.x; x < rect.x + rect.width; x += 2) {
+            const p = (y * frameW + x) * 3;
+            const r = settledBuf[p]!;
+            const g = settledBuf[p + 1]!;
+            const b = settledBuf[p + 2]!;
+            if (g >= 120 && g > b + 40 && g >= r + 10) greenPx += 1;
+            if (r >= 210 && g >= 80 && g <= 155 && b <= 55) orangePx += 1;
+            if (r + g + b >= 240) brightPx += 1;
+          }
+        }
+        return { greenPx, orangePx, brightPx };
+      };
+
+      // (a) Cover card interior is VIVID GREEN (NOT empty black!), and outer rounded corner is cleanly masked
+      const cb = coverBox!;
+      const coverCenterP =
+        ((cb.y + Math.round(cb.height / 2)) * frameW + (cb.x + Math.round(cb.width / 2))) * 3;
+      const coverCornerP = ((cb.y + 1) * frameW + (cb.x + 1)) * 3;
+      expect(settledBuf[coverCenterP + 1]!).toBeGreaterThan(175); // bright green cover art rendered!
+      expect(settledBuf[coverCornerP + 1]!).toBeLessThan(125); // rounded corner masked away
+
+      // (b) Blurred cover backdrop outside both columns is dark-tinted green (NOT flat #000000 black!)
+      const bgSampleP = (24 * frameW + 24) * 3;
+      const bgR = settledBuf[bgSampleP]!;
+      const bgG = settledBuf[bgSampleP + 1]!;
+      const bgB = settledBuf[bgSampleP + 2]!;
+      expect(bgG).toBeGreaterThan(18);
+      expect(bgG).toBeGreaterThan(bgB + 10);
+      expect(bgR).toBeLessThan(bgG);
+
+      // (c) Header title area ('Time Zones') has white text and ZERO green spectrum bars cutting across it
+      const titleBand = {
+        x: headerBox!.x,
+        y: headerBox!.y,
+        width: headerBox!.width,
+        height: 46,
+      };
+      const titleStats = scanRect(titleBand);
+      expect(titleStats.brightPx).toBeGreaterThan(40);
+      expect(titleStats.greenPx).toBe(0);
+      expect(titleStats.orangePx).toBe(0);
+
+      // (d) spectrumBarsBox strictly inside spectrumBox below LIVE SPECTRUM has bright green bars & zero orange
+      const specStats = scanRect(spectrumBarsBox!);
+      expect(specStats.greenPx).toBeGreaterThan(60);
+      expect(specStats.orangePx).toBe(0);
+
+      // (e) Active lyric center band is green with zero orange, and all 3 rows visible in lyricsBox
+      const lb = lyricsBox!;
+      const activeBand = {
+        x: lb.x,
+        y: Math.round(lb.y + lb.height * 0.34),
+        width: lb.width,
+        height: Math.round(lb.height * 0.32),
+      };
+      const activeStats = scanRect(activeBand);
+      expect(activeStats.greenPx).toBeGreaterThan(120);
+      expect(activeStats.orangePx).toBe(0);
+      const upperBand = { x: lb.x, y: lb.y, width: lb.width, height: Math.round(lb.height * 0.38) };
+      const lowerBand = {
+        x: lb.x,
+        y: Math.round(lb.y + lb.height * 0.62),
+        width: lb.width,
+        height: Math.round(lb.height * 0.38),
+      };
+      expect(scanRect(upperBand).brightPx).toBeGreaterThan(30);
+      expect(scanRect(lowerBand).brightPx).toBeGreaterThan(30);
+
+      // (f) Progress bar filled green on left half, unfilled on right half
+      const pbY = progressBarBox.y + Math.floor(progressBarBox.height / 2);
+      const pbLeftP = (pbY * frameW + (progressBarBox.x + Math.round(progressBarBox.width * 0.25))) * 3;
+      const pbRightP = (pbY * frameW + (progressBarBox.x + Math.round(progressBarBox.width * 0.75))) * 3;
+      expect(settledBuf[pbLeftP + 1]!).toBeGreaterThan(settledBuf[pbRightP + 1]! + 50);
+
+      // 4. Quick 9:16 sanity render with local file cover path
+      const compiled916 = compileClipAssSubtitles({
+        rawLrc: testLrc,
+        startSec: 0,
+        endSec: 2.0,
+        aspect: '9:16',
+        lineCount: 3,
+        animationMode: 'bounce',
+        stylePreset: 'active',
+        activeKaraoke: { adaptiveColor: true, textTransform: 'uppercase' },
+        adaptivePalette: { vibrant: '#84CC16' },
+        installedFonts: caps.installedFonts,
+        installedFontFiles: caps.installedFontFiles,
+        includeLyrics: true,
+        showHeader: true,
+        showSpectrum: true,
+        hasCover: true,
+        trackTitle: 'Time Zones',
+        trackArtist: 'Juice WRLD',
+      });
+      const out916 = path.join(tmpDir, 'wave32-9x16-sanity.mp4');
+      const res916 = await exportClipKaraokeVideo({
+        jobId: 'wave32-916-sanity',
+        wavBytes: encodePcmChannelsToWav(
+          [left.subarray(0, Math.round(sr * 2.0)), right.subarray(0, Math.round(sr * 2.0))],
+          sr
+        ),
+        outputPath: out916,
+        durationSec: 2.0,
+        aspect: '9:16',
+        fps: 30,
+        lineCount: 3,
+        animationMode: 'bounce',
+        assContent: compiled916.assContent,
+        hasAssEvents: compiled916.hasEvents,
+        hasLyrics: compiled916.hasLyricsEvents,
+        coverImagePath: greenCoverPath,
+        showHeader: true,
+        showWaveform: true,
+        accentHex: compiled916.style.accentHex,
+        fontFilePath: compiled916.style.resolvedVideoStyle.fontFilePath,
+        preferVaapi: false,
+      });
+      expect(res916.ok, res916.error).toBe(true);
+      expect(res916.coverLoaded).toBe(true);
+      expect(res916.width).toBe(1080);
+      expect(res916.height).toBe(1920);
+
+      // Confirm zero leftover .part.mp4 files
+      const files = await fs.readdir(tmpDir);
+      expect(files.some((f) => f.includes('.part.mp4'))).toBe(false);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  }, 90_000);
+});
+
 
 
 

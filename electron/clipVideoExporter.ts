@@ -2,15 +2,21 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
 import {
   computeClipLayoutGeometry,
+  getClipVideoDimensions,
+  type ClipLayoutGeometry,
+} from '../src/audio/karaokeVideoLayout.js';
+import {
+  isValidClipAnimationMode,
   isValidHexColor,
   parseCssColorRgba,
   resolveKaraokeVideoFont,
-  type ClipLayoutGeometry,
 } from '../src/audio/resolveKaraokeVideoStyle.js';
 import type {
+  ClipVideoAnimationMode,
   ClipVideoAspect,
   ClipVideoCapabilities,
   ClipVideoExportProgress,
@@ -27,17 +33,27 @@ export interface RunClipVideoExportOptions {
   aspect: ClipVideoAspect;
   fps: ClipVideoFps;
   lineCount?: ClipVideoLineCount;
+  animationMode?: ClipVideoAnimationMode;
   assContent?: string | null;
   hasAssEvents?: boolean;
   hasLyrics?: boolean;
   hasMetadata?: boolean;
   coverImagePath?: string | null;
+  coverDataUrl?: string | null;
+  sourceAudioPath?: string | null;
   showHeader: boolean;
   showWaveform: boolean;
   accentHex?: string;
   fontFilePath?: string | null;
   preferVaapi?: boolean;
   onProgress?: (progress: ClipVideoExportProgress) => void;
+}
+
+export interface MaterializedCoverResult {
+  loaded: boolean;
+  coverPngPath: string | null;
+  source: 'file' | 'dataUrl' | 'embedded' | 'none';
+  warning?: string;
 }
 
 interface ActiveClipJob {
@@ -54,7 +70,7 @@ let cachedCapabilities: { value: ClipVideoCapabilities; checkedAt: number } | nu
 
 // ---------------------------------------------------------------------------
 // Pure-Node Zero-Dependency RGBA PNG Generator (Rounded Cover Masks, Shadow,
-// Radial Cover Aura, and Sleek Dark Rounded Spectrum Card)
+// Accent Rim Border, Radial Cover Aura, and Frosted Rounded Spectrum Card)
 // ---------------------------------------------------------------------------
 
 const PNG_SIG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -144,7 +160,6 @@ export function createRoundedRectMaskPng(width: number, height: number, radiusPx
     for (let x = 0; x < width; x++) {
       const px = x + 0.5 - halfW;
       const d = roundedRectSignedDistance(px, py, halfW, halfH, r);
-      // Smooth ~1.3px anti-aliased transition across the rounded corner edge
       const coverage = Math.max(0, Math.min(1, 0.5 - d / 1.3));
       const v = Math.round(coverage * 255);
       const idx = (y * width + x) * 4;
@@ -158,7 +173,45 @@ export function createRoundedRectMaskPng(width: number, height: number, radiusPx
 }
 
 /**
- * Generates a soft dark drop-shadow + subtle translucent rim plate behind rounded cover art.
+ * Generates a subtle translucent rounded glass rim border overlaid cleanly around cover art.
+ */
+export function createCoverRimPng(
+  width: number,
+  height: number,
+  radiusPx: number,
+  accentHex: string
+): Buffer {
+  const rgba = new Uint8Array(width * height * 4);
+  const accent = parseCssColorRgba(accentHex) ?? { r: 168, g: 85, b: 247, a: 1 };
+  const halfW = width / 2;
+  const halfH = height / 2;
+  const r = Math.max(2, Math.min(radiusPx, Math.min(halfW, halfH)));
+
+  const rimR = Math.round(255 * 0.52 + accent.r * 0.48);
+  const rimG = Math.round(255 * 0.52 + accent.g * 0.48);
+  const rimB = Math.round(255 * 0.52 + accent.b * 0.48);
+
+  for (let y = 0; y < height; y++) {
+    const py = y + 0.5 - halfH;
+    for (let x = 0; x < width; x++) {
+      const px = x + 0.5 - halfW;
+      const d = roundedRectSignedDistance(px, py, halfW, halfH, r);
+      // 1.8px crisp rim sitting just inside the rounded edge
+      if (d > -2.2 && d <= 0.6) {
+        const edgeFade = Math.max(0, Math.min(1, 1 - Math.abs(d + 0.7) / 1.45));
+        const idx = (y * width + x) * 4;
+        rgba[idx] = rimR;
+        rgba[idx + 1] = rimG;
+        rgba[idx + 2] = rimB;
+        rgba[idx + 3] = Math.round(0.32 * edgeFade * 255);
+      }
+    }
+  }
+  return encodeRgbaPng(width, height, rgba);
+}
+
+/**
+ * Generates a soft dark drop-shadow plate behind rounded cover art.
  */
 export function createCoverShadowPng(
   cardW: number,
@@ -172,7 +225,7 @@ export function createCoverShadowPng(
   const halfW = cardW / 2;
   const halfH = cardH / 2;
   const cx = width / 2;
-  const cy = height / 2 + 6; // subtle downward drop offset
+  const cy = height / 2 + 6;
   const r = Math.max(1, Math.min(radiusPx, Math.min(halfW, halfH)));
 
   for (let y = 0; y < height; y++) {
@@ -182,7 +235,7 @@ export function createCoverShadowPng(
       const d = roundedRectSignedDistance(px, py, halfW, halfH, r);
       let alpha = 0;
       if (d <= 0) {
-        alpha = 0.62;
+        alpha = 0.64;
       } else if (d < padPx) {
         const t = 1 - d / padPx;
         alpha = 0.58 * t * t * t;
@@ -198,7 +251,7 @@ export function createCoverShadowPng(
 }
 
 /**
- * Generates a smooth cover-tinted radial aura glow PNG (scaled smoothly by FFmpeg).
+ * Generates a smooth cover-tinted radial aura glow PNG.
  */
 export function createRadialAuraPng(size: number, accentHex: string, peakAlpha = 0.28): Buffer {
   const rgba = new Uint8Array(size * size * 4);
@@ -222,7 +275,7 @@ export function createRadialAuraPng(size: number, accentHex: string, peakAlpha =
 }
 
 /**
- * Generates a dark frosted rounded container card PNG for the LIVE SPECTRUM panel.
+ * Generates a dark frosted rounded container card PNG (`rgba(14,16,20,0.72)`) for LIVE SPECTRUM.
  */
 export function createSpectrumCardPng(
   width: number,
@@ -245,19 +298,17 @@ export function createSpectrumCardPng(
       if (inside <= 0) continue;
 
       const idx = (y * width + x) * 4;
-      const isBorder = d > -1.7 && d <= 0.4;
+      const isBorder = d > -1.5 && d <= 0.4;
       if (isBorder) {
-        // Subtle 1.5px glass rim subtly tinted with accent
-        rgba[idx] = Math.round(255 * 0.72 + accent.r * 0.28);
-        rgba[idx + 1] = Math.round(255 * 0.72 + accent.g * 0.28);
-        rgba[idx + 2] = Math.round(255 * 0.72 + accent.b * 0.28);
-        rgba[idx + 3] = Math.round(0.2 * inside * 255);
+        rgba[idx] = Math.round(255 * 0.68 + accent.r * 0.32);
+        rgba[idx + 1] = Math.round(255 * 0.68 + accent.g * 0.32);
+        rgba[idx + 2] = Math.round(255 * 0.68 + accent.b * 0.32);
+        rgba[idx + 3] = Math.round(0.24 * inside * 255);
       } else {
-        // Deep matte obsidian tint (0x0A0C12 @ 64%)
-        rgba[idx] = 10;
-        rgba[idx + 1] = 12;
-        rgba[idx + 2] = 18;
-        rgba[idx + 3] = Math.round(0.64 * inside * 255);
+        rgba[idx] = 14;
+        rgba[idx + 1] = 16;
+        rgba[idx + 2] = 20;
+        rgba[idx + 3] = Math.round(0.72 * inside * 255);
       }
     }
   }
@@ -320,6 +371,174 @@ function runSimpleCommand(
       resolve({ ok: code === 0, stdout, stderr, code });
     });
   });
+}
+
+// ---------------------------------------------------------------------------
+// Multi-Source Cover Art Resolver & Opaque RGB PNG Materializer
+// Supports: local path, file:// URL, data:image/*;base64,..., & embedded art
+// ---------------------------------------------------------------------------
+
+const MAX_COVER_BYTES = 24 * 1024 * 1024;
+
+function decodeDataImageUrl(dataUrl: string): { buffer: Buffer; ext: string } | null {
+  const match = /^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl.trim());
+  if (!match) return null;
+  const rawSubtype = match[1]!.toLowerCase();
+  const ext = rawSubtype === 'jpeg' ? 'jpg' : rawSubtype;
+  const b64 = match[2]!.replace(/\s+/g, '');
+  // Fast pre-decode size guard
+  if (b64.length > Math.ceil((MAX_COVER_BYTES * 4) / 3) + 16) return null;
+  const buffer = Buffer.from(b64, 'base64');
+  if (buffer.length < 16 || buffer.length > MAX_COVER_BYTES) return null;
+
+  // Verify basic image magic bytes
+  const isPng =
+    buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+  const isJpeg = buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  const isWebp =
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+  const isGif = buffer.subarray(0, 3).toString('ascii') === 'GIF';
+
+  if (!isPng && !isJpeg && !isWebp && !isGif) return null;
+  return { buffer, ext };
+}
+
+function normalizeLocalCoverPath(rawPath: string | null | undefined): string | null {
+  if (!rawPath || typeof rawPath !== 'string') return null;
+  const trimmed = rawPath.trim();
+  if (!trimmed) return null;
+  if (/^file:\/\//i.test(trimmed)) {
+    try {
+      return fileURLToPath(trimmed);
+    } catch {
+      return null;
+    }
+  }
+  return trimmed;
+}
+
+async function transcodeToStandardCoverPng(inputPath: string, outPngPath: string): Promise<boolean> {
+  const res = await runSimpleCommand(
+    'ffmpeg',
+    [
+      '-y',
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-i',
+      inputPath,
+      '-frames:v',
+      '1',
+      '-vf',
+      "scale='min(1200,iw)':'min(1200,ih)':force_original_aspect_ratio=decrease,setsar=1,format=rgb24",
+      outPngPath,
+    ],
+    10_000
+  );
+  if (!res.ok) return false;
+  try {
+    const st = await fs.stat(outPngPath);
+    return st.isFile() && st.size > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves cover art from local path, `file://` URL, `data:image/...;base64,...`, or embedded
+ * audio container picture (`ffmpeg -map 0:v:0 -frames:v 1`) and materializes a guaranteed
+ * opaque RGB24 PNG at `<tmpDir>/cover.png` for FFmpeg compositing.
+ */
+export async function resolveAndMaterializeCoverPng(options: {
+  tmpDir: string;
+  coverImagePath?: string | null;
+  coverDataUrl?: string | null;
+  sourceAudioPath?: string | null;
+}): Promise<MaterializedCoverResult> {
+  const outPngPath = path.join(options.tmpDir, 'cover.png');
+
+  // 1. Local file path or file:// URL
+  const normalizedPath = normalizeLocalCoverPath(options.coverImagePath);
+  if (normalizedPath) {
+    try {
+      const st = await fs.stat(normalizedPath);
+      if (st.isFile() && st.size > 0 && st.size <= MAX_COVER_BYTES) {
+        const ok = await transcodeToStandardCoverPng(normalizedPath, outPngPath);
+        if (ok) {
+          return { loaded: true, coverPngPath: outPngPath, source: 'file' };
+        }
+      }
+    } catch {
+      // fall through to data URL / embedded art
+    }
+  }
+
+  // 2. Renderer-captured or inline data:image/*;base64,... URL
+  if (options.coverDataUrl && typeof options.coverDataUrl === 'string') {
+    const decoded = decodeDataImageUrl(options.coverDataUrl);
+    if (decoded) {
+      const rawFile = path.join(options.tmpDir, `cover_data.${decoded.ext}`);
+      try {
+        await fs.writeFile(rawFile, decoded.buffer);
+        const ok = await transcodeToStandardCoverPng(rawFile, outPngPath);
+        await fs.unlink(rawFile).catch(() => {});
+        if (ok) {
+          return { loaded: true, coverPngPath: outPngPath, source: 'dataUrl' };
+        }
+      } catch {
+        await fs.unlink(rawFile).catch(() => {});
+      }
+    }
+  }
+
+  // 3. Final fallback: embedded album art inside the source audio container
+  const normalizedAudio = normalizeLocalCoverPath(options.sourceAudioPath);
+  if (normalizedAudio) {
+    try {
+      const st = await fs.stat(normalizedAudio);
+      if (st.isFile() && st.size > 0) {
+        const extractedRaw = path.join(options.tmpDir, 'cover_embedded.png');
+        const extRes = await runSimpleCommand(
+          'ffmpeg',
+          [
+            '-y',
+            '-hide_banner',
+            '-loglevel',
+            'error',
+            '-i',
+            normalizedAudio,
+            '-an',
+            '-map',
+            '0:v:0',
+            '-frames:v',
+            '1',
+            '-vf',
+            "scale='min(1200,iw)':'min(1200,ih)':force_original_aspect_ratio=decrease,setsar=1,format=rgb24",
+            extractedRaw,
+          ],
+          10_000
+        );
+        if (extRes.ok) {
+          const extStat = await fs.stat(extractedRaw).catch(() => null);
+          if (extStat && extStat.isFile() && extStat.size > 0) {
+            await fs.rename(extractedRaw, outPngPath);
+            return { loaded: true, coverPngPath: outPngPath, source: 'embedded' };
+          }
+        }
+        await fs.unlink(extractedRaw).catch(() => {});
+      }
+    } catch {
+      // fall through to none
+    }
+  }
+
+  return {
+    loaded: false,
+    coverPngPath: null,
+    source: 'none',
+    warning: 'No cover art could be resolved; rendered with tinted dark gradient backdrop.',
+  };
 }
 
 function scoreFontFileCandidate(filePath: string): number {
@@ -451,9 +670,7 @@ function sanitizeFfmpegColor(hex: string | undefined | null, fallback = '0xA855F
 }
 
 export function getClipVideoResolution(aspect: ClipVideoAspect): { width: number; height: number } {
-  if (aspect === '1:1') return { width: 1080, height: 1080 };
-  if (aspect === '16:9') return { width: 1920, height: 1080 };
-  return { width: 1080, height: 1920 };
+  return getClipVideoDimensions(aspect);
 }
 
 export interface BuildClipFiltergraphResult {
@@ -463,10 +680,16 @@ export interface BuildClipFiltergraphResult {
 }
 
 /**
- * Builds the non-overlapping Wave 3.1 FFmpeg filtergraph using shared `computeClipLayoutGeometry`.
- * Static layers (blurred cover backdrop, radial aura glow, rounded cover + shadow, dark frosted
- * spectrum card) are composited ONCE onto a single still frame and looped cleanly, keeping CPU
- * utilization minimal while running smooth segmented LIVE SPECTRUM bars + thin progress bar + libass.
+ * Builds the Wave 3.2 true-CFR 30/60fps FFmpeg filtergraph using shared `computeClipLayoutGeometry`.
+ *
+ * Key Wave 3.2 fixes:
+ * - Materialized opaque RGB24 `cover.png` passed with explicit `-framerate ${fps}` (no `image2` 25fps default!).
+ * - Exact `settb=1/${fps},setpts=N,fps=${fps}` on the looped static canvas — eliminates `1/25` integer PTS
+ *   quantization (`2-3-2-3` frame duplication) so `showfreqs`, `progressBar`, AND `libass` all advance
+ *   smoothly at true 60fps (`16.667ms`/frame).
+ * - Matching `W×H` + `setsar=1` on both `alphamerge` inputs + crisp accent-tinted rim border around rounded cover.
+ * - Segmented `LIVE SPECTRUM` vertical bars (`showfreqs` at 93.75 Hz native hop -> `fps=${fps},settb=1/${fps}`)
+ *   strictly bounded inside `layout.spectrumBarsBox` (below `LIVE SPECTRUM` label, zero title overlap).
  */
 export function buildClipFiltergraphSpec(opts: {
   aspect: ClipVideoAspect;
@@ -494,6 +717,7 @@ export function buildClipFiltergraphSpec(opts: {
   });
 
   const { width, height } = layout;
+  const fps = opts.fps === 60 ? 60 : 30;
   const durStr = Math.max(0.5, opts.durationSec).toFixed(3);
   const accentColor = sanitizeFfmpegColor(opts.accentHex, '0xA855F7');
 
@@ -503,29 +727,30 @@ export function buildClipFiltergraphSpec(opts: {
     return extraInputFiles.length; // Input 0 is always audio.wav
   };
 
-  const coverIdx = opts.hasCover ? nextInputIdx('cover.img') : -1;
+  const coverIdx = opts.hasCover ? nextInputIdx('cover.png') : -1;
   const auraIdx = layout.auraCenter ? nextInputIdx('aura.png') : -1;
   const shadowIdx = opts.hasCover && layout.coverBox ? nextInputIdx('cover_shadow.png') : -1;
   const maskIdx = opts.hasCover && layout.coverBox ? nextInputIdx('cover_mask.png') : -1;
+  const rimIdx = opts.hasCover && layout.coverBox ? nextInputIdx('cover_rim.png') : -1;
   const specCardIdx = opts.showWaveform && layout.spectrumBox ? nextInputIdx('spectrum_card.png') : -1;
 
   const chains: string[] = [];
 
-  // 1. Static Still Base Frame: blurred & dimmed cover backdrop OR dark obsidian matte fallback
+  // 1. Static Still Base Frame: blurred atmospheric cover backdrop OR dark obsidian matte fallback
   if (opts.hasCover && coverIdx > 0) {
     if (layout.coverBox) {
       chains.push(`[${coverIdx}:v]split=2[cov_bg_src][cov_card_src]`);
       chains.push(
-        `[cov_bg_src]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},gblur=sigma=42:steps=2,eq=brightness=-0.27:saturation=1.20,vignette=PI/3.8,format=rgba[still_0]`
+        `[cov_bg_src]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,gblur=sigma=42:steps=2,eq=brightness=-0.26:saturation=1.22,vignette=PI/4,format=rgba[still_0]`
       );
     } else {
       chains.push(
-        `[${coverIdx}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},gblur=sigma=42:steps=2,eq=brightness=-0.27:saturation=1.20,vignette=PI/3.8,format=rgba[still_0]`
+        `[${coverIdx}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,gblur=sigma=42:steps=2,eq=brightness=-0.26:saturation=1.22,vignette=PI/4,format=rgba[still_0]`
       );
     }
   } else {
     chains.push(
-      `color=c=0x0B0C14:s=${width}x${height}:d=0.1:r=10,trim=end_frame=1,vignette=PI/3.6,format=rgba[still_0]`
+      `color=c=0x0B0C14:s=${width}x${height}:d=1:r=${fps},trim=end_frame=1,setsar=1,vignette=PI/3.6,format=rgba[still_0]`
     );
   }
 
@@ -537,73 +762,79 @@ export function buildClipFiltergraphSpec(opts: {
     const auraH = opts.aspect === '16:9' ? 900 : 780;
     const auraX = Math.round(layout.auraCenter.x - auraW / 2);
     const auraY = Math.round(layout.auraCenter.y - auraH / 2);
-    chains.push(`[${auraIdx}:v]scale=${auraW}:${auraH}:flags=bilinear,format=rgba[aura_s]`);
+    chains.push(`[${auraIdx}:v]scale=${auraW}:${auraH}:flags=bilinear,setsar=1,format=rgba[aura_s]`);
     chains.push(`[${stillLabel}][aura_s]overlay=x=${auraX}:y=${auraY}:format=auto[still_aura]`);
     stillLabel = 'still_aura';
   }
 
-  // 3. Rounded Cover Art Card (anti-aliased PNG alpha mask via alphamerge + soft drop shadow)
-  if (opts.hasCover && layout.coverBox && shadowIdx > 0 && maskIdx > 0) {
+  // 3. Rounded Cover Art Card (matching W×H + setsar=1 alphamerge + soft shadow + translucent accent rim)
+  if (opts.hasCover && layout.coverBox && shadowIdx > 0 && maskIdx > 0 && rimIdx > 0) {
     const cb = layout.coverBox;
     const shadowPad = 28;
     chains.push(
-      `[${stillLabel}][${shadowIdx}:v]overlay=x=${cb.x - shadowPad}:y=${cb.y - shadowPad}:format=auto[still_sh]`
+      `[${shadowIdx}:v]setsar=1,format=rgba[cov_sh]`
     );
     chains.push(
-      `[cov_card_src]scale=${cb.width}:${cb.height}:force_original_aspect_ratio=increase,crop=${cb.width}:${cb.height},format=rgba[cov_sq]`
+      `[${stillLabel}][cov_sh]overlay=x=${cb.x - shadowPad}:y=${cb.y - shadowPad}:format=auto[still_sh]`
     );
-    chains.push(`[${maskIdx}:v]format=gray[cov_mask]`);
+    chains.push(
+      `[cov_card_src]scale=${cb.width}:${cb.height}:force_original_aspect_ratio=increase,crop=${cb.width}:${cb.height},setsar=1,format=rgba[cov_sq]`
+    );
+    chains.push(`[${maskIdx}:v]scale=${cb.width}:${cb.height},setsar=1,format=gray[cov_mask]`);
     chains.push(`[cov_sq][cov_mask]alphamerge[cov_round]`);
-    chains.push(`[still_sh][cov_round]overlay=x=${cb.x}:y=${cb.y}:format=auto[still_cov]`);
+    chains.push(`[still_sh][cov_round]overlay=x=${cb.x}:y=${cb.y}:format=auto[still_cov_inner]`);
+    chains.push(`[${rimIdx}:v]scale=${cb.width}:${cb.height},setsar=1,format=rgba[cov_rim]`);
+    chains.push(`[still_cov_inner][cov_rim]overlay=x=${cb.x}:y=${cb.y}:format=auto[still_cov]`);
     stillLabel = 'still_cov';
   }
 
-  // 4. Frosted Dark Rounded Card Container for LIVE SPECTRUM (strictly inside spectrumBox)
+  // 4. Frosted Dark Rounded Card Container for LIVE SPECTRUM (strictly inside layout.spectrumBox)
   if (opts.showWaveform && layout.spectrumBox && specCardIdx > 0) {
     const sb = layout.spectrumBox;
-    chains.push(
-      `[${stillLabel}][${specCardIdx}:v]overlay=x=${sb.x}:y=${sb.y}:format=auto[still_scard]`
-    );
+    chains.push(`[${specCardIdx}:v]setsar=1,format=rgba[scard]`);
+    chains.push(`[${stillLabel}][scard]overlay=x=${sb.x}:y=${sb.y}:format=auto[still_scard]`);
     stillLabel = 'still_scard';
   }
 
-  // Loop the finished static canvas cleanly to target FPS & clip duration (blazing fast encode!)
+  // Loop the finished static canvas at EXACT 1/fps timebase (zero 25fps PTS quantization!)
   chains.push(
-    `[${stillLabel}]loop=loop=-1:size=1:start=0,setpts=N/(${opts.fps}*TB),trim=duration=${durStr},format=rgba[base_v]`
+    `[${stillLabel}]setsar=1,loop=loop=-1:size=1:start=0,settb=1/${fps},setpts=N,fps=${fps},trim=duration=${durStr},format=rgba[base_v]`
   );
 
   let currentLabel = 'base_v';
 
-  // 5. Segmented LIVE SPECTRUM Vertical Bar Visualizer strictly inside spectrumBox (replaces horizontal showwaves)
-  if (opts.showWaveform && layout.spectrumBox) {
-    const sb = layout.spectrumBox;
-    const padX = 16;
-    const padTop = sb.height >= 88 ? 32 : 10;
-    const padBottom = 12;
-    const innerW = Math.max(64, sb.width - padX * 2);
-    const innerH = Math.max(28, sb.height - padTop - padBottom);
-    const barStep = innerW >= 420 ? 14 : innerW >= 240 ? 11 : 9;
+  // 5. True-CFR Segmented LIVE SPECTRUM Vertical Bars strictly inside layout.spectrumBarsBox
+  if (opts.showWaveform && layout.spectrumBarsBox) {
+    const bars = layout.spectrumBarsBox;
+    const barStep = bars.width >= 400 ? 14 : bars.width >= 240 ? 11 : 9;
 
+    // win_size=2048 + overlap=0.75 => hop=512 samples => 48000/512 = 93.75 native FFT fps (> 60fps!)
     chains.push(
-      `[0:a]showfreqs=s=${innerW}x${innerH}:mode=bar:ascale=sqrt:fscale=log:win_size=1024:overlap=0.5:averaging=3:cmode=combined:colors=${accentColor}|${accentColor},fps=${opts.fps},drawgrid=w=${barStep}:h=7:t=2:c=0x000000,colorkey=0x000000:0.06:0.04,format=rgba[spec]`
+      `[0:a]showfreqs=s=${bars.width}x${bars.height}:mode=bar:ascale=log:fscale=log:win_size=2048:overlap=0.75:averaging=2:cmode=combined:colors=${accentColor}|${accentColor},fps=${fps},settb=1/${fps},drawgrid=w=${barStep}:h=7:t=2:c=0x000000,colorkey=0x000000:0.06:0.04,setsar=1,format=rgba[spec]`
     );
     chains.push(
-      `[${currentLabel}][spec]overlay=x=${sb.x + padX}:y=${sb.y + padTop}:shortest=1[v_spec]`
+      `[${currentLabel}][spec]overlay=x=${bars.x}:y=${bars.y}:eval=frame:shortest=1:format=auto[v_spec]`
     );
     currentLabel = 'v_spec';
   }
 
-  // 6. Ultra-Thin Accent-Matched Progress Bar pinned cleanly at progressBarBox (strictly below all content)
+  // 6. True-CFR Accent-Matched Progress Bar strictly isolated inside layout.progressBarBox
   const pb = layout.progressBarBox;
-  chains.push(`color=c=0xFFFFFF@0.15:s=${pb.width}x${pb.height}:r=${opts.fps},format=rgba[ptrack]`);
-  chains.push(`color=c=${accentColor}@0.96:s=${pb.width}x${pb.height}:r=${opts.fps},format=rgba[pfill]`);
   chains.push(
-    `[ptrack][pfill]overlay=x='-w*(1-min(1,t/${durStr}))':y=0:shortest=1[pbar]`
+    `color=c=0xFFFFFF@0.16:s=${pb.width}x${pb.height}:r=${fps}:d=${durStr},settb=1/${fps},setsar=1,format=rgba[ptrack]`
   );
-  chains.push(`[${currentLabel}][pbar]overlay=x=${pb.x}:y=${pb.y}:shortest=1[v_bar]`);
+  chains.push(
+    `color=c=${accentColor}@0.96:s=${pb.width}x${pb.height}:r=${fps}:d=${durStr},settb=1/${fps},setsar=1,format=rgba[pfill]`
+  );
+  chains.push(
+    `[ptrack][pfill]overlay=x='-w+w*min(1,t/${durStr})':y=0:eval=frame:shortest=1:format=auto[pbar]`
+  );
+  chains.push(
+    `[${currentLabel}][pbar]overlay=x=${pb.x}:y=${pb.y}:eval=frame:shortest=1:format=auto[v_bar]`
+  );
   currentLabel = 'v_bar';
 
-  // 7. Burned-in ASS Karaoke Subtitles, Glow Halo, Header & Metadata (with optional local fontsdir)
+  // 7. Burned-in ASS Karaoke Subtitles, Smooth \move Transitions, Header & Metadata
   if (opts.hasAss) {
     const assFilter = opts.hasFontsDir
       ? `ass=filename='karaoke.ass':fontsdir='fonts'`
@@ -612,11 +843,11 @@ export function buildClipFiltergraphSpec(opts: {
     currentLabel = 'v_ass';
   }
 
-  // 8. Final Pixel Format / Frame Rate Normalization
+  // 8. Final Pixel Format / Exact CFR Frame Rate Normalization
   if (opts.useVaapiUpload) {
-    chains.push(`[${currentLabel}]fps=${opts.fps},setsar=1,format=nv12,hwupload[vout]`);
+    chains.push(`[${currentLabel}]fps=${fps},settb=1/${fps},setsar=1,format=nv12,hwupload[vout]`);
   } else {
-    chains.push(`[${currentLabel}]fps=${opts.fps},setsar=1,format=yuv420p[vout]`);
+    chains.push(`[${currentLabel}]fps=${fps},settb=1/${fps},setsar=1,format=yuv420p[vout]`);
   }
 
   return {
@@ -647,7 +878,13 @@ export function buildClipFiltergraph(opts: {
 async function verifyMp4WithFfprobe(
   filePath: string,
   expectedDurationSec: number
-): Promise<{ ok: boolean; error?: string; durationSec?: number }> {
+): Promise<{
+  ok: boolean;
+  error?: string;
+  durationSec?: number;
+  rFrameRate?: string;
+  avgFrameRate?: string;
+}> {
   const res = await runSimpleCommand(
     'ffprobe',
     ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', filePath],
@@ -659,7 +896,14 @@ async function verifyMp4WithFfprobe(
   try {
     const parsed = JSON.parse(res.stdout) as {
       format?: { duration?: string };
-      streams?: Array<{ codec_type?: string; codec_name?: string; width?: number; height?: number }>;
+      streams?: Array<{
+        codec_type?: string;
+        codec_name?: string;
+        width?: number;
+        height?: number;
+        r_frame_rate?: string;
+        avg_frame_rate?: string;
+      }>;
     };
     const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
     const videoStream = streams.find((s) => s.codec_type === 'video');
@@ -677,7 +921,12 @@ async function verifyMp4WithFfprobe(
         error: `Output MP4 duration mismatch (${actualDuration.toFixed(2)}s vs expected ${expectedDurationSec.toFixed(2)}s).`,
       };
     }
-    return { ok: true, durationSec: actualDuration };
+    return {
+      ok: true,
+      durationSec: actualDuration,
+      rFrameRate: videoStream.r_frame_rate,
+      avgFrameRate: videoStream.avg_frame_rate,
+    };
   } catch (err) {
     return { ok: false, error: `ffprobe parse error: ${String(err)}` };
   }
@@ -689,6 +938,7 @@ function runFfmpegEncodePass(params: {
   tmpDir: string;
   filterScriptPath: string;
   ffmpegMajor: number;
+  fps: ClipVideoFps;
   extraInputFiles: string[];
   durationSec: number;
   partPath: string;
@@ -702,6 +952,7 @@ function runFfmpegEncodePass(params: {
       tmpDir,
       filterScriptPath,
       ffmpegMajor,
+      fps,
       extraInputFiles,
       durationSec,
       partPath,
@@ -720,8 +971,9 @@ function runFfmpegEncodePass(params: {
     }
 
     args.push('-i', 'audio.wav');
+    // Explicitly stamp every static image input with target CFR framerate (never default 25fps!)
     for (const file of extraInputFiles) {
-      args.push('-i', file);
+      args.push('-framerate', String(fps), '-i', file);
     }
 
     // Use modern -/filter_complex on ffmpeg >= 7 and -filter_complex_script on ffmpeg < 7
@@ -733,16 +985,27 @@ function runFfmpegEncodePass(params: {
 
     args.push('-map', '[vout]', '-map', '0:a:0');
 
+    // Enforce strict CFR output cadence across FFmpeg 4.x (-vsync cfr) and FFmpeg 6+/7+/9+ (-fps_mode cfr)
+    if (ffmpegMajor >= 6) {
+      args.push('-fps_mode', 'cfr', '-r', String(fps));
+    } else {
+      args.push('-vsync', 'cfr', '-r', String(fps));
+    }
+
     if (useVaapi) {
-      args.push('-c:v', 'h264_vaapi', '-qp', '20');
+      args.push('-c:v', 'h264_vaapi', '-qp', '20', '-g', String(fps * 2), '-bf', '0');
     } else {
       args.push(
         '-c:v',
         'libx264',
         '-preset',
-        'veryfast',
+        'fast',
         '-crf',
-        '20',
+        '18',
+        '-g',
+        String(fps * 2),
+        '-bf',
+        '2',
         '-pix_fmt',
         'yuv420p',
         '-profile:v',
@@ -909,6 +1172,9 @@ export async function exportClipKaraokeVideo(
   if (options.lineCount !== undefined && options.lineCount !== 3 && options.lineCount !== 5) {
     return { ok: false, error: 'Unsupported karaoke line count (must be 3 or 5).' };
   }
+  if (options.animationMode !== undefined && !isValidClipAnimationMode(options.animationMode)) {
+    return { ok: false, error: 'Unsupported karaoke animation mode.' };
+  }
   if (options.accentHex !== undefined && options.accentHex !== '' && !isValidHexColor(options.accentHex)) {
     return { ok: false, error: 'Invalid accent color hex (expected #RRGGBB).' };
   }
@@ -947,29 +1213,28 @@ export async function exportClipKaraokeVideo(
   activeClipJobs.set(jobId, job);
 
   let succeeded = false;
+  const warnings: string[] = [];
 
   try {
     await fs.mkdir(destDir, { recursive: true });
 
     options.onProgress?.({
       jobId,
-      stage: 'Preparing audio, cover masks & karaoke subtitles…',
+      stage: 'Preparing audio, cover art & karaoke subtitles…',
       pct: 2,
     });
 
     await fs.writeFile(path.join(tmpDir, 'audio.wav'), wavBytes);
 
-    let hasCover = false;
-    if (options.coverImagePath) {
-      try {
-        const st = await fs.stat(options.coverImagePath);
-        if (st.isFile() && st.size > 0 && st.size <= 32 * 1024 * 1024) {
-          await fs.copyFile(options.coverImagePath, path.join(tmpDir, 'cover.img'));
-          hasCover = true;
-        }
-      } catch {
-        hasCover = false;
-      }
+    const coverResult = await resolveAndMaterializeCoverPng({
+      tmpDir,
+      coverImagePath: options.coverImagePath,
+      coverDataUrl: options.coverDataUrl,
+      sourceAudioPath: options.sourceAudioPath,
+    });
+    const hasCover = coverResult.loaded;
+    if (!hasCover && options.showHeader && coverResult.warning) {
+      warnings.push(coverResult.warning);
     }
 
     const hasAss = Boolean(
@@ -1025,6 +1290,12 @@ export async function exportClipKaraokeVideo(
           createCoverShadowPng(cb.width, cb.height, previewSpec.layout.coverRadiusPx, 28)
         )
       );
+      assetWrites.push(
+        fs.writeFile(
+          path.join(tmpDir, 'cover_rim.png'),
+          createCoverRimPng(cb.width, cb.height, previewSpec.layout.coverRadiusPx, validatedAccentHex)
+        )
+      );
     }
     if (options.showWaveform && previewSpec.layout.spectrumBox) {
       const sb = previewSpec.layout.spectrumBox;
@@ -1059,6 +1330,7 @@ export async function exportClipKaraokeVideo(
         tmpDir,
         filterScriptPath,
         ffmpegMajor: caps.ffmpegMajorVersion,
+        fps,
         extraInputFiles: vaapiSpec.extraInputFiles,
         durationSec,
         partPath,
@@ -1093,6 +1365,7 @@ export async function exportClipKaraokeVideo(
         tmpDir,
         filterScriptPath,
         ffmpegMajor: caps.ffmpegMajorVersion,
+        fps,
         extraInputFiles: previewSpec.extraInputFiles,
         durationSec,
         partPath,
@@ -1145,6 +1418,8 @@ export async function exportClipKaraokeVideo(
       durationSec: probe.durationSec ?? durationSec,
       width,
       height,
+      coverLoaded: hasCover,
+      ...(warnings.length > 0 ? { warnings } : {}),
     };
   } catch (err) {
     if (job.cancelled) {

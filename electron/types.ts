@@ -501,6 +501,7 @@ export interface RadioMoodScanResult {
 export type ClipVideoAspect = '9:16' | '1:1' | '16:9';
 export type ClipVideoFps = 30 | 60;
 export type ClipVideoLineCount = 3 | 5;
+export type ClipVideoAnimationMode = 'verse' | 'word' | 'pop' | 'letter' | 'fill' | 'spotlight' | 'bounce';
 
 export interface ClipVideoCapabilities {
   ffmpegAvailable: boolean;
@@ -521,9 +522,13 @@ export interface ClipVideoExportPayload {
   aspect: ClipVideoAspect;
   fps: ClipVideoFps;
   lineCount?: ClipVideoLineCount;
+  animationMode?: ClipVideoAnimationMode;
   assContent: string | null;
   artCacheKey?: string | null;
   coverFilePath?: string | null;
+  coverUrl?: string | null;
+  coverDataUrl?: string | null;
+  trackFilePath?: string | null;
   showHeader: boolean;
   showWaveform: boolean;
   hasLyrics?: boolean;
@@ -550,6 +555,9 @@ export interface ClipVideoExportResult {
   durationSec?: number;
   width?: number;
   height?: number;
+  coverLoaded?: boolean;
+  warnings?: string[];
   error?: string;
 }
+
 

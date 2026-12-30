@@ -31,18 +31,87 @@ import {
   renderClipToWav,
 } from '../audio/clipRenderer';
 import { compileClipAssSubtitles } from '../audio/clipAssCompiler';
-import { resolveKaraokeVideoStyle } from '../audio/resolveKaraokeVideoStyle';
+import {
+  formatClipAnimationModeLabel,
+  isDefaultFallbackAdaptivePalette,
+  resolveKaraokeVideoStyle,
+  VALID_CLIP_ANIMATION_MODES,
+} from '../audio/resolveKaraokeVideoStyle';
 import type {
   AdaptivePalette,
   AudioExportFormat,
   CachedStemsResult,
   ClipExportFormat,
+  ClipVideoAnimationMode,
   ClipVideoAspect,
   ClipVideoCapabilities,
   ClipVideoFps,
   ClipVideoLineCount,
   ClipVideoStylePreset,
 } from '../types';
+
+async function loadCoverImageAsDataUrl(url: string | null): Promise<string | null> {
+  if (!url) return null;
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('data:image/')) return trimmed;
+
+  // 1. Direct fetch -> Blob -> Data URL (works on vault-media://, blob:, and CORS-safe URLs without canvas taint)
+  try {
+    const res = await fetch(trimmed);
+    if (res.ok) {
+      const blob = await res.blob();
+      if (blob.size > 0 && blob.size <= 20 * 1024 * 1024 && blob.type.startsWith('image/')) {
+        const dataUrl = await new Promise<string | null>((resolve) => {
+          const reader = new FileReader();
+          reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+          reader.onerror = () => resolve(null);
+          reader.readAsDataURL(blob);
+        });
+        if (dataUrl && dataUrl.startsWith('data:image/')) return dataUrl;
+      }
+    }
+  } catch {
+    // fall through to offscreen canvas draw fallback
+  }
+
+  // 2. Fallback: load <img> into an offscreen canvas (max 800x800 PNG)
+  try {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error('Cover image load failed'));
+      img.src = trimmed;
+    });
+    const maxDim = 800;
+    const scale = Math.min(1, maxDim / Math.max(1, img.naturalWidth, img.naturalHeight));
+    const w = Math.max(1, Math.round(img.naturalWidth * scale));
+    const h = Math.max(1, Math.round(img.naturalHeight * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, w, h);
+    const out = canvas.toDataURL('image/png');
+    canvas.width = 0;
+    canvas.height = 0;
+    return out.startsWith('data:image/') ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+function readLiveKaraokeAccentCss(): string | null {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return null;
+  try {
+    const raw = window.getComputedStyle(document.documentElement).getPropertyValue('--karaoke-accent').trim();
+    return /^#[0-9a-f]{6}$/i.test(raw) || /^rgba?\(/i.test(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
 
 type ClipSourceKind = 'full' | 'vocals' | 'instrumental';
 
@@ -92,10 +161,11 @@ export const ClipMakerModal: React.FC = () => {
   const [exportFormat, setExportFormat] = useState<ClipExportFormat>('flac');
   const [clipTitle, setClipTitle] = useState('');
 
-  // Wave 3 / 3.1 MP4 Karaoke Video Settings
+  // Wave 3 / 3.1 / 3.2 MP4 Karaoke Video Settings
   const [videoAspect, setVideoAspect] = useState<ClipVideoAspect>('9:16');
   const [videoFps, setVideoFps] = useState<ClipVideoFps>(30);
   const [videoLineCount, setVideoLineCount] = useState<ClipVideoLineCount>(3);
+  const [videoAnimationMode, setVideoAnimationMode] = useState<ClipVideoAnimationMode | 'match'>('match');
   const [videoStylePreset, setVideoStylePreset] = useState<ClipVideoStylePreset>('active');
   const [includeLyrics, setIncludeLyrics] = useState(true);
   const [showHeader, setShowHeader] = useState(true);
@@ -103,6 +173,7 @@ export const ClipMakerModal: React.FC = () => {
   const [rawLrc, setRawLrc] = useState<string | null>(null);
   const [videoCaps, setVideoCaps] = useState<ClipVideoCapabilities | null>(null);
   const [trackAdaptivePalette, setTrackAdaptivePalette] = useState<AdaptivePalette | null>(null);
+  const [materializedCoverDataUrl, setMaterializedCoverDataUrl] = useState<string | null>(null);
 
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewPos, setPreviewPos] = useState(0);
@@ -151,18 +222,30 @@ export const ClipMakerModal: React.FC = () => {
       .then((caps) => setVideoCaps(caps))
       .catch(() => setVideoCaps(null));
 
-    // Extract the exact adaptive cover-art palette used by Fullscreen Karaoke for this track
+    // Materialize actual cover bytes (same-origin data URL) and extract exact adaptive cover-art palette
+    // without CORS taint or accidental amber DEFAULT_ADAPTIVE_PALETTE fallback override.
     let paletteActive = true;
     const coverUrl = getEffectiveCoverUrl(track);
-    if (!coverUrl) {
-      setTrackAdaptivePalette(track.id === currentTrackId ? liveThemeAdaptivePalette : null);
+    setMaterializedCoverDataUrl(null);
+    if (track.id === currentTrackId && !isDefaultFallbackAdaptivePalette(liveThemeAdaptivePalette)) {
+      setTrackAdaptivePalette(liveThemeAdaptivePalette);
     } else {
-      if (track.id === currentTrackId) {
-        setTrackAdaptivePalette(liveThemeAdaptivePalette);
-      }
-      void extractPaletteFromImage(coverUrl).then((pal) => {
-        if (paletteActive) setTrackAdaptivePalette(pal);
-      });
+      setTrackAdaptivePalette(null);
+    }
+
+    if (coverUrl) {
+      void (async () => {
+        const dataUrl = await loadCoverImageAsDataUrl(coverUrl);
+        if (!paletteActive) return;
+        if (dataUrl) setMaterializedCoverDataUrl(dataUrl);
+        const pal = await extractPaletteFromImage(dataUrl ?? coverUrl);
+        if (!paletteActive) return;
+        if (!isDefaultFallbackAdaptivePalette(pal)) {
+          setTrackAdaptivePalette(pal);
+        } else if (track.id === currentTrackId && !isDefaultFallbackAdaptivePalette(liveThemeAdaptivePalette)) {
+          setTrackAdaptivePalette(liveThemeAdaptivePalette);
+        }
+      })();
     }
     return () => {
       paletteActive = false;
@@ -307,7 +390,15 @@ export const ClipMakerModal: React.FC = () => {
   const outputLengthSec = computeClipOutputDurationSec(startSec, endSec, effectiveSlowedReverb);
 
   const effectiveAdaptivePalette =
-    trackAdaptivePalette ?? (track && track.id === currentTrackId ? liveThemeAdaptivePalette : null);
+    trackAdaptivePalette ??
+    (track && track.id === currentTrackId && !isDefaultFallbackAdaptivePalette(liveThemeAdaptivePalette)
+      ? liveThemeAdaptivePalette
+      : null);
+
+  const liveCssAccentHex = useMemo(
+    () => (track && track.id === currentTrackId ? readLiveKaraokeAccentCss() : null),
+    [track, currentTrackId, liveThemeAdaptivePalette, karaokeConfig.adaptiveColor]
+  );
 
   const themeAccentHex = getEffectiveThemeTokens().accent;
 
@@ -317,19 +408,23 @@ export const ClipMakerModal: React.FC = () => {
         preset: videoStylePreset,
         activeKaraoke: karaokeConfig,
         adaptivePalette: effectiveAdaptivePalette,
+        liveCssAccentHex,
         themeAccentHex,
         installedFonts: videoCaps?.installedFonts,
         installedFontFiles: videoCaps?.installedFontFiles,
         lineCount: videoLineCount,
+        animationModeOverride: videoAnimationMode,
       }),
     [
       videoStylePreset,
       karaokeConfig,
       effectiveAdaptivePalette,
+      liveCssAccentHex,
       themeAccentHex,
       videoCaps?.installedFonts,
       videoCaps?.installedFontFiles,
       videoLineCount,
+      videoAnimationMode,
     ]
   );
 
@@ -341,6 +436,8 @@ export const ClipMakerModal: React.FC = () => {
     return parts.length > 0 ? parts.join('  •  ') : null;
   }, [sourceKind, applyCleaner, effectiveSlowedReverb, effectiveRate]);
 
+  const effectiveCoverUrl = useMemo(() => (track ? getEffectiveCoverUrl(track) : null), [track]);
+
   const trackCoverKey = useMemo(() => {
     if (!track) return null;
     return (
@@ -350,6 +447,8 @@ export const ClipMakerModal: React.FC = () => {
       null
     );
   }, [track]);
+
+  const hasAnyCoverSource = Boolean(trackCoverKey || effectiveCoverUrl || materializedCoverDataUrl);
 
   const clipTrackMetadata = useMemo(() => {
     if (!track) return null;
@@ -376,16 +475,18 @@ export const ClipMakerModal: React.FC = () => {
       timingOffsetMs: effectiveTimingOffsetMs,
       aspect: videoAspect,
       lineCount: videoLineCount,
+      animationMode: videoAnimationMode,
       stylePreset: videoStylePreset,
       activeKaraoke: karaokeConfig,
       adaptivePalette: effectiveAdaptivePalette,
+      liveCssAccentHex,
       themeAccentHex,
       installedFonts: videoCaps?.installedFonts,
       installedFontFiles: videoCaps?.installedFontFiles,
       includeLyrics,
       showHeader,
       showSpectrum: showWaveform,
-      hasCover: Boolean(trackCoverKey),
+      hasCover: hasAnyCoverSource,
       trackTitle: track.title,
       trackArtist: track.artist || 'Juice WRLD',
       trackEra: track.eraName ?? track.eraCode ?? null,
@@ -394,7 +495,7 @@ export const ClipMakerModal: React.FC = () => {
     });
   }, [
     track,
-    trackCoverKey,
+    hasAnyCoverSource,
     exportFormat,
     rawLrc,
     startSec,
@@ -403,9 +504,11 @@ export const ClipMakerModal: React.FC = () => {
     effectiveTimingOffsetMs,
     karaokeConfig,
     effectiveAdaptivePalette,
+    liveCssAccentHex,
     themeAccentHex,
     videoAspect,
     videoLineCount,
+    videoAnimationMode,
     videoStylePreset,
     videoCaps?.installedFonts,
     videoCaps?.installedFontFiles,
@@ -490,6 +593,19 @@ export const ClipMakerModal: React.FC = () => {
             }),
         });
 
+        // Ensure cover bytes & palette are materialized before compiling final ASS + FFmpeg payload
+        const coverDataUrlForExport =
+          materializedCoverDataUrl ??
+          (effectiveCoverUrl ? await loadCoverImageAsDataUrl(effectiveCoverUrl) : null);
+
+        let finalAdaptivePalette = effectiveAdaptivePalette;
+        if (!finalAdaptivePalette && coverDataUrlForExport) {
+          const freshPal = await extractPaletteFromImage(coverDataUrlForExport);
+          if (!isDefaultFallbackAdaptivePalette(freshPal)) {
+            finalAdaptivePalette = freshPal;
+          }
+        }
+
         const compiled = compileClipAssSubtitles({
           rawLrc,
           startSec,
@@ -498,16 +614,18 @@ export const ClipMakerModal: React.FC = () => {
           timingOffsetMs: effectiveTimingOffsetMs,
           aspect: videoAspect,
           lineCount: videoLineCount,
+          animationMode: videoAnimationMode,
           stylePreset: videoStylePreset,
           activeKaraoke: karaokeConfig,
-          adaptivePalette: effectiveAdaptivePalette,
+          adaptivePalette: finalAdaptivePalette,
+          liveCssAccentHex,
           themeAccentHex,
           installedFonts: videoCaps?.installedFonts,
           installedFontFiles: videoCaps?.installedFontFiles,
           includeLyrics,
           showHeader,
           showSpectrum: showWaveform,
-          hasCover: Boolean(trackCoverKey),
+          hasCover: Boolean(hasAnyCoverSource || coverDataUrlForExport),
           trackTitle: track.title,
           trackArtist: track.artist || 'Juice WRLD',
           trackEra: track.eraName ?? track.eraCode ?? null,
@@ -530,8 +648,12 @@ export const ClipMakerModal: React.FC = () => {
           aspect: videoAspect,
           fps: videoFps,
           lineCount: videoLineCount,
+          animationMode: compiled.animationMode,
           assContent: compiled.hasEvents ? compiled.assContent : null,
           artCacheKey: trackCoverKey,
+          coverUrl: effectiveCoverUrl,
+          coverDataUrl: coverDataUrlForExport,
+          trackFilePath: track.filePath,
           showHeader,
           showWaveform,
           hasLyrics: compiled.hasLyricsEvents,
@@ -547,9 +669,11 @@ export const ClipMakerModal: React.FC = () => {
           pushToast('MP4 export failed', res.error || 'Video render failed.', 'error');
         } else if (res.filePath) {
           const encLabel = res.encoderUsed === 'h264_vaapi' ? 'VAAPI GPU' : 'libx264';
+          const coverNotice =
+            showHeader && res.coverLoaded === false ? ' · gradient backdrop (no cover found)' : '';
           pushToast(
             'Karaoke MP4 exported',
-            `${res.filePath} (${videoAspect} · ${videoFps}fps · ${encLabel})`,
+            `${res.filePath} (${videoAspect} · ${videoFps}fps · ${compiled.style.resolvedVideoStyle.animationModeLabel} · ${encLabel}${coverNotice})`,
             'success'
           );
         }
@@ -1031,9 +1155,9 @@ export const ClipMakerModal: React.FC = () => {
               </div>
             </div>
 
-            {/* Karaoke Style Selector + Live Style Preview Swatch */}
-            <div className="flex flex-wrap items-center gap-2.5">
-              <div className="w-full sm:w-52 shrink-0">
+            {/* Karaoke Style + Transition / Mode + Live Style Preview Swatch */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
                 <div className="text-[10px] uppercase tracking-wider text-white/50 mb-1">Karaoke Style</div>
                 <select
                   value={videoStylePreset}
@@ -1047,42 +1171,58 @@ export const ClipMakerModal: React.FC = () => {
                 </select>
               </div>
 
-              <div className="flex-1 min-w-[210px] pt-3.5">
-                <div
-                  className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/[0.08] text-[11px] text-white/80 truncate"
-                  title={`Resolved export style: ${resolvedVideoStyle.accentHex} · ${resolvedVideoStyle.fontFamily}${
-                    !resolvedVideoStyle.isExactFontMatch &&
-                    resolvedVideoStyle.requestedFontFamily !== resolvedVideoStyle.fontFamily
-                      ? ` (fallback for ${resolvedVideoStyle.requestedFontFamily})`
-                      : ''
-                  }`}
+              <div>
+                <div className="text-[10px] uppercase tracking-wider text-white/50 mb-1">Transition / Mode</div>
+                <select
+                  value={videoAnimationMode}
+                  onChange={(e) =>
+                    setVideoAnimationMode(e.target.value as ClipVideoAnimationMode | 'match')
+                  }
+                  className="w-full px-2.5 py-1.5 vault-input text-[11px] font-semibold"
                 >
-                  <span
-                    className="w-2.5 h-2.5 rounded-full shrink-0"
-                    style={{
-                      backgroundColor: resolvedVideoStyle.accentHex,
-                      boxShadow: `0 0 8px ${resolvedVideoStyle.accentHex}`,
-                    }}
-                  />
-                  <span className="font-mono font-semibold text-white">{resolvedVideoStyle.accentHex}</span>
-                  <span className="text-white/30">·</span>
-                  <span className="truncate font-medium text-white/85">{resolvedVideoStyle.fontFamily}</span>
-                  {resolvedVideoStyle.textTransform !== 'none' && (
-                    <>
-                      <span className="text-white/30">·</span>
-                      <span className="capitalize text-white/70">{resolvedVideoStyle.textTransform}</span>
-                    </>
-                  )}
-                  {resolvedVideoStyle.isAdaptive && (
-                    <>
-                      <span className="text-white/30">·</span>
-                      <span className="text-[10px] font-semibold uppercase tracking-wide text-emerald-300/90">
-                        Adaptive
-                      </span>
-                    </>
-                  )}
-                </div>
+                  <option value="match">
+                    Match Fullscreen ({formatClipAnimationModeLabel(karaokeConfig.visualMode ?? 'word')})
+                  </option>
+                  {VALID_CLIP_ANIMATION_MODES.map((m) => (
+                    <option key={m} value={m}>
+                      {formatClipAnimationModeLabel(m)}
+                    </option>
+                  ))}
+                </select>
               </div>
+            </div>
+
+            <div
+              className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/[0.08] text-[11px] text-white/80 truncate"
+              title={`Resolved export style: ${resolvedVideoStyle.accentHex} · ${resolvedVideoStyle.fontFamily} · ${resolvedVideoStyle.animationModeLabel} · ${videoFps}fps${
+                !resolvedVideoStyle.isExactFontMatch &&
+                resolvedVideoStyle.requestedFontFamily !== resolvedVideoStyle.fontFamily
+                  ? ` (fallback for ${resolvedVideoStyle.requestedFontFamily})`
+                  : ''
+              }`}
+            >
+              <span
+                className="w-2.5 h-2.5 rounded-full shrink-0"
+                style={{
+                  backgroundColor: resolvedVideoStyle.accentHex,
+                  boxShadow: `0 0 8px ${resolvedVideoStyle.accentHex}`,
+                }}
+              />
+              <span className="font-mono font-semibold text-white">{resolvedVideoStyle.accentHex}</span>
+              <span className="text-white/30">·</span>
+              <span className="truncate font-medium text-white/85">{resolvedVideoStyle.fontFamily}</span>
+              <span className="text-white/30">·</span>
+              <span className="font-semibold text-white/90">{resolvedVideoStyle.animationModeLabel}</span>
+              <span className="text-white/30">·</span>
+              <span className="font-mono text-white/75">{videoFps}fps</span>
+              {resolvedVideoStyle.isAdaptive && (
+                <>
+                  <span className="text-white/30">·</span>
+                  <span className="text-[10px] font-semibold uppercase tracking-wide text-emerald-300/90">
+                    Adaptive
+                  </span>
+                </>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-4 pt-0.5 text-xs text-white/80">

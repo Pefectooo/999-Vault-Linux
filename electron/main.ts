@@ -1126,15 +1126,64 @@ function registerIpcHandlers(): void {
         : `${dialogRes.filePath}.mp4`;
 
       let resolvedCoverPath: string | null = null;
+      let resolvedSourceAudioPath: string | null = null;
+
       if (payload.artCacheKey && typeof payload.artCacheKey === 'string') {
         resolvedCoverPath = await resolveCoverFilePath(payload.artCacheKey);
-      } else if (
+      }
+
+      if (!resolvedCoverPath && payload.coverUrl && typeof payload.coverUrl === 'string') {
+        const rawUrl = payload.coverUrl.trim();
+        if (rawUrl.startsWith('vault-media://art/') || rawUrl.startsWith('vault-audio://art/')) {
+          try {
+            const parsed = new URL(rawUrl);
+            const key = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+            if (key) {
+              resolvedCoverPath = await resolveCoverFilePath(key);
+            }
+            const tp = parsed.searchParams.get('trackPath');
+            if (!resolvedSourceAudioPath && tp && isPathAllowed(tp)) {
+              resolvedSourceAudioPath = tp;
+            }
+          } catch {
+            // ignore malformed protocol URL
+          }
+        } else if (rawUrl.startsWith('file://')) {
+          try {
+            const localPath = decodeURIComponent(new URL(rawUrl).pathname);
+            if (localPath && isPathAllowed(localPath)) {
+              resolvedCoverPath = localPath;
+            }
+          } catch {
+            // ignore malformed file URL
+          }
+        }
+      }
+
+      if (
+        !resolvedCoverPath &&
         payload.coverFilePath &&
         typeof payload.coverFilePath === 'string' &&
         isPathAllowed(payload.coverFilePath)
       ) {
         resolvedCoverPath = payload.coverFilePath;
       }
+
+      if (
+        !resolvedSourceAudioPath &&
+        payload.trackFilePath &&
+        typeof payload.trackFilePath === 'string' &&
+        isPathAllowed(payload.trackFilePath)
+      ) {
+        resolvedSourceAudioPath = payload.trackFilePath;
+      }
+
+      const safeCoverDataUrl =
+        typeof payload.coverDataUrl === 'string' &&
+        payload.coverDataUrl.startsWith('data:image/') &&
+        payload.coverDataUrl.length <= 32 * 1024 * 1024
+          ? payload.coverDataUrl
+          : null;
 
       const rawBytes =
         payload.wavBytes instanceof Uint8Array
@@ -1155,11 +1204,14 @@ function registerIpcHandlers(): void {
         aspect: payload.aspect,
         fps: payload.fps,
         lineCount: payload.lineCount === 5 ? 5 : 3,
+        animationMode: payload.animationMode,
         assContent: payload.assContent,
         hasAssEvents,
         hasLyrics: payload.hasLyrics,
         hasMetadata: payload.hasMetadata,
         coverImagePath: resolvedCoverPath,
+        coverDataUrl: safeCoverDataUrl,
+        sourceAudioPath: resolvedSourceAudioPath,
         showHeader: Boolean(payload.showHeader),
         showWaveform: Boolean(payload.showWaveform),
         accentHex: payload.waveformAccentHex,

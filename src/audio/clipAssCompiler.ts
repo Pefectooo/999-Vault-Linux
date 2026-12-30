@@ -1,19 +1,23 @@
 import { parseLrc, synthesizeWordTimings } from '../utils/lrcParser';
 import {
+  computeClipLayoutGeometry,
+  getClipVideoDimensions,
+  type ClipLayoutGeometry,
+  type ClipVideoDimensions,
+} from './karaokeVideoLayout';
+import {
   buildGlowAssColor,
   buildInactiveAssColor,
   buildPendingAssColor,
-  computeClipLayoutGeometry,
+  cssColorToAssBgrTag,
   cssColorToAssColor,
-  getClipVideoDimensions,
   resolveKaraokeVideoStyle,
-  type ClipLayoutGeometry,
-  type ClipVideoDimensions,
   type InstalledFontEntry,
   type ResolvedKaraokeVideoStyle,
 } from './resolveKaraokeVideoStyle';
 import type {
   AdaptivePalette,
+  ClipVideoAnimationMode,
   ClipVideoAspect,
   ClipVideoLineCount,
   ClipVideoStylePreset,
@@ -34,10 +38,13 @@ export interface ResolvedAssKaraokeStyle {
   bold: boolean;
   fontSize: number;
   primaryColor: string;
+  primaryBgr: string;
   secondaryColor: string;
+  pendingBgr: string;
   glowColor: string;
   glowIntensity: number;
   inactiveColor: string;
+  inactiveBgr: string;
   outerInactiveColor: string;
   outlineColor: string;
   backColor: string;
@@ -51,6 +58,7 @@ export interface ResolvedAssKaraokeStyle {
   letterSpacing: number;
   maxCharsPerLine: number;
   accentHex: string;
+  animationMode: ClipVideoAnimationMode;
   resolvedVideoStyle: ResolvedKaraokeVideoStyle;
 }
 
@@ -71,10 +79,12 @@ export interface CompileClipAssOptions {
   timingOffsetMs?: number;
   aspect: ClipVideoAspect;
   lineCount?: ClipVideoLineCount;
+  animationMode?: ClipVideoAnimationMode | 'match' | null;
   stylePreset: ClipVideoStylePreset;
   activeKaraoke?: Partial<KaraokeConfig> | null;
   adaptivePalette?: Partial<AdaptivePalette> | null;
   coverAccentHex?: string | null;
+  liveCssAccentHex?: string | null;
   fontFamily?: string;
   installedFonts?: Array<string | InstalledFontEntry>;
   installedFontFiles?: Record<string, string> | null;
@@ -98,6 +108,7 @@ export interface CompiledClipAssResult {
   hasEvents: boolean;
   hasLyricsEvents: boolean;
   hasMetadataBlock: boolean;
+  animationMode: ClipVideoAnimationMode;
   style: ResolvedAssKaraokeStyle;
   layout: ClipLayoutGeometry;
 }
@@ -158,10 +169,25 @@ export function wrapLyricLine(text: string, maxChars: number): string[] {
     }
   }
   if (current) lines.push(current);
+
+  // Rebalance 2-line wraps slightly so the second row isn't a lone short orphan word
+  if (lines.length === 2) {
+    const r0 = lines[0]!.split(' ');
+    const r1 = lines[1]!.split(' ');
+    if (r0.length >= 3 && r1.length === 1) {
+      const moved = r0.pop()!;
+      const cand = `${moved} ${r1[0]!}`;
+      if (cand.length <= safeMax) {
+        lines[0] = r0.join(' ');
+        lines[1] = cand;
+      }
+    }
+  }
+
   return lines;
 }
 
-function truncateEllipsis(text: string, maxChars: number): string {
+function truncateHeaderText(text: string, maxChars: number): string {
   const clean = text.trim();
   if (clean.length <= maxChars) return clean;
   return `${clean.slice(0, Math.max(4, maxChars - 1)).trimEnd()}…`;
@@ -171,9 +197,11 @@ export function resolveClipKaraokeStyle(options: {
   preset: ClipVideoStylePreset;
   aspect: ClipVideoAspect;
   lineCount?: ClipVideoLineCount;
+  animationMode?: ClipVideoAnimationMode | 'match' | null;
   activeKaraoke?: Partial<KaraokeConfig> | null;
   adaptivePalette?: Partial<AdaptivePalette> | null;
   coverAccentHex?: string | null;
+  liveCssAccentHex?: string | null;
   fontFamily?: string;
   installedFonts?: Array<string | InstalledFontEntry>;
   installedFontFiles?: Record<string, string> | null;
@@ -189,10 +217,12 @@ export function resolveClipKaraokeStyle(options: {
     activeKaraoke: options.activeKaraoke,
     adaptivePalette: options.adaptivePalette,
     coverAccentHex: options.coverAccentHex,
+    liveCssAccentHex: options.liveCssAccentHex,
     themeAccentHex: options.themeAccentHex,
     installedFonts: options.installedFonts,
     installedFontFiles: options.installedFontFiles,
     lineCount,
+    animationModeOverride: options.animationMode,
   });
 
   const fontName =
@@ -232,11 +262,14 @@ export function resolveClipKaraokeStyle(options: {
     bold: resolved.bold,
     fontSize,
     primaryColor: cssColorToAssColor(resolved.activeColorHex, 1, '#A855F7'),
+    primaryBgr: cssColorToAssBgrTag(resolved.activeColorHex, '#A855F7'),
     secondaryColor: buildPendingAssColor(resolved.inactiveColorHex, resolved.activeColorHex),
+    pendingBgr: cssColorToAssBgrTag(resolved.pendingColorHex, '#C4CDD9'),
     glowColor: buildGlowAssColor(resolved.glowColorHex, resolved.glowIntensity),
     glowIntensity: resolved.glowIntensity,
-    inactiveColor: buildInactiveAssColor(resolved.inactiveColorHex, 0.46),
-    outerInactiveColor: buildInactiveAssColor(resolved.inactiveColorHex, 0.24),
+    inactiveColor: buildInactiveAssColor(resolved.inactiveColorHex, 0.48),
+    inactiveBgr: cssColorToAssBgrTag(resolved.inactiveColorHex, '#CBD5E1'),
+    outerInactiveColor: buildInactiveAssColor(resolved.inactiveColorHex, 0.26),
     outlineColor: cssColorToAssColor(resolved.outlineColorHex, 0.9, '#0A0B12'),
     backColor: cssColorToAssColor(resolved.shadowColorHex, 0.58, '#000000'),
     outlinePx: resolved.outlinePx,
@@ -249,6 +282,7 @@ export function resolveClipKaraokeStyle(options: {
     letterSpacing: Math.max(-0.5, Math.min(2.8, resolved.letterSpacingEm * 26)),
     maxCharsPerLine: layout.lyricsMaxCharsPerLine,
     accentHex: resolved.accentHex,
+    animationMode: resolved.animationMode,
     resolvedVideoStyle: {
       ...resolved,
       fontFamily: fontName,
@@ -291,7 +325,7 @@ function partitionWordsIntoRows(
   }
   if (row.length > 0) rows.push(row);
 
-  // Rebalance 2-line wraps slightly so the second line isn't a lone 1-word orphan
+  // Rebalance 2-line wraps slightly so the second row isn't a lone 1-word orphan
   if (rows.length === 2 && rows[0]!.length >= 3 && rows[1]!.length === 1) {
     const moved = rows[0]!.pop()!;
     const candidateLen = moved.display.length + 1 + rows[1]![0]!.display.length;
@@ -305,13 +339,42 @@ function partitionWordsIntoRows(
   return rows;
 }
 
-function buildWrappedKaraokePayload(
-  words: ClipCueWord[],
-  cueStartSec: number,
-  cueEndSec: number,
-  maxChars: number,
-  transform: 'none' | 'uppercase' | 'lowercase'
-): { karaokeText: string; plainWrappedText: string; rowCount: number } {
+/**
+ * Compiles the active cue text according to the active Fullscreen Karaoke animation mode
+ * (`verse`, `word`, `pop`, `letter`, `fill`, `spotlight`, `bounce`).
+ * All word/char transition timings are strictly clamped >= 0ms and capped for 60fps libass fluidity.
+ */
+function buildActiveModePayload(params: {
+  mode: ClipVideoAnimationMode;
+  words: ClipCueWord[];
+  cueStartSec: number;
+  cueEndSec: number;
+  cueVisualEndSec: number;
+  moveDurMs: number;
+  maxChars: number;
+  transform: 'none' | 'uppercase' | 'lowercase';
+  primaryBgr: string;
+  pendingBgr: string;
+}): {
+  activeText: string;
+  plainWrappedText: string;
+  rowCount: number;
+  entryTags: string;
+  glowEntryTags: string;
+} {
+  const {
+    mode,
+    words,
+    cueStartSec,
+    cueEndSec,
+    cueVisualEndSec,
+    moveDurMs,
+    maxChars,
+    transform,
+    primaryBgr,
+    pendingBgr,
+  } = params;
+
   const transformed = words
     .map((w) => ({
       ...w,
@@ -320,58 +383,209 @@ function buildWrappedKaraokePayload(
     .filter((w) => w.display.length > 0);
 
   if (transformed.length === 0) {
-    return { karaokeText: '', plainWrappedText: '', rowCount: 0 };
+    return { activeText: '', plainWrappedText: '', rowCount: 0, entryTags: '', glowEntryTags: '' };
   }
 
   const rows = partitionWordsIntoRows(transformed, maxChars);
+  const plainRows = rows.map((r) => r.map((w) => w.display).join(' '));
+  const plainWrappedText = plainRows.join('\\N');
+  const cueDurMs = Math.max(80, Math.round((cueEndSec - cueStartSec) * 1000));
+  const visDurMs = Math.max(cueDurMs, Math.round((cueVisualEndSec - cueStartSec) * 1000));
 
-  let cursorSec = cueStartSec;
-  const renderedRows = rows.map((r) => {
+  // Mode 1: FILL — smooth continuous horizontal \kf liquid wipe
+  if (mode === 'fill') {
+    let cursorSec = cueStartSec;
+    const renderedRows = rows.map((r) => {
+      const parts: string[] = [];
+      for (let i = 0; i < r.length; i++) {
+        const w = r[i]!;
+        const wStart = Math.max(cueStartSec, Math.min(cueEndSec, w.startSec));
+        const wEnd = Math.max(wStart, Math.min(cueEndSec, w.endSec));
+        const gapCs = Math.round((wStart - cursorSec) * 100);
+        if (gapCs >= 4) parts.push(`{\\k${gapCs}}`);
+        const durCs = Math.max(1, Math.round((wEnd - wStart) * 100));
+        const space = i < r.length - 1 ? ' ' : '';
+        parts.push(`{\\kf${durCs}}${w.display}${space}`);
+        cursorSec = Math.max(cursorSec, wEnd);
+      }
+      return parts.join('');
+    });
+    const entryTags = `\\fscx96\\fscy96\\t(0,${moveDurMs},\\fscx100\\fscy100)`;
+    return {
+      activeText: renderedRows.join('\\N'),
+      plainWrappedText,
+      rowCount: rows.length,
+      entryTags,
+      glowEntryTags: entryTags,
+    };
+  }
+
+  // Mode 2: VERSE — calm, cinematic whole-line luminous crossfade + gentle glow bloom
+  if (mode === 'verse') {
+    const rampMs = Math.max(80, Math.min(moveDurMs, Math.round(visDurMs * 0.35)));
+    const entryTags = `\\1c${pendingBgr}\\fscx95\\fscy95\\t(0,${rampMs},\\1c${primaryBgr}\\fscx100\\fscy100)`;
+    const glowEntryTags = `\\fscx95\\fscy95\\t(0,${rampMs},\\fscx102\\fscy102)`;
+    return {
+      activeText: plainWrappedText,
+      plainWrappedText,
+      rowCount: rows.length,
+      entryTags,
+      glowEntryTags,
+    };
+  }
+
+  // Mode 3: LETTER — smooth progressive character-by-character cascade (capped cleanly for 60fps performance)
+  if (mode === 'letter') {
+    const totalChars = plainRows.reduce((acc, r) => acc + Array.from(r).length, 0);
+    // Safety cap for unusually huge cues (>140 chars): fall back to smooth \kf sweep so libass stays 60fps fast
+    if (totalChars > 140) {
+      const totalCs = Math.max(10, Math.round(cueDurMs / 10));
+      const entryTags = `\\fscx96\\fscy96\\t(0,${moveDurMs},\\fscx100\\fscy100)`;
+      return {
+        activeText: `{\\kf${totalCs}}${plainWrappedText}`,
+        plainWrappedText,
+        rowCount: rows.length,
+        entryTags,
+        glowEntryTags: entryTags,
+      };
+    }
+
+    const chunkSize = totalChars > 76 ? 2 : 1;
+    let charIdx = 0;
+    const totalVisible = Math.max(1, totalChars);
+    const renderedRows = plainRows.map((rowStr) => {
+      const chars = Array.from(rowStr);
+      const parts: string[] = [];
+      for (let i = 0; i < chars.length; i += chunkSize) {
+        const chunk = chars.slice(i, i + chunkSize).join('');
+        const tStart = Math.max(0, Math.round((charIdx / totalVisible) * cueDurMs));
+        const tEnd = Math.max(tStart + 35, Math.min(visDurMs, tStart + 85));
+        if (chunk.trim().length === 0) {
+          parts.push(chunk);
+        } else {
+          parts.push(`{\\1c${pendingBgr}\\t(${tStart},${tEnd},\\1c${primaryBgr})}${chunk}`);
+        }
+        charIdx += chunk.length;
+      }
+      return parts.join('');
+    });
+    const entryTags = `\\fscx96\\fscy96\\t(0,${moveDurMs},\\fscx100\\fscy100)`;
+    return {
+      activeText: renderedRows.join('\\N'),
+      plainWrappedText,
+      rowCount: rows.length,
+      entryTags,
+      glowEntryTags: entryTags,
+    };
+  }
+
+  // Modes 4–7: POP, WORD, SPOTLIGHT, BOUNCE — word-synced progressive activation + distinct motion signature
+  const renderedWordRows = rows.map((r) => {
     const parts: string[] = [];
     for (let i = 0; i < r.length; i++) {
       const w = r[i]!;
-      const wStart = Math.max(cueStartSec, Math.min(cueEndSec, w.startSec));
-      const wEnd = Math.max(wStart, Math.min(cueEndSec, w.endSec));
-
-      const gapCs = Math.round((wStart - cursorSec) * 100);
-      if (gapCs >= 4) {
-        parts.push(`{\\k${gapCs}}`);
-      }
-
-      const durCs = Math.max(1, Math.round((wEnd - wStart) * 100));
+      const ws = Math.max(0, Math.round((w.startSec - cueStartSec) * 1000));
+      const weRaw = Math.max(ws + 45, Math.round((w.endSec - cueStartSec) * 1000));
+      const rampEnd = Math.min(visDurMs, ws + Math.min(95, Math.max(45, weRaw - ws)));
       const space = i < r.length - 1 ? ' ' : '';
-      parts.push(`{\\kf${durCs}}${w.display}${space}`);
-      cursorSec = Math.max(cursorSec, wEnd);
+
+      if (mode === 'word') {
+        const popPeak = Math.min(visDurMs, ws + 85);
+        const popSettle = Math.min(visDurMs, popPeak + 95);
+        parts.push(
+          `{\\1c${pendingBgr}\\t(${ws},${popPeak},\\1c${primaryBgr}\\fscx105\\fscy105)\\t(${popPeak},${popSettle},\\fscx100\\fscy100)}${w.display}${space}`
+        );
+      } else if (mode === 'bounce') {
+        const bUp = Math.min(visDurMs, ws + 75);
+        const bSettle = Math.min(visDurMs, bUp + 95);
+        parts.push(
+          `{\\1c${pendingBgr}\\t(${ws},${bUp},\\1c${primaryBgr}\\fscx104\\fscy108)\\t(${bUp},${bSettle},\\fscx100\\fscy100)}${w.display}${space}`
+        );
+      } else {
+        // 'pop' & 'spotlight': crisp clean pending -> active neon accent illumination per word
+        parts.push(`{\\1c${pendingBgr}\\t(${ws},${rampEnd},\\1c${primaryBgr})}${w.display}${space}`);
+      }
     }
     return parts.join('');
   });
 
-  const plainRows = rows.map((r) => r.map((w) => w.display).join(' '));
+  if (mode === 'pop') {
+    const p1 = Math.max(45, Math.min(110, Math.round(moveDurMs * 0.5)));
+    const p2 = Math.max(p1 + 45, Math.min(220, moveDurMs));
+    const entryTags = `\\fscx92\\fscy92\\t(0,${p1},\\fscx106\\fscy106)\\t(${p1},${p2},\\fscx100\\fscy100)`;
+    const glowEntryTags = `\\fscx92\\fscy92\\t(0,${p1},\\fscx108\\fscy108)\\t(${p1},${p2},\\fscx100\\fscy100)`;
+    return {
+      activeText: renderedWordRows.join('\\N'),
+      plainWrappedText,
+      rowCount: rows.length,
+      entryTags,
+      glowEntryTags,
+    };
+  }
+
+  if (mode === 'bounce') {
+    const b1 = Math.max(45, Math.min(95, Math.round(moveDurMs * 0.42)));
+    const b2 = Math.max(b1 + 45, Math.min(175, Math.round(moveDurMs * 0.78)));
+    const b3 = Math.max(b2 + 35, Math.min(240, moveDurMs));
+    const entryTags = `\\fscx95\\fscy104\\t(0,${b1},\\fscx106\\fscy94)\\t(${b1},${b2},\\fscx98\\fscy104)\\t(${b2},${b3},\\fscx100\\fscy100)`;
+    const glowEntryTags = `\\fscx95\\fscy104\\t(0,${b1},\\fscx106\\fscy95)\\t(${b1},${b3},\\fscx100\\fscy100)`;
+    return {
+      activeText: renderedWordRows.join('\\N'),
+      plainWrappedText,
+      rowCount: rows.length,
+      entryTags,
+      glowEntryTags,
+    };
+  }
+
+  if (mode === 'spotlight') {
+    const entryTags = `\\fscx95\\fscy95\\t(0,${moveDurMs},\\fscx102\\fscy102)`;
+    const glowEntryTags = `\\fscx95\\fscy95\\t(0,${moveDurMs},\\fscx104\\fscy104)`;
+    return {
+      activeText: renderedWordRows.join('\\N'),
+      plainWrappedText,
+      rowCount: rows.length,
+      entryTags,
+      glowEntryTags,
+    };
+  }
+
+  // 'word'
+  const entryTags = `\\fscx96\\fscy96\\t(0,${moveDurMs},\\fscx100\\fscy100)`;
   return {
-    karaokeText: renderedRows.join('\\N'),
-    plainWrappedText: plainRows.join('\\N'),
+    activeText: renderedWordRows.join('\\N'),
+    plainWrappedText,
     rowCount: rows.length,
+    entryTags,
+    glowEntryTags: entryTags,
   };
 }
 
-function formatContextCueText(
+/**
+ * Wraps context / outer dimmed lines with ZERO substring/ellipsis truncation!
+ * Long lines wrap cleanly and gently scale down (`fontScale`) so every word remains 100% intact.
+ */
+function formatContextCueTextNoTruncate(
   text: string,
   maxChars: number,
-  transform: 'none' | 'uppercase' | 'lowercase',
-  maxRows = 2
-): { text: string; rows: number } {
+  transform: 'none' | 'uppercase' | 'lowercase'
+): { text: string; rows: number; fontScale: number } {
   const clean = escapeAssText(applyTextTransform(text, transform));
-  if (!clean) return { text: '', rows: 0 };
+  if (!clean) return { text: '', rows: 0, fontScale: 1 };
   const wrapped = wrapLyricLine(clean, maxChars);
-  if (wrapped.length <= maxRows) {
-    return { text: wrapped.join('\\N'), rows: wrapped.length };
-  }
-  const clipped = wrapped.slice(0, maxRows);
-  clipped[maxRows - 1] = truncateEllipsis(clipped[maxRows - 1]!, Math.max(8, maxChars - 1));
-  return { text: clipped.join('\\N'), rows: maxRows };
+  const rows = wrapped.length;
+  const fontScale = rows >= 3 ? 0.86 : rows === 2 ? 0.92 : 1.0;
+  return {
+    text: wrapped.join('\\N'),
+    rows,
+    fontScale,
+  };
 }
 
-function buildMetadataRows(metadata: ClipTrackMetadata | null | undefined, fallbackEra?: string | null): Array<{
+function buildMetadataRows(
+  metadata: ClipTrackMetadata | null | undefined,
+  fallbackEra?: string | null
+): Array<{
   label: string;
   value: string;
 }> {
@@ -385,7 +599,7 @@ function buildMetadataRows(metadata: ClipTrackMetadata | null | undefined, fallb
   }
   const prodList = (metadata?.producers ?? []).map((p) => p.trim()).filter(Boolean);
   if (prodList.length > 0) {
-    rows.push({ label: 'PRODUCERS', value: prodList.slice(0, 3).join(', ') });
+    rows.push({ label: 'PRODUCERS', value: prodList.slice(0, 4).join(', ') });
   }
   return rows;
 }
@@ -471,9 +685,11 @@ export function compileClipAssSubtitles(options: CompileClipAssOptions): Compile
     preset: options.stylePreset,
     aspect: options.aspect,
     lineCount,
+    animationMode: options.animationMode,
     activeKaraoke: options.activeKaraoke,
     adaptivePalette: options.adaptivePalette,
     coverAccentHex: options.coverAccentHex,
+    liveCssAccentHex: options.liveCssAccentHex,
     fontFamily: options.fontFamily,
     installedFonts: options.installedFonts,
     installedFontFiles: options.installedFontFiles,
@@ -487,11 +703,12 @@ export function compileClipAssSubtitles(options: CompileClipAssOptions): Compile
   const boldFlag = style.bold ? -1 : 0;
   const uiFontName = style.fontName;
   const headerTitleColor = cssColorToAssColor('#F8FAFC', 0.98);
-  const headerSubColor = cssColorToAssColor('#CBD5E1', 0.78);
+  const headerSubColor = cssColorToAssColor('#CBD5E1', 0.8);
   const headerBadgeColor = cssColorToAssColor(style.accentHex, 0.96, '#A855F7');
-  const metaLabelColor = cssColorToAssColor('#94A3B8', 0.68);
-  const metaValueColor = cssColorToAssColor('#E2E8F0', 0.88);
-  const spectrumLabelColor = cssColorToAssColor('#CBD5E1', 0.56);
+  const metaLabelColor = cssColorToAssColor('#94A3B8', 0.74);
+  const metaValueColor = cssColorToAssColor('#F1F5F9', 0.92);
+  const spectrumLabelColor = cssColorToAssColor('#CBD5E1', 0.68);
+  const spectrumActiveColor = cssColorToAssColor(style.accentHex, 0.88, '#A855F7');
   const headerOutline = cssColorToAssColor('#08090F', 0.84);
   const headerShadow = cssColorToAssColor('#000000', 0.52);
 
@@ -503,13 +720,12 @@ export function compileClipAssSubtitles(options: CompileClipAssOptions): Compile
   );
 
   const headerTitleSize =
-    options.aspect === '16:9' ? (hasLyricsEvents ? 38 : 48) : options.aspect === '9:16' ? 40 : 34;
+    options.aspect === '16:9' ? (hasLyricsEvents ? 36 : 48) : options.aspect === '9:16' ? 40 : 34;
   const headerSubSize =
-    options.aspect === '16:9' ? (hasLyricsEvents ? 22 : 28) : options.aspect === '9:16' ? 24 : 21;
+    options.aspect === '16:9' ? (hasLyricsEvents ? 20 : 28) : options.aspect === '9:16' ? 24 : 21;
   const headerBadgeSize =
-    options.aspect === '16:9' ? 17 : options.aspect === '9:16' ? 18 : 16;
+    options.aspect === '16:9' ? 16 : options.aspect === '9:16' ? 18 : 16;
 
-  // Glow style has matching font & spacing but translucent accent color + zero hard shadow
   const glowPrimary = style.glowColor;
   const glowOutline = style.glowColor;
   const transparentBack = '&HFF000000';
@@ -532,9 +748,10 @@ export function compileClipAssSubtitles(options: CompileClipAssOptions): Compile
     `Style: HeaderTitle,${uiFontName},${headerTitleSize},${headerTitleColor},${headerTitleColor},${headerOutline},${headerShadow},-1,0,0,0,100,100,0.3,0,1,1.8,1.8,7,48,48,36,1`,
     `Style: HeaderSub,${uiFontName},${headerSubSize},${headerSubColor},${headerSubColor},${headerOutline},${headerShadow},0,0,0,0,100,100,0.2,0,1,1.4,1.2,7,48,48,36,1`,
     `Style: HeaderBadge,${uiFontName},${headerBadgeSize},${headerBadgeColor},${headerBadgeColor},${headerOutline},${headerShadow},-1,0,0,0,100,100,1.2,0,1,1.4,1.0,7,48,48,36,1`,
-    `Style: MetaLabel,${uiFontName},15,${metaLabelColor},${metaLabelColor},${headerOutline},${transparentBack},-1,0,0,0,100,100,1.2,0,1,1.0,0.0,7,48,48,36,1`,
-    `Style: MetaValue,${uiFontName},19,${metaValueColor},${metaValueColor},${headerOutline},${headerShadow},0,0,0,0,100,100,0.2,0,1,1.2,1.0,7,48,48,36,1`,
+    `Style: MetaLabel,${uiFontName},16,${metaLabelColor},${metaLabelColor},${headerOutline},${transparentBack},-1,0,0,0,100,100,1.2,0,1,1.0,0.0,7,48,48,36,1`,
+    `Style: MetaValue,${uiFontName},20,${metaValueColor},${metaValueColor},${headerOutline},${headerShadow},0,0,0,0,100,100,0.2,0,1,1.2,1.0,7,48,48,36,1`,
     `Style: SpectrumLabel,${uiFontName},14,${spectrumLabelColor},${spectrumLabelColor},${headerOutline},${transparentBack},-1,0,0,0,100,100,1.6,0,1,1.0,0.0,7,32,32,24,1`,
+    `Style: SpectrumActive,${uiFontName},13,${spectrumActiveColor},${spectrumActiveColor},${headerOutline},${transparentBack},-1,0,0,0,100,100,1.4,0,1,1.0,0.0,9,32,32,24,1`,
     '',
     '[Events]',
     'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
@@ -544,7 +761,7 @@ export function compileClipAssSubtitles(options: CompileClipAssOptions): Compile
   const fullStartTs = formatAssTimestamp(0);
   const fullEndTs = formatAssTimestamp(outputDurationSec);
 
-  // 1. Clean non-clickable Track Header (Title, Artist • Album, compact badges) strictly inside headerBox
+  // 1. Clean non-clickable Track Header strictly inside layout.headerBox
   if (options.showHeader && layout.headerBox) {
     const hb = layout.headerBox;
     const isLeft = layout.headerAlign === 'left';
@@ -559,10 +776,11 @@ export function compileClipAssSubtitles(options: CompileClipAssOptions): Compile
 
     const artistPart = escapeAssText(options.trackArtist || 'Juice WRLD');
     const albumPart = options.metadata?.album ? escapeAssText(options.metadata.album) : '';
-    const subRaw = albumPart && albumPart.toLowerCase() !== (options.trackTitle || '').toLowerCase()
-      ? `${artistPart}  •  ${albumPart}`
-      : artistPart;
-    const subText = truncateEllipsis(subRaw, Math.round(layout.headerTitleMaxChars * 1.45));
+    const subRaw =
+      albumPart && albumPart.toLowerCase() !== (options.trackTitle || '').toLowerCase()
+        ? `${artistPart}  •  ${albumPart}`
+        : artistPart;
+    const subText = truncateHeaderText(subRaw, Math.round(layout.headerTitleMaxChars * 1.65));
 
     const badgeTokens: string[] = [];
     if (options.metadata?.statusLabel) badgeTokens.push(options.metadata.statusLabel.trim().toUpperCase());
@@ -575,9 +793,10 @@ export function compileClipAssSubtitles(options: CompileClipAssOptions): Compile
     const badgeLine = dedupBadges.length > 0 ? escapeAssText(dedupBadges.join('   •   ')) : '';
 
     const titleY = hb.y + 4;
-    const titleBlockH = titleLines.length > 1 ? Math.round(headerTitleSize * 2.15) : Math.round(headerTitleSize * 1.18);
-    const subY = Math.min(hb.y + hb.height - 46, titleY + titleBlockH + 4);
-    const badgeY = Math.min(hb.y + hb.height - 20, subY + Math.round(headerSubSize * 1.38) + 4);
+    const titleBlockH =
+      titleLines.length > 1 ? Math.round(headerTitleSize * 2.15) : Math.round(headerTitleSize * 1.18);
+    const subY = Math.min(hb.y + hb.height - 46, titleY + titleBlockH + 6);
+    const badgeY = Math.min(hb.y + hb.height - 22, subY + Math.round(headerSubSize * 1.4) + 8);
 
     assLines.push(
       `Dialogue: 3,${fullStartTs},${fullEndTs},HeaderTitle,,0,0,0,,{${anTag}\\pos(${anchorX},${titleY})\\fad(160,200)}${cleanTitle}`
@@ -595,40 +814,55 @@ export function compileClipAssSubtitles(options: CompileClipAssOptions): Compile
     }
   }
 
-  // 2. Subtle "LIVE SPECTRUM" label inside spectrumBox (only when card height fits a header cleanly)
-  if (showSpectrum && layout.spectrumBox && layout.spectrumBox.height >= 88) {
-    const sb = layout.spectrumBox;
-    const labelX = sb.x + 18;
-    const labelY = sb.y + 11;
+  // 2. Pinned "LIVE SPECTRUM" + "ACTIVE" header strictly inside layout.spectrumLabelBox (above spectrumBarsBox)
+  if (showSpectrum && layout.spectrumLabelBox) {
+    const sl = layout.spectrumLabelBox;
     assLines.push(
-      `Dialogue: 3,${fullStartTs},${fullEndTs},SpectrumLabel,,0,0,0,,{\\an7\\pos(${labelX},${labelY})\\fad(180,200)}LIVE SPECTRUM`
+      `Dialogue: 3,${fullStartTs},${fullEndTs},SpectrumLabel,,0,0,0,,{\\an7\\pos(${sl.x},${sl.y + 2})\\fad(180,200)}LIVE SPECTRUM`
     );
-    eventCount += 1;
+    assLines.push(
+      `Dialogue: 3,${fullStartTs},${fullEndTs},SpectrumActive,,0,0,0,,{\\an9\\pos(${sl.x + sl.width},${sl.y + 2})\\fad(180,200)}ACTIVE`
+    );
+    eventCount += 2;
   }
 
-  // 3. Compact Left-Column Metadata Block on 16:9 (omits missing fields cleanly)
+  // 3. Readable Two-Column Metadata Block on 16:9 (16px muted labels, 20px crisp values, zero truncation)
   if (hasMetadataBlock && layout.metadataBox && metadataRows.length > 0) {
     const mb = layout.metadataBox;
     const isCentered = layout.headerAlign === 'center';
-    const anTag = isCentered ? '\\an8' : '\\an7';
-    const anchorX = isCentered ? Math.round(mb.x + mb.width / 2) : mb.x;
-    const rowStep = Math.min(60, Math.floor(mb.height / Math.max(1, metadataRows.length)));
+    const rowStep = Math.min(58, Math.floor(mb.height / Math.max(1, metadataRows.length)));
 
-    metadataRows.forEach((row, idx) => {
-      const y = mb.y + idx * rowStep;
-      const valY = y + 20;
-      const cleanVal = escapeAssText(truncateEllipsis(row.value, isCentered ? 44 : 34));
-      assLines.push(
-        `Dialogue: 3,${fullStartTs},${fullEndTs},MetaLabel,,0,0,0,,{${anTag}\\pos(${anchorX},${y})\\fad(200,200)}${escapeAssText(row.label)}`
-      );
-      assLines.push(
-        `Dialogue: 3,${fullStartTs},${fullEndTs},MetaValue,,0,0,0,,{${anTag}\\pos(${anchorX},${valY})\\fad(200,200)}${cleanVal}`
-      );
-      eventCount += 2;
-    });
+    if (isCentered) {
+      const anchorX = Math.round(mb.x + mb.width / 2);
+      metadataRows.forEach((row, idx) => {
+        const y = mb.y + idx * rowStep;
+        const valWrapped = wrapLyricLine(escapeAssText(row.value), 44).slice(0, 2).join('\\N');
+        assLines.push(
+          `Dialogue: 3,${fullStartTs},${fullEndTs},MetaLabel,,0,0,0,,{\\an8\\pos(${anchorX},${y})\\fad(200,200)}${escapeAssText(row.label)}`
+        );
+        assLines.push(
+          `Dialogue: 3,${fullStartTs},${fullEndTs},MetaValue,,0,0,0,,{\\an8\\pos(${anchorX},${y + 20})\\fad(200,200)}${valWrapped}`
+        );
+        eventCount += 2;
+      });
+    } else {
+      const labelX = mb.x;
+      const valueX = mb.x + 132;
+      metadataRows.forEach((row, idx) => {
+        const y = mb.y + idx * rowStep;
+        const valLines = wrapLyricLine(escapeAssText(row.value), 26).slice(0, 2);
+        assLines.push(
+          `Dialogue: 3,${fullStartTs},${fullEndTs},MetaLabel,,0,0,0,,{\\an7\\pos(${labelX},${y + 3})\\fad(200,200)}${escapeAssText(row.label)}`
+        );
+        assLines.push(
+          `Dialogue: 3,${fullStartTs},${fullEndTs},MetaValue,,0,0,0,,{\\an7\\pos(${valueX},${y})\\fad(200,200)}${valLines.join('\\N')}`
+        );
+        eventCount += 2;
+      });
+    }
   }
 
-  // 4. Multi-Line Karaoke Stack (3 Lines default, or 5 Lines) strictly bounded inside lyricsBox
+  // 4. Multi-Line Karaoke Stack (3 Lines default, or 5 Lines) with smooth \move gliding & mode parity
   if (hasLyricsEvents && layout.lyricsBox) {
     const lb = layout.lyricsBox;
     const alignTag = style.alignment === 4 ? '\\an4' : style.alignment === 6 ? '\\an6' : '\\an5';
@@ -639,29 +873,41 @@ export function compileClipAssSubtitles(options: CompileClipAssOptions): Compile
           ? lb.x + lb.width - 18
           : Math.round(lb.x + lb.width / 2);
     const centerY = Math.round(lb.y + lb.height * 0.5);
-    const boxTopSafe = lb.y + 34;
-    const boxBottomSafe = lb.y + lb.height - 34;
-    const ctxMaxChars = Math.round(style.maxCharsPerLine * 1.12);
-    const outerMaxChars = Math.round(style.maxCharsPerLine * 1.24);
+    const boxTopSafe = lb.y + 32;
+    const boxBottomSafe = lb.y + lb.height - 32;
+
+    // Derive generous width-aware wrap limits so context & outer lines wrap cleanly without truncation
+    const ctxMaxChars = Math.max(22, Math.round(style.maxCharsPerLine * 1.18));
+    const outerMaxChars = Math.max(26, Math.round(style.maxCharsPerLine * 1.32));
+    const isSpotlight = style.animationMode === 'spotlight';
+    const ctxModeTag = isSpotlight ? '\\blur2.5\\alpha&H98&' : '';
+    const outerModeTag = isSpotlight ? '\\blur3.2\\alpha&HC4&' : '';
 
     // Subtle instrumental intro before first cue
     const firstCue = slicedCues[0]!;
     if (firstCue.startSec >= 0.45) {
       const introStart = formatAssTimestamp(0);
       const introEnd = formatAssTimestamp(firstCue.startSec);
-      const dotColorTag = `\\1c${style.primaryColor}`;
+      const dotColorTag = `\\1c${style.primaryBgr}`;
       assLines.push(
         `Dialogue: 2,${introStart},${introEnd},ContextLine,,0,0,0,,{${alignTag}\\pos(${anchorX},${centerY})${dotColorTag}\\alpha&H58&\\fad(120,160)}•   •   •`
       );
-      const firstPreview = formatContextCueText(firstCue.text, ctxMaxChars, style.textTransform, 2);
+      const firstPreview = formatContextCueTextNoTruncate(firstCue.text, ctxMaxChars, style.textTransform);
       if (firstPreview.text) {
-        const previewY = Math.min(boxBottomSafe, centerY + Math.round(style.fontSize * 1.55));
+        const previewY = Math.min(boxBottomSafe, centerY + Math.round(style.fontSize * 1.65));
+        const previewFs = Math.max(22, Math.round(adjacentFontSize * firstPreview.fontScale));
         assLines.push(
-          `Dialogue: 0,${introStart},${introEnd},ContextLine,,0,0,0,,{${alignTag}\\pos(${anchorX},${previewY})\\fad(140,120)}${firstPreview.text}`
+          `Dialogue: 0,${introStart},${introEnd},ContextLine,,0,0,0,,{${alignTag}\\pos(${anchorX},${previewY})\\fs${previewFs}${ctxModeTag}\\fad(140,120)}${firstPreview.text}`
         );
       }
       eventCount += 2;
     }
+
+    // Track previous cue's computed vertical slots so every transition glides smoothly via \move!
+    let lastPrevY = Math.max(boxTopSafe + 24, centerY - 132);
+    let lastNextY = Math.min(boxBottomSafe - 24, centerY + 132);
+    let lastPrevFarY = Math.max(boxTopSafe + 18, lastPrevY - 96);
+    let lastNextFarY = Math.min(boxBottomSafe - 18, lastNextY + 96);
 
     for (let i = 0; i < slicedCues.length; i++) {
       const cue = slicedCues[i]!;
@@ -669,91 +915,186 @@ export function compileClipAssSubtitles(options: CompileClipAssOptions): Compile
       const prevCue = i > 0 ? slicedCues[i - 1]! : null;
       const prevFarCue = lineCount === 5 && i > 1 ? slicedCues[i - 2]! : null;
       const nextFarCue = lineCount === 5 && i + 2 < slicedCues.length ? slicedCues[i + 2]! : null;
+      const outgoingCue =
+        lineCount === 5
+          ? i > 2
+            ? slicedCues[i - 3]!
+            : null
+          : i > 1
+            ? slicedCues[i - 2]!
+            : null;
 
-      // Bridge tiny inter-cue gaps (< 1.4s) smoothly so lines don't flash black between bars
       const gapToNext = nextCue ? nextCue.startSec - cue.endSec : 0;
-      const visualEndSec =
-        nextCue && gapToNext > 0 && gapToNext < 1.4 ? nextCue.startSec : cue.endSec;
+      const visualEndSec = nextCue && gapToNext > 0 && gapToNext < 1.4 ? nextCue.startSec : cue.endSec;
+      const cueVisualDurMs = Math.max(100, Math.round((visualEndSec - cue.startSec) * 1000));
+
+      // Clamp transition glide duration <= 35% of short double-time cues (never overlaps next switch!)
+      const moveDurMs = Math.max(55, Math.min(240, Math.round(cueVisualDurMs * 0.32)));
 
       const startTs = formatAssTimestamp(cue.startSec);
       const endTs = formatAssTimestamp(visualEndSec);
 
-      const wrapped = buildWrappedKaraokePayload(
-        cue.words,
-        cue.startSec,
-        cue.endSec,
-        style.maxCharsPerLine,
-        style.textTransform
-      );
-      if (!wrapped.karaokeText) continue;
+      const activePayload = buildActiveModePayload({
+        mode: style.animationMode,
+        words: cue.words,
+        cueStartSec: cue.startSec,
+        cueEndSec: cue.endSec,
+        cueVisualEndSec: visualEndSec,
+        moveDurMs,
+        maxChars: style.maxCharsPerLine,
+        transform: style.textTransform,
+        primaryBgr: style.primaryBgr,
+        pendingBgr: style.pendingBgr,
+      });
+      if (!activePayload.activeText) continue;
 
-      // Dynamic anti-overlap font shrink & vertical slot offsets for 2-line and 3+-line wrapped active cues
+      // Dynamic anti-overlap font shrink & vertical slot offsets for multi-row cues
       const shrinkFactor =
-        wrapped.rowCount >= 3 ? 0.82 : wrapped.rowCount === 2 ? 0.88 : 1.0;
+        activePayload.rowCount >= 3 ? 0.82 : activePayload.rowCount === 2 ? 0.88 : 1.0;
       const effActiveSize = Math.max(30, Math.round(style.fontSize * shrinkFactor));
       const activeLineHeightPx = Math.round(effActiveSize * 1.18);
-      const activeBlockHalfH = Math.round((activeLineHeightPx * wrapped.rowCount) / 2);
+      const activeBlockHalfH = Math.round((activeLineHeightPx * activePayload.rowCount) / 2);
 
-      const effCtxSize = Math.max(22, Math.round(adjacentFontSize * (wrapped.rowCount >= 3 ? 0.92 : 1.0)));
-      const ctxLineHeightPx = Math.round(effCtxSize * 1.18);
+      const prevFmt = prevCue
+        ? formatContextCueTextNoTruncate(prevCue.text, ctxMaxChars, style.textTransform)
+        : null;
+      const nextFmt = nextCue
+        ? formatContextCueTextNoTruncate(nextCue.text, ctxMaxChars, style.textTransform)
+        : null;
+
+      const prevFontSize = Math.max(
+        22,
+        Math.round(adjacentFontSize * (prevFmt?.fontScale ?? 1) * (activePayload.rowCount >= 3 ? 0.92 : 1.0))
+      );
+      const nextFontSize = Math.max(
+        22,
+        Math.round(adjacentFontSize * (nextFmt?.fontScale ?? 1) * (activePayload.rowCount >= 3 ? 0.92 : 1.0))
+      );
+
+      const prevLineH = Math.round(prevFontSize * 1.18);
+      const nextLineH = Math.round(nextFontSize * 1.18);
+      const prevBlockHalfH = Math.round((prevLineH * Math.max(1, prevFmt?.rows ?? 1)) / 2);
+      const nextBlockHalfH = Math.round((nextLineH * Math.max(1, nextFmt?.rows ?? 1)) / 2);
+
       const minGapPx = options.aspect === '1:1' ? 30 : 38;
+      const prevY = Math.max(
+        boxTopSafe + prevBlockHalfH,
+        centerY - activeBlockHalfH - minGapPx - prevBlockHalfH
+      );
+      const nextY = Math.min(
+        boxBottomSafe - nextBlockHalfH,
+        centerY + activeBlockHalfH + minGapPx + nextBlockHalfH
+      );
 
-      const prevFmt = prevCue ? formatContextCueText(prevCue.text, ctxMaxChars, style.textTransform, 2) : null;
-      const nextFmt = nextCue ? formatContextCueText(nextCue.text, ctxMaxChars, style.textTransform, 2) : null;
+      // Compute smooth vertical glide start positions for every slot
+      const activeEnterY =
+        i > 0
+          ? Math.min(boxBottomSafe, lastNextY)
+          : Math.min(boxBottomSafe, centerY + 34);
+      const activeMoveTag = `\\move(${anchorX},${activeEnterY},${anchorX},${centerY},0,${moveDurMs})`;
 
-      const prevBlockHalfH = Math.round((ctxLineHeightPx * Math.max(1, prevFmt?.rows ?? 1)) / 2);
-      const nextBlockHalfH = Math.round((ctxLineHeightPx * Math.max(1, nextFmt?.rows ?? 1)) / 2);
-
-      const prevY = Math.max(boxTopSafe + prevBlockHalfH, centerY - activeBlockHalfH - minGapPx - prevBlockHalfH);
-      const nextY = Math.min(boxBottomSafe - nextBlockHalfH, centerY + activeBlockHalfH + minGapPx + nextBlockHalfH);
-
-      // Layer 1: Soft Neon Glow Halo behind Active Line (matched to live active/glow color)
+      // Layer 1: Soft Neon Glow Halo behind Active Line (smoothly glides & scales in sync with mode)
       if (style.glowIntensity > 0.08) {
-        const blurPx = (5.5 + style.glowIntensity * 4.5).toFixed(1);
-        const bordPx = (6 + style.glowIntensity * 5).toFixed(1);
+        const blurPx = (5.5 + style.glowIntensity * 4.8).toFixed(1);
+        const bordPx = (6.0 + style.glowIntensity * 5.0).toFixed(1);
         assLines.push(
-          `Dialogue: 1,${startTs},${endTs},ActiveGlow,,0,0,0,,{${alignTag}\\pos(${anchorX},${centerY})\\fs${effActiveSize}\\blur${blurPx}\\bord${bordPx}\\fad(90,110)}${wrapped.plainWrappedText}`
+          `Dialogue: 1,${startTs},${endTs},ActiveGlow,,0,0,0,,{${alignTag}${activeMoveTag}\\fs${effActiveSize}\\blur${blurPx}\\bord${bordPx}${activePayload.glowEntryTags}\\fad(${Math.round(moveDurMs * 0.55)},70)}${activePayload.plainWrappedText}`
         );
         eventCount += 1;
       }
 
-      // Layer 2: Crisp Foreground Active Karaoke Sweep
+      // Layer 2: Crisp Foreground Active Line (glides up into center + mode-specific animation!)
       const fsTag = effActiveSize !== style.fontSize ? `\\fs${effActiveSize}` : '';
       assLines.push(
-        `Dialogue: 2,${startTs},${endTs},Karaoke,,0,0,0,,{${alignTag}\\pos(${anchorX},${centerY})${fsTag}\\fad(90,110)}${wrapped.karaokeText}`
+        `Dialogue: 2,${startTs},${endTs},Karaoke,,0,0,0,,{${alignTag}${activeMoveTag}${fsTag}${activePayload.entryTags}}${activePayload.activeText}`
       );
       eventCount += 1;
 
-      // Layer 0: Previous Context Line (-1)
+      // Layer 0: Previous Context Line (-1) — glides smoothly upward from centerY -> prevY & softens to neutral gray
       if (prevFmt && prevFmt.text) {
-        const ctxFsTag = effCtxSize !== adjacentFontSize ? `\\fs${effCtxSize}` : '';
+        const prevMoveTag = `\\move(${anchorX},${centerY},${anchorX},${prevY},0,${moveDurMs})`;
+        const colorSoftenTag = `\\1c${style.primaryBgr}\\t(0,${moveDurMs},\\1c${style.inactiveBgr})`;
+        const scaleSoftenTag = `\\fscx114\\fscy114\\t(0,${moveDurMs},\\fscx100\\fscy100)`;
         assLines.push(
-          `Dialogue: 0,${startTs},${endTs},ContextLine,,0,0,0,,{${alignTag}\\pos(${anchorX},${prevY})${ctxFsTag}\\fad(95,105)}${prevFmt.text}`
+          `Dialogue: 0,${startTs},${endTs},ContextLine,,0,0,0,,{${alignTag}${prevMoveTag}\\fs${prevFontSize}${scaleSoftenTag}${colorSoftenTag}${ctxModeTag}}${prevFmt.text}`
         );
         eventCount += 1;
+
+        // Smooth neon glow fade-out as the previous active line glides up into the -1 slot (zero harsh snap!)
+        if (style.glowIntensity > 0.08) {
+          const glowFadeMs = Math.max(50, Math.round(moveDurMs * 0.78));
+          const glowFadeEndTs = formatAssTimestamp(
+            Math.min(visualEndSec, cue.startSec + glowFadeMs / 1000)
+          );
+          assLines.push(
+            `Dialogue: 1,${startTs},${glowFadeEndTs},ActiveGlow,,0,0,0,,{${alignTag}\\move(${anchorX},${centerY},${anchorX},${prevY},0,${glowFadeMs})\\fs${prevFontSize}\\blur6.0\\bord5.0\\t(0,${glowFadeMs},\\1a&HFF&\\3a&HFF&)}${prevFmt.text}`
+          );
+          eventCount += 1;
+        }
       }
 
-      // Layer 0: Next Context Line (+1)
+      // Layer 0: Outgoing top slot smoothly glides upward & dissolves out (instead of instant cut!)
+      if (outgoingCue) {
+        const outFmt = formatContextCueTextNoTruncate(
+          outgoingCue.text,
+          lineCount === 5 ? outerMaxChars : ctxMaxChars,
+          style.textTransform
+        );
+        if (outFmt.text) {
+          const exitStartY = lineCount === 5 ? lastPrevFarY : lastPrevY;
+          const exitEndY = Math.max(lb.y + 8, exitStartY - 46);
+          const exitEndTs = formatAssTimestamp(
+            Math.min(visualEndSec, cue.startSec + moveDurMs / 1000)
+          );
+          const exitStyle = lineCount === 5 ? 'OuterLine' : 'ContextLine';
+          const exitFs = Math.max(
+            20,
+            Math.round((lineCount === 5 ? outerFontSize : adjacentFontSize) * outFmt.fontScale)
+          );
+          assLines.push(
+            `Dialogue: 0,${startTs},${exitEndTs},${exitStyle},,0,0,0,,{${alignTag}\\move(${anchorX},${exitStartY},${anchorX},${exitEndY},0,${moveDurMs})\\fs${exitFs}\\t(0,${moveDurMs},\\alpha&HFF&)}${outFmt.text}`
+          );
+          eventCount += 1;
+        }
+      }
+
+      // Layer 0: Next Context Line (+1) — glides smoothly upward into nextY
       if (nextFmt && nextFmt.text) {
-        const ctxFsTag = effCtxSize !== adjacentFontSize ? `\\fs${effCtxSize}` : '';
+        const nextEnterY =
+          lineCount === 5 && i > 0
+            ? Math.min(boxBottomSafe + 24, lastNextFarY)
+            : Math.min(boxBottomSafe + 34, nextY + 46);
+        const nextMoveTag = `\\move(${anchorX},${nextEnterY},${anchorX},${nextY},0,${moveDurMs})`;
+        const enterFadeMs = Math.round(moveDurMs * 0.72);
         assLines.push(
-          `Dialogue: 0,${startTs},${endTs},ContextLine,,0,0,0,,{${alignTag}\\pos(${anchorX},${nextY})${ctxFsTag}\\fad(95,105)}${nextFmt.text}`
+          `Dialogue: 0,${startTs},${endTs},ContextLine,,0,0,0,,{${alignTag}${nextMoveTag}\\fs${nextFontSize}${ctxModeTag}\\fad(${enterFadeMs},0)}${nextFmt.text}`
         );
         eventCount += 1;
       }
 
-      // Optional 5-Line Mode: Outer Context Lines (-2 and +2), rendered ONLY when safely inside lyricsBox without touching -1/+1
+      // Optional 5-Line Mode: Outer Context Lines (-2 and +2), ZERO truncation & dynamic wrapped height!
+      let curPrevFarY = prevY - prevBlockHalfH - 52;
+      let curNextFarY = nextY + nextBlockHalfH + 52;
+
       if (lineCount === 5) {
-        const outerHalfH = Math.round(outerFontSize * 0.65);
-        const outerGap = 28;
+        const outerGap = 24;
 
         if (prevFarCue) {
-          const prevFarY = prevY - prevBlockHalfH - outerGap - outerHalfH;
-          if (prevFarY - outerHalfH >= lb.y + 14) {
-            const prevFarFmt = formatContextCueText(prevFarCue.text, outerMaxChars, style.textTransform, 1);
-            if (prevFarFmt.text) {
+          const prevFarFmt = formatContextCueTextNoTruncate(
+            prevFarCue.text,
+            outerMaxChars,
+            style.textTransform
+          );
+          if (prevFarFmt.text) {
+            const effOuterSize = Math.max(19, Math.round(outerFontSize * prevFarFmt.fontScale));
+            const outerLineH = Math.round(effOuterSize * 1.16);
+            const outerHalfH = Math.round((outerLineH * Math.max(1, prevFarFmt.rows)) / 2);
+            const prevFarY = prevY - prevBlockHalfH - outerGap - outerHalfH;
+            if (prevFarY - outerHalfH >= lb.y + 8) {
+              curPrevFarY = prevFarY;
+              const startFromY = Math.max(prevFarY, lastPrevY);
               assLines.push(
-                `Dialogue: 0,${startTs},${endTs},OuterLine,,0,0,0,,{${alignTag}\\pos(${anchorX},${prevFarY})\\fad(100,110)}${prevFarFmt.text}`
+                `Dialogue: 0,${startTs},${endTs},OuterLine,,0,0,0,,{${alignTag}\\move(${anchorX},${startFromY},${anchorX},${prevFarY},0,${moveDurMs})\\fs${effOuterSize}${outerModeTag}}${prevFarFmt.text}`
               );
               eventCount += 1;
             }
@@ -761,12 +1102,21 @@ export function compileClipAssSubtitles(options: CompileClipAssOptions): Compile
         }
 
         if (nextFarCue) {
-          const nextFarY = nextY + nextBlockHalfH + outerGap + outerHalfH;
-          if (nextFarY + outerHalfH <= lb.y + lb.height - 14) {
-            const nextFarFmt = formatContextCueText(nextFarCue.text, outerMaxChars, style.textTransform, 1);
-            if (nextFarFmt.text) {
+          const nextFarFmt = formatContextCueTextNoTruncate(
+            nextFarCue.text,
+            outerMaxChars,
+            style.textTransform
+          );
+          if (nextFarFmt.text) {
+            const effOuterSize = Math.max(19, Math.round(outerFontSize * nextFarFmt.fontScale));
+            const outerLineH = Math.round(effOuterSize * 1.16);
+            const outerHalfH = Math.round((outerLineH * Math.max(1, nextFarFmt.rows)) / 2);
+            const nextFarY = nextY + nextBlockHalfH + outerGap + outerHalfH;
+            if (nextFarY + outerHalfH <= lb.y + lb.height - 8) {
+              curNextFarY = nextFarY;
+              const startFromY = Math.min(lb.y + lb.height + 24, nextFarY + 38);
               assLines.push(
-                `Dialogue: 0,${startTs},${endTs},OuterLine,,0,0,0,,{${alignTag}\\pos(${anchorX},${nextFarY})\\fad(100,110)}${nextFarFmt.text}`
+                `Dialogue: 0,${startTs},${endTs},OuterLine,,0,0,0,,{${alignTag}\\move(${anchorX},${startFromY},${anchorX},${nextFarY},0,${moveDurMs})\\fs${effOuterSize}${outerModeTag}\\fad(${Math.round(moveDurMs * 0.8)},0)}${nextFarFmt.text}`
               );
               eventCount += 1;
             }
@@ -774,26 +1124,33 @@ export function compileClipAssSubtitles(options: CompileClipAssOptions): Compile
         }
       }
 
+      lastPrevY = prevY;
+      lastNextY = nextY;
+      lastPrevFarY = curPrevFarY;
+      lastNextFarY = curNextFarY;
+
       // Clean instrumental break indicator for long gaps (>= 1.4s) between consecutive cues
       if (nextCue && gapToNext >= 1.4) {
         const gapStart = formatAssTimestamp(cue.endSec);
         const gapEnd = formatAssTimestamp(nextCue.startSec);
-        const dotColorTag = `\\1c${style.primaryColor}`;
+        const dotColorTag = `\\1c${style.primaryBgr}`;
         assLines.push(
           `Dialogue: 2,${gapStart},${gapEnd},ContextLine,,0,0,0,,{${alignTag}\\pos(${anchorX},${centerY})${dotColorTag}\\alpha&H58&\\fad(140,140)}•   •   •`
         );
-        const heldPrev = formatContextCueText(cue.text, ctxMaxChars, style.textTransform, 1);
-        const upcomingNext = formatContextCueText(nextCue.text, ctxMaxChars, style.textTransform, 1);
+        const heldPrev = formatContextCueTextNoTruncate(cue.text, ctxMaxChars, style.textTransform);
+        const upcomingNext = formatContextCueTextNoTruncate(nextCue.text, ctxMaxChars, style.textTransform);
         if (heldPrev.text) {
-          const py = Math.max(boxTopSafe, centerY - Math.round(style.fontSize * 1.45));
+          const py = Math.max(boxTopSafe + 24, centerY - Math.round(style.fontSize * 1.55));
+          const pfs = Math.max(22, Math.round(adjacentFontSize * heldPrev.fontScale));
           assLines.push(
-            `Dialogue: 0,${gapStart},${gapEnd},ContextLine,,0,0,0,,{${alignTag}\\pos(${anchorX},${py})\\fad(120,120)}${heldPrev.text}`
+            `Dialogue: 0,${gapStart},${gapEnd},ContextLine,,0,0,0,,{${alignTag}\\move(${anchorX},${centerY},${anchorX},${py},0,220)\\fs${pfs}${ctxModeTag}\\fad(120,120)}${heldPrev.text}`
           );
         }
         if (upcomingNext.text) {
-          const ny = Math.min(boxBottomSafe, centerY + Math.round(style.fontSize * 1.45));
+          const ny = Math.min(boxBottomSafe - 24, centerY + Math.round(style.fontSize * 1.55));
+          const nfs = Math.max(22, Math.round(adjacentFontSize * upcomingNext.fontScale));
           assLines.push(
-            `Dialogue: 0,${gapStart},${gapEnd},ContextLine,,0,0,0,,{${alignTag}\\pos(${anchorX},${ny})\\fad(120,120)}${upcomingNext.text}`
+            `Dialogue: 0,${gapStart},${gapEnd},ContextLine,,0,0,0,,{${alignTag}\\pos(${anchorX},${ny})\\fs${nfs}${ctxModeTag}\\fad(120,120)}${upcomingNext.text}`
           );
         }
         eventCount += 3;
@@ -805,15 +1162,16 @@ export function compileClipAssSubtitles(options: CompileClipAssOptions): Compile
     if (outputDurationSec - lastCue.endSec >= 0.6) {
       const outroStart = formatAssTimestamp(lastCue.endSec);
       const outroEnd = formatAssTimestamp(outputDurationSec);
-      const heldLast = formatContextCueText(lastCue.text, ctxMaxChars, style.textTransform, 2);
+      const heldLast = formatContextCueTextNoTruncate(lastCue.text, ctxMaxChars, style.textTransform);
       if (heldLast.text) {
-        const py = Math.max(boxTopSafe, centerY - Math.round(style.fontSize * 1.35));
+        const py = Math.max(boxTopSafe + 24, centerY - Math.round(style.fontSize * 1.45));
+        const pfs = Math.max(22, Math.round(adjacentFontSize * heldLast.fontScale));
         assLines.push(
-          `Dialogue: 0,${outroStart},${outroEnd},ContextLine,,0,0,0,,{${alignTag}\\pos(${anchorX},${py})\\fad(120,180)}${heldLast.text}`
+          `Dialogue: 0,${outroStart},${outroEnd},ContextLine,,0,0,0,,{${alignTag}\\move(${anchorX},${centerY},${anchorX},${py},0,220)\\fs${pfs}${ctxModeTag}\\fad(120,180)}${heldLast.text}`
         );
       }
       assLines.push(
-        `Dialogue: 2,${outroStart},${outroEnd},ContextLine,,0,0,0,,{${alignTag}\\pos(${anchorX},${centerY})\\1c${style.primaryColor}\\alpha&H66&\\fad(140,220)}•   •   •`
+        `Dialogue: 2,${outroStart},${outroEnd},ContextLine,,0,0,0,,{${alignTag}\\pos(${anchorX},${centerY})\\1c${style.primaryBgr}\\alpha&H66&\\fad(140,220)}•   •   •`
       );
       eventCount += 2;
     }
@@ -827,6 +1185,7 @@ export function compileClipAssSubtitles(options: CompileClipAssOptions): Compile
     hasEvents: eventCount > 0,
     hasLyricsEvents,
     hasMetadataBlock,
+    animationMode: style.animationMode,
     style,
     layout,
   };

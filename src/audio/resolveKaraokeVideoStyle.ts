@@ -1,14 +1,64 @@
+import {
+  computeClipLayoutGeometry,
+  getClipVideoDimensions,
+  rectContains,
+  rectsOverlap,
+  type ClipLayoutGeometry,
+  type ClipVideoDimensions,
+  type LayoutRect,
+} from './karaokeVideoLayout.js';
 import type {
   AdaptivePalette,
-  ClipVideoAspect,
+  ClipVideoAnimationMode,
   ClipVideoLineCount,
   ClipVideoStylePreset,
   KaraokeConfig,
 } from '../types';
 
-export interface ClipVideoDimensions {
-  width: number;
-  height: number;
+export {
+  computeClipLayoutGeometry,
+  getClipVideoDimensions,
+  rectContains,
+  rectsOverlap,
+  type ClipLayoutGeometry,
+  type ClipVideoDimensions,
+  type LayoutRect,
+};
+
+export const VALID_CLIP_ANIMATION_MODES: readonly ClipVideoAnimationMode[] = [
+  'verse',
+  'word',
+  'pop',
+  'letter',
+  'fill',
+  'spotlight',
+  'bounce',
+] as const;
+
+export function isValidClipAnimationMode(value: unknown): value is ClipVideoAnimationMode {
+  return (
+    typeof value === 'string' &&
+    (VALID_CLIP_ANIMATION_MODES as readonly string[]).includes(value)
+  );
+}
+
+export function formatClipAnimationModeLabel(mode: ClipVideoAnimationMode): string {
+  switch (mode) {
+    case 'verse':
+      return 'Verse';
+    case 'word':
+      return 'Word';
+    case 'pop':
+      return 'Pop';
+    case 'letter':
+      return 'Letter';
+    case 'fill':
+      return 'Fill';
+    case 'spotlight':
+      return 'Spotlight';
+    case 'bounce':
+      return 'Bounce';
+  }
 }
 
 export interface InstalledFontEntry {
@@ -28,6 +78,9 @@ export interface ResolvedKaraokeVideoStyle {
   preset: ClipVideoStylePreset;
   presetLabel: string;
   isAdaptive: boolean;
+  /** Inherited Fullscreen Karaoke animation mode (or explicit per-export override). */
+  animationMode: ClipVideoAnimationMode;
+  animationModeLabel: string;
   /** Single unified accent color driving active highlight/glow, LIVE SPECTRUM bars, thin progress bar & subtle badge accent. */
   accentHex: string;
   activeColorHex: string;
@@ -54,48 +107,17 @@ export interface ResolvedKaraokeVideoStyle {
   lineCount: ClipVideoLineCount;
 }
 
-export interface LayoutRect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-export interface ClipLayoutGeometry {
-  aspect: ClipVideoAspect;
-  width: number;
-  height: number;
-  coverRadiusPx: number;
-  coverBox: LayoutRect | null;
-  headerBox: LayoutRect | null;
-  spectrumBox: LayoutRect | null;
-  metadataBox: LayoutRect | null;
-  lyricsBox: LayoutRect | null;
-  progressBarBox: LayoutRect;
-  auraCenter: { x: number; y: number } | null;
-  headerAlign: 'left' | 'center';
-  headerTitleMaxChars: number;
-  lyricsMaxCharsPerLine: number;
-  baseActiveFontSize: number;
-  baseAdjacentFontSize: number;
-  baseOuterFontSize: number;
-}
-
 export interface ResolveKaraokeVideoStyleOptions {
   preset: ClipVideoStylePreset;
   activeKaraoke?: Partial<KaraokeConfig> | null;
   adaptivePalette?: Partial<AdaptivePalette> | null;
   coverAccentHex?: string | null;
+  liveCssAccentHex?: string | null;
   themeAccentHex?: string | null;
   installedFonts?: Array<string | InstalledFontEntry>;
   installedFontFiles?: Record<string, string> | null;
   lineCount?: ClipVideoLineCount;
-}
-
-export function getClipVideoDimensions(aspect: ClipVideoAspect): ClipVideoDimensions {
-  if (aspect === '1:1') return { width: 1080, height: 1080 };
-  if (aspect === '16:9') return { width: 1920, height: 1080 };
-  return { width: 1080, height: 1920 };
+  animationModeOverride?: ClipVideoAnimationMode | 'match' | null;
 }
 
 function clampByte(n: number): number {
@@ -110,6 +132,20 @@ function hex2(n: number): string {
 export function isValidHexColor(hex: string | undefined | null): boolean {
   if (!hex || typeof hex !== 'string') return false;
   return /^#[0-9a-fA-F]{6}$/.test(hex.trim());
+}
+
+/**
+ * Detects the static amber fallback palette from `colorExtractor.ts` (`DEFAULT_ADAPTIVE_PALETTE`)
+ * so failed/CORS-blocked extractions do not silently override a real live Fullscreen accent.
+ */
+export function isDefaultFallbackAdaptivePalette(
+  palette: Partial<AdaptivePalette> | null | undefined
+): boolean {
+  if (!palette) return true;
+  const dom = (palette.dominant ?? '').trim().toLowerCase();
+  const vib = (palette.vibrant ?? '').trim().toLowerCase();
+  const mut = (palette.muted ?? '').trim().toLowerCase();
+  return dom === '#d97706' && vib === '#f59e0b' && (mut === '#7c5330' || mut === '');
 }
 
 export function parseCssColorRgba(
@@ -178,6 +214,16 @@ export function cssColorToAssColor(
   return `&H${hex2(assAlpha)}${hex2(parsed.b)}${hex2(parsed.g)}${hex2(parsed.r)}`;
 }
 
+/**
+ * Converts a CSS color into ASS inline color tag form `&HBBGGRR&` (used for `\1c`, `\3c`).
+ * Example: `#84CC16` -> `&H16CC84&`.
+ */
+export function cssColorToAssBgrTag(cssColor: string | undefined | null, fallbackHex = '#D8D4F2'): string {
+  const parsed =
+    parseCssColorRgba(cssColor) ?? parseCssColorRgba(fallbackHex) ?? { r: 216, g: 212, b: 242, a: 1 };
+  return `&H${hex2(parsed.b)}${hex2(parsed.g)}${hex2(parsed.r)}&`;
+}
+
 export function blendHexColors(hexA: string, hexB: string, weightB: number): string {
   const a = parseCssColorRgba(hexA) ?? { r: 203, g: 213, b: 225, a: 1 };
   const b = parseCssColorRgba(hexB) ?? { r: 168, g: 85, b: 247, a: 1 };
@@ -230,7 +276,7 @@ export function buildPendingAssColor(inactiveHex: string | undefined, activeHex:
   return cssColorToAssColor(pendingHex, 0.86, '#C4CDD9');
 }
 
-export function buildInactiveAssColor(inactiveHex: string | undefined, alpha = 0.46): string {
+export function buildInactiveAssColor(inactiveHex: string | undefined, alpha = 0.48): string {
   const parsed = parseCssColorRgba(inactiveHex);
   const isTooDark = Boolean(parsed && parsed.r + parsed.g + parsed.b < 360);
   const baseHex = !parsed || isTooDark ? '#CBD5E1' : sanitizeHexColor(inactiveHex, '#CBD5E1');
@@ -328,7 +374,6 @@ export function resolveKaraokeVideoFont(
     }
   }
 
-  // Also index any direct entries from installedFontFiles
   if (installedFontFiles) {
     for (const [fam, fp] of Object.entries(installedFontFiles)) {
       const clean = fam.trim();
@@ -381,7 +426,6 @@ export function resolveKaraokeVideoFont(
     }
   }
 
-  // If no installed font list was supplied (e.g. unit tests passing explicit family), respect requestedFamily
   if (byLower.size === 0 && requestedFamily) {
     return {
       requestedFamily,
@@ -402,14 +446,28 @@ export function resolveKaraokeVideoFont(
   };
 }
 
+function resolveAnimationMode(
+  override: ClipVideoAnimationMode | 'match' | null | undefined,
+  activeKaraoke: Partial<KaraokeConfig> | null | undefined,
+  fallback: ClipVideoAnimationMode
+): ClipVideoAnimationMode {
+  if (override && override !== 'match' && isValidClipAnimationMode(override)) {
+    return override;
+  }
+  if (activeKaraoke?.visualMode && isValidClipAnimationMode(activeKaraoke.visualMode)) {
+    return activeKaraoke.visualMode;
+  }
+  return fallback;
+}
+
 /**
  * Single Source of Truth style resolver shared across ClipMakerModal, clipAssCompiler,
  * and electron/clipVideoExporter.
  *
- * CRITICAL: Zero hardcoded orange (`#f97316`) fallback in `'active'` mode!
- * When Fullscreen Karaoke has `adaptiveColor` enabled (the default), the active lyric
- * color, glow halo, LIVE SPECTRUM bars, and thin progress bar all inherit the track's
- * live extracted cover-art accent (`coverAccentHex` / `adaptivePalette.vibrant`).
+ * CRITICAL: Zero hardcoded orange/amber fallback in `'active'` mode!
+ * When Fullscreen Karaoke has `adaptiveColor` enabled, the active lyric color, glow halo,
+ * cover aura, LIVE SPECTRUM bars, badges, and progress bar all inherit the track's live
+ * extracted cover-art accent (`coverAccentHex` / `adaptivePalette.vibrant` / `liveCssAccentHex`).
  */
 export function resolveKaraokeVideoStyle(options: ResolveKaraokeVideoStyleOptions): ResolvedKaraokeVideoStyle {
   const {
@@ -417,10 +475,12 @@ export function resolveKaraokeVideoStyle(options: ResolveKaraokeVideoStyleOption
     activeKaraoke,
     adaptivePalette,
     coverAccentHex,
+    liveCssAccentHex,
     themeAccentHex,
     installedFonts,
     installedFontFiles,
     lineCount = 3,
+    animationModeOverride,
   } = options;
 
   const safeLineCount: ClipVideoLineCount = lineCount === 5 ? 5 : 3;
@@ -429,14 +489,17 @@ export function resolveKaraokeVideoStyle(options: ResolveKaraokeVideoStyleOption
     const font = resolveKaraokeVideoFont("'Inter', 'Noto Sans', sans-serif", installedFonts, installedFontFiles);
     const activeColorHex = '#F1F5F9';
     const accentHex = '#38BDF8';
+    const animationMode = resolveAnimationMode(animationModeOverride, activeKaraoke, 'verse');
     return {
       preset,
       presetLabel: 'Clean Minimal',
       isAdaptive: false,
+      animationMode,
+      animationModeLabel: formatClipAnimationModeLabel(animationMode),
       accentHex,
       activeColorHex,
       glowColorHex: '#38BDF8',
-      glowIntensity: 0.32,
+      glowIntensity: 0.34,
       pendingColorHex: buildPendingColorHex('#94A3B8', activeColorHex),
       inactiveColorHex: '#94A3B8',
       outlineColorHex: '#090B12',
@@ -461,10 +524,13 @@ export function resolveKaraokeVideoStyle(options: ResolveKaraokeVideoStyleOption
     const font = resolveKaraokeVideoFont("'Anton', 'Outfit', sans-serif", installedFonts, installedFontFiles);
     const activeColorHex = '#F6C177';
     const accentHex = '#F59E0B';
+    const animationMode = resolveAnimationMode(animationModeOverride, activeKaraoke, 'pop');
     return {
       preset,
       presetLabel: 'Warm Ember',
       isAdaptive: false,
+      animationMode,
+      animationModeLabel: formatClipAnimationModeLabel(animationMode),
       accentHex,
       activeColorHex,
       glowColorHex: '#F59E0B',
@@ -493,10 +559,13 @@ export function resolveKaraokeVideoStyle(options: ResolveKaraokeVideoStyleOption
     const font = resolveKaraokeVideoFont("'Plus Jakarta Sans', 'Inter', sans-serif", installedFonts, installedFontFiles);
     const activeColorHex = '#C084FC';
     const accentHex = '#A855F7';
+    const animationMode = resolveAnimationMode(animationModeOverride, activeKaraoke, 'word');
     return {
       preset,
       presetLabel: '999 Chrome',
       isAdaptive: false,
+      animationMode,
+      animationModeLabel: formatClipAnimationModeLabel(animationMode),
       accentHex,
       activeColorHex,
       glowColorHex: '#A855F7',
@@ -523,8 +592,22 @@ export function resolveKaraokeVideoStyle(options: ResolveKaraokeVideoStyleOption
 
   // 'active' — exact inheritance of live Fullscreen Karaoke configuration
   const isAdaptive = activeKaraoke?.adaptiveColor !== false;
+  const paletteIsFallbackAmber = isDefaultFallbackAdaptivePalette(adaptivePalette);
+
+  const safeLiveCssAccent =
+    liveCssAccentHex && parseCssColorRgba(liveCssAccentHex) ? sanitizeHexColor(liveCssAccentHex) : null;
+
+  const paletteAccent =
+    !paletteIsFallbackAmber && adaptivePalette?.vibrant && parseCssColorRgba(adaptivePalette.vibrant)
+      ? sanitizeHexColor(adaptivePalette.vibrant)
+      : !paletteIsFallbackAmber && adaptivePalette?.dominant && parseCssColorRgba(adaptivePalette.dominant)
+        ? sanitizeHexColor(adaptivePalette.dominant)
+        : null;
+
   const resolvedCoverAccent =
     (coverAccentHex && parseCssColorRgba(coverAccentHex) ? sanitizeHexColor(coverAccentHex) : null) ??
+    paletteAccent ??
+    safeLiveCssAccent ??
     (adaptivePalette?.vibrant && parseCssColorRgba(adaptivePalette.vibrant)
       ? sanitizeHexColor(adaptivePalette.vibrant)
       : null) ??
@@ -537,7 +620,6 @@ export function resolveKaraokeVideoStyle(options: ResolveKaraokeVideoStyleOption
 
   let rawActiveHex: string;
   if (isAdaptive) {
-    // Adaptive Fullscreen Karaoke: cover art vibrant/dominant accent ALWAYS takes priority over static preset colors!
     rawActiveHex = resolvedCoverAccent ?? safeThemeAccent ?? '#A855F7';
   } else {
     rawActiveHex =
@@ -553,11 +635,10 @@ export function resolveKaraokeVideoStyle(options: ResolveKaraokeVideoStyleOption
   }
 
   const activeColorHex = ensureReadableAccentHex(rawActiveHex);
-  // Unified accent drives active glow/sweep, LIVE SPECTRUM bars, thin bottom progress bar, and subtle badge highlight
   const accentHex = activeColorHex;
 
   const glowColorHex =
-    isAdaptive && adaptivePalette?.glow && parseCssColorRgba(adaptivePalette.glow)
+    isAdaptive && !paletteIsFallbackAmber && adaptivePalette?.glow && parseCssColorRgba(adaptivePalette.glow)
       ? ensureReadableAccentHex(sanitizeHexColor(adaptivePalette.glow, activeColorHex))
       : activeColorHex;
 
@@ -618,10 +699,14 @@ export function resolveKaraokeVideoStyle(options: ResolveKaraokeVideoStyleOption
       ? Math.max(1.4, Math.min(4.0, activeKaraoke.dropShadowPx / 4.5 || 2.0))
       : 2.0;
 
+  const animationMode = resolveAnimationMode(animationModeOverride, activeKaraoke, 'word');
+
   return {
     preset: 'active',
     presetLabel: 'Active Fullscreen',
     isAdaptive,
+    animationMode,
+    animationModeLabel: formatClipAnimationModeLabel(animationMode),
     accentHex,
     activeColorHex,
     glowColorHex,
@@ -643,329 +728,5 @@ export function resolveKaraokeVideoStyle(options: ResolveKaraokeVideoStyleOption
     outlinePx,
     shadowPx,
     lineCount: safeLineCount,
-  };
-}
-
-/**
- * Returns true if two layout rectangles overlap (or are closer than `minGapPx`).
- */
-export function rectsOverlap(a: LayoutRect | null, b: LayoutRect | null, minGapPx = 0): boolean {
-  if (!a || !b) return false;
-  return !(
-    a.x + a.width + minGapPx <= b.x ||
-    b.x + b.width + minGapPx <= a.x ||
-    a.y + a.height + minGapPx <= b.y ||
-    b.y + b.height + minGapPx <= a.y
-  );
-}
-
-/**
- * Computes strictly non-overlapping aspect-aware layout geometry shared identically by
- * `clipAssCompiler.ts` and `electron/clipVideoExporter.ts`.
- *
- * - `16:9` (1920x1080): True 2-column Fullscreen Karaoke mirror (Left ~36% column: rounded cover,
- *   title/artist/badges, LIVE SPECTRUM card, compact metadata; Right ~64% column: 3/5-line lyrics;
- *   Bottom edge: thin progress bar strictly below both columns).
- * - `9:16` (1080x1920): Top zone (~6%..29% Y) cover + header + compact spectrum; Center zone
- *   (~33%..77% Y) 3/5-line lyrics with 90px side padding; Bottom safe zone (~81% Y) thin progress bar.
- * - `1:1` (1080x1080): Compact top header strip (cover + title/artist + right-side spectrum) +
- *   generously spaced centered 3/5-line lyrics + slim bottom progress bar.
- */
-export function computeClipLayoutGeometry(options: {
-  aspect: ClipVideoAspect;
-  showHeader: boolean;
-  showSpectrum: boolean;
-  hasCover: boolean;
-  hasLyrics: boolean;
-  hasMetadata?: boolean;
-  lineCount?: ClipVideoLineCount;
-}): ClipLayoutGeometry {
-  const { aspect, showHeader, showSpectrum, hasCover, hasLyrics, hasMetadata = false, lineCount = 3 } = options;
-  const { width, height } = getClipVideoDimensions(aspect);
-
-  if (aspect === '16:9') {
-    const progressBarBox: LayoutRect = { x: 84, y: height - 24, width: width - 168, height: 5 };
-
-    // Cover-only / no-lyrics hero: cleanly centered cover + title + spectrum
-    if (!hasLyrics && showHeader) {
-      const coverBox: LayoutRect | null = hasCover ? { x: 770, y: 112, width: 380, height: 380 } : null;
-      const headerBox: LayoutRect = { x: 460, y: hasCover ? 520 : 280, width: 1000, height: 150 };
-      const spectrumBox: LayoutRect | null = showSpectrum
-        ? { x: 640, y: hasCover ? 696 : 470, width: 640, height: 136 }
-        : null;
-      const metadataBox: LayoutRect | null =
-        hasMetadata ? { x: 560, y: showSpectrum ? 856 : 700, width: 800, height: 136 } : null;
-      return {
-        aspect,
-        width,
-        height,
-        coverRadiusPx: 28,
-        coverBox,
-        headerBox,
-        spectrumBox,
-        metadataBox,
-        lyricsBox: null,
-        progressBarBox,
-        auraCenter: coverBox
-          ? { x: coverBox.x + Math.round(coverBox.width / 2), y: coverBox.y + Math.round(coverBox.height / 2) }
-          : { x: 960, y: 460 },
-        headerAlign: 'center',
-        headerTitleMaxChars: 34,
-        lyricsMaxCharsPerLine: 44,
-        baseActiveFontSize: 64,
-        baseAdjacentFontSize: 38,
-        baseOuterFontSize: 28,
-      };
-    }
-
-    // Lyrics-only full-frame centered mode (Show Header & Cover OFF)
-    if (!showHeader) {
-      const spectrumBox: LayoutRect | null = showSpectrum
-        ? { x: 660, y: 896, width: 600, height: 112 }
-        : null;
-      const lyricsBox: LayoutRect | null = hasLyrics
-        ? { x: 160, y: 92, width: 1600, height: showSpectrum ? 768 : 900 }
-        : null;
-      return {
-        aspect,
-        width,
-        height,
-        coverRadiusPx: 28,
-        coverBox: null,
-        headerBox: null,
-        spectrumBox,
-        metadataBox: null,
-        lyricsBox,
-        progressBarBox,
-        auraCenter: { x: 960, y: 500 },
-        headerAlign: 'center',
-        headerTitleMaxChars: 36,
-        lyricsMaxCharsPerLine: lineCount === 5 ? 44 : 40,
-        baseActiveFontSize: lineCount === 5 ? 60 : 66,
-        baseAdjacentFontSize: lineCount === 5 ? 36 : 40,
-        baseOuterFontSize: 27,
-      };
-    }
-
-    // True Fullscreen Karaoke 2-column mirror: Left column (x=104..628, w=524) + Right column (x=704..1836, w=1132)
-    const leftX = 104;
-    const leftW = 524;
-    const coverSize = 352;
-    const coverBox: LayoutRect | null = hasCover
-      ? { x: leftX + Math.round((leftW - coverSize) / 2), y: 84, width: coverSize, height: coverSize }
-      : null;
-
-    const headerY = hasCover ? 462 : 210;
-    const headerBox: LayoutRect = { x: leftX, y: headerY, width: leftW, height: 152 };
-
-    const spectrumY = headerY + headerBox.height + 20; // 634 with cover
-    const spectrumBox: LayoutRect | null = showSpectrum
-      ? { x: leftX, y: spectrumY, width: leftW, height: 126 }
-      : null;
-
-    const metaY = spectrumBox ? spectrumBox.y + spectrumBox.height + 22 : headerY + headerBox.height + 28; // 782
-    const metadataBox: LayoutRect | null =
-      hasMetadata ? { x: leftX, y: metaY, width: leftW, height: 196 } : null;
-
-    // Right column strictly isolated (80px horizontal gutter from left column, 68px above progress bar)
-    const lyricsBox: LayoutRect = { x: 708, y: 92, width: 1128, height: 896 };
-
-    return {
-      aspect,
-      width,
-      height,
-      coverRadiusPx: 28,
-      coverBox,
-      headerBox,
-      spectrumBox,
-      metadataBox,
-      lyricsBox,
-      progressBarBox,
-      auraCenter: coverBox
-        ? { x: coverBox.x + Math.round(coverBox.width / 2), y: coverBox.y + Math.round(coverBox.height / 2) }
-        : { x: leftX + Math.round(leftW / 2), y: 420 },
-      headerAlign: 'left',
-      headerTitleMaxChars: 24,
-      lyricsMaxCharsPerLine: lineCount === 5 ? 36 : 34,
-      baseActiveFontSize: lineCount === 5 ? 58 : 64,
-      baseAdjacentFontSize: lineCount === 5 ? 34 : 38,
-      baseOuterFontSize: 26,
-    };
-  }
-
-  if (aspect === '9:16') {
-    // Bottom safe zone (~81% Y) above TikTok/Reels/Shorts HUD
-    const progressBarBox: LayoutRect = { x: 112, y: 1556, width: width - 224, height: 6 };
-
-    if (!hasLyrics && showHeader) {
-      const coverBox: LayoutRect | null = hasCover ? { x: 320, y: 420, width: 440, height: 440 } : null;
-      const headerBox: LayoutRect = { x: 90, y: hasCover ? 896 : 640, width: 900, height: 168 };
-      const spectrumBox: LayoutRect | null = showSpectrum
-        ? { x: 190, y: hasCover ? 1104 : 856, width: 700, height: 136 }
-        : null;
-      return {
-        aspect,
-        width,
-        height,
-        coverRadiusPx: 28,
-        coverBox,
-        headerBox,
-        spectrumBox,
-        metadataBox: null,
-        lyricsBox: null,
-        progressBarBox,
-        auraCenter: coverBox ? { x: 540, y: 640 } : { x: 540, y: 760 },
-        headerAlign: 'center',
-        headerTitleMaxChars: 26,
-        lyricsMaxCharsPerLine: 24,
-        baseActiveFontSize: 58,
-        baseAdjacentFontSize: 36,
-        baseOuterFontSize: 26,
-      };
-    }
-
-    if (!showHeader) {
-      const spectrumBox: LayoutRect | null = showSpectrum
-        ? { x: 210, y: 1446, width: 660, height: 76 }
-        : null;
-      const lyricsBox: LayoutRect | null = hasLyrics
-        ? { x: 90, y: 240, width: 900, height: showSpectrum ? 1166 : 1260 }
-        : null;
-      return {
-        aspect,
-        width,
-        height,
-        coverRadiusPx: 24,
-        coverBox: null,
-        headerBox: null,
-        spectrumBox,
-        metadataBox: null,
-        lyricsBox,
-        progressBarBox,
-        auraCenter: { x: 540, y: 880 },
-        headerAlign: 'center',
-        headerTitleMaxChars: 26,
-        lyricsMaxCharsPerLine: lineCount === 5 ? 25 : 23,
-        baseActiveFontSize: lineCount === 5 ? 54 : 60,
-        baseAdjacentFontSize: lineCount === 5 ? 33 : 37,
-        baseOuterFontSize: 25,
-      };
-    }
-
-    // Standard 9:16: Top zone (114..564 = 5.9%..29.4% Y), Center lyrics (624..1484 = 32.5%..77.3% Y), Progress bar (1556 = 81% Y)
-    const coverBox: LayoutRect | null = hasCover ? { x: 426, y: 114, width: 228, height: 228 } : null;
-    const headerBox: LayoutRect = { x: 90, y: hasCover ? 360 : 186, width: 900, height: 126 };
-    const spectrumBox: LayoutRect | null = showSpectrum
-      ? { x: 210, y: hasCover ? 500 : 340, width: 660, height: 64 }
-      : null;
-    const lyricsBox: LayoutRect = { x: 90, y: 624, width: 900, height: 860 };
-
-    return {
-      aspect,
-      width,
-      height,
-      coverRadiusPx: 24,
-      coverBox,
-      headerBox,
-      spectrumBox,
-      metadataBox: null,
-      lyricsBox,
-      progressBarBox,
-      auraCenter: coverBox ? { x: 540, y: 228 } : { x: 540, y: 280 },
-      headerAlign: 'center',
-      headerTitleMaxChars: 26,
-      lyricsMaxCharsPerLine: lineCount === 5 ? 24 : 22,
-      baseActiveFontSize: lineCount === 5 ? 54 : 58,
-      baseAdjacentFontSize: lineCount === 5 ? 33 : 36,
-      baseOuterFontSize: 24,
-    };
-  }
-
-  // 1:1 (1080x1080)
-  const progressBarBox: LayoutRect = { x: 76, y: height - 26, width: width - 152, height: 5 };
-
-  if (!hasLyrics && showHeader) {
-    const coverBox: LayoutRect | null = hasCover ? { x: 350, y: 140, width: 380, height: 380 } : null;
-    const headerBox: LayoutRect = { x: 110, y: hasCover ? 548 : 340, width: 860, height: 146 };
-    const spectrumBox: LayoutRect | null = showSpectrum
-      ? { x: 230, y: hasCover ? 726 : 520, width: 620, height: 130 }
-      : null;
-    return {
-      aspect,
-      width,
-      height,
-      coverRadiusPx: 24,
-      coverBox,
-      headerBox,
-      spectrumBox,
-      metadataBox: null,
-      lyricsBox: null,
-      progressBarBox,
-      auraCenter: coverBox ? { x: 540, y: 330 } : { x: 540, y: 460 },
-      headerAlign: 'center',
-      headerTitleMaxChars: 28,
-      lyricsMaxCharsPerLine: 28,
-      baseActiveFontSize: 54,
-      baseAdjacentFontSize: 33,
-      baseOuterFontSize: 24,
-    };
-  }
-
-  if (!showHeader) {
-    const spectrumBox: LayoutRect | null = showSpectrum
-      ? { x: 240, y: 924, width: 600, height: 84 }
-      : null;
-    const lyricsBox: LayoutRect | null = hasLyrics
-      ? { x: 84, y: 96, width: 912, height: showSpectrum ? 792 : 906 }
-      : null;
-    return {
-      aspect,
-      width,
-      height,
-      coverRadiusPx: 20,
-      coverBox: null,
-      headerBox: null,
-      spectrumBox,
-      metadataBox: null,
-      lyricsBox,
-      progressBarBox,
-      auraCenter: { x: 540, y: 500 },
-      headerAlign: 'center',
-      headerTitleMaxChars: 30,
-      lyricsMaxCharsPerLine: lineCount === 5 ? 30 : 28,
-      baseActiveFontSize: lineCount === 5 ? 50 : 56,
-      baseAdjacentFontSize: lineCount === 5 ? 31 : 35,
-      baseOuterFontSize: 23,
-    };
-  }
-
-  // Standard 1:1: Compact top strip (y=60..216), centered 3/5-line lyrics (y=268..992), slim progress bar (y=1054)
-  const coverBox: LayoutRect | null = hasCover ? { x: 72, y: 60, width: 152, height: 152 } : null;
-  const headerX = hasCover ? 248 : 76;
-  const headerW = showSpectrum ? (hasCover ? 472 : 644) : (hasCover ? 760 : 928);
-  const headerBox: LayoutRect = { x: headerX, y: 66, width: headerW, height: 144 };
-  const spectrumBox: LayoutRect | null = showSpectrum
-    ? { x: 744, y: 74, width: 264, height: 128 }
-    : null;
-  const lyricsBox: LayoutRect = { x: 84, y: 268, width: 912, height: 724 };
-
-  return {
-    aspect,
-    width,
-    height,
-    coverRadiusPx: 18,
-    coverBox,
-    headerBox,
-    spectrumBox,
-    metadataBox: null,
-    lyricsBox,
-    progressBarBox,
-    auraCenter: coverBox ? { x: 148, y: 136 } : { x: 540, y: 220 },
-    headerAlign: hasCover ? 'left' : 'center',
-    headerTitleMaxChars: showSpectrum ? 21 : 32,
-    lyricsMaxCharsPerLine: lineCount === 5 ? 30 : 28,
-    baseActiveFontSize: lineCount === 5 ? 48 : 54,
-    baseAdjacentFontSize: lineCount === 5 ? 30 : 34,
-    baseOuterFontSize: 22,
   };
 }

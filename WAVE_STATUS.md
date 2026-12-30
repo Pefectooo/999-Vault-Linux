@@ -58,3 +58,24 @@
      - `9:16` preserves TikTok/Reels/Shorts safe zones; `1:1` pairs a compact top strip + right-side spectrum with centered multi-line lyrics; `ClipMakerModal` adds `Visible Lines (3 | 5)`, `Spectrum Visualizer`, and live `Style Preview Swatch`.
 - **Waves 1–3 & VelocityCut Compatibility Contract**: Preserved untouched (`KaraokeViewer.tsx`, `stemZipExporter.ts`, `294` Trophy Room achievements & `VAULT_RANKS`, Wave 2 `Clean Vocals` `AudioWorklet` + `Ambient Lab`, Wave 3 `Mood Radio`, `vault-db.json` library schema, and strictly read-only covers/`.lrc`/fonts/stems).
 
+---
+
+## Wave 3.2 (Layout, Cover, Color, True 60fps & Animation Mode Overhaul) — COMPLETED
+- **Verified**: `npm run typecheck` (0 errors across renderer + electron), `npm test` (174/174 passed, incl. strict `spectrumLabelBox`/`spectrumBarsBox` containment, cover materialization from path/`file://`/`data:`, zero-truncation 3/5-line checks, all 7 animation modes, and real `60 fps` CFR `16:9` MP4 render + 10-consecutive-frame motion-delta smoothness audit + settled pixel audit + `9:16` sanity render), `npm run build` (clean `dist-electron/` + `dist/` incl. `dist/worklets/clean-vocals-processor.js`), hygiene audit (`HYGIENE_AUDIT_CLEAN`).
+- **Scope**:
+  1. **Guaranteed Cover Art Materialization & Blurred Backdrop** ([`electron/clipVideoExporter.ts`](electron/clipVideoExporter.ts), [`electron/main.ts`](electron/main.ts), [`src/components/ClipMakerModal.tsx`](src/components/ClipMakerModal.tsx)):
+     - Resolves local paths, `file://`, `vault-media://art/...`, `data:image/*;base64,...`, and embedded audio pictures (`ffmpeg -map 0:v:0 -frames:v 1`) into guaranteed opaque RGB24 `cover.png`; fixes `setsar=1` `alphamerge` masking, translucent accent rim border, soft drop shadow, blurred tinted backdrop (`gblur=sigma=42,eq=brightness=-0.26:saturation=1.22,vignette=PI/4`), and `coverLoaded`/`warnings` reporting.
+  2. **Declarative Non-Overlapping Layout Engine & Amber Fallback Guard** ([`src/audio/karaokeVideoLayout.ts`](src/audio/karaokeVideoLayout.ts), [`src/audio/resolveKaraokeVideoStyle.ts`](src/audio/resolveKaraokeVideoStyle.ts)):
+     - Isolates `spectrumLabelBox` + `spectrumBarsBox` strictly inside `spectrumBox`, guarantees `>= 28px` cover→header and `>= 24px` header→spectrum clearances on `16:9`, and blocks `DEFAULT_ADAPTIVE_PALETTE` amber (`#f59e0b`) from hijacking real cover palettes while inheriting live `--karaoke-accent`.
+  3. **True `60 fps` CFR Smoothness Pipeline** ([`electron/clipVideoExporter.ts`](electron/clipVideoExporter.ts)):
+     - Eliminated `image2` 25fps default + `1/25` integer PTS quantization (`2-3-2-3` frame duplication): passes `-framerate ${fps}` on every static PNG input, uses `settb=1/${fps},setpts=N,fps=${fps}`, runs `showfreqs` at `win_size=2048:overlap=0.75:averaging=2` (`93.75 Hz` hop → `fps=${fps},settb=1/${fps}`) inside `spectrumBarsBox`, animates the progress bar via `overlay=...:eval=frame`, and enforces CFR output (`-fps_mode cfr`/`-vsync cfr -r ${fps}`, `libx264 -preset fast -crf 18 -g ${fps*2} -bf 2` / `h264_vaapi -qp 20 -g ${fps*2} -bf 0`).
+  4. **Default `3 Lines`, Zero Truncation & All 7 Fullscreen Karaoke Animation Modes** ([`src/audio/clipAssCompiler.ts`](src/audio/clipAssCompiler.ts), [`src/components/ClipMakerModal.tsx`](src/components/ClipMakerModal.tsx)):
+     - Defaulted to `3 Lines` (keeping `5 Lines`), removed all substring/ellipsis truncation on `prev`/`next`/`outer` lyric lines, upgraded `16:9` metadata to a `16px`/`20px` two-column table, added smooth `\move` vertical slot gliding (with `<= 35%` clamping on rapid double-time bars), implemented all 7 modes (`Verse`, `Word`, `Pop`, `Letter`, `Fill`, `Spotlight`, `Bounce`), and added `Transition / Mode` selector defaulting to `Match Fullscreen (<Mode>)`.
+- **Waves 1–3.1 & VelocityCut Compatibility Contract**: Preserved untouched (`KaraokeViewer.tsx`, `stemZipExporter.ts`, `294` Trophy Room achievements & `VAULT_RANKS`, Wave 2 `Clean Vocals` `AudioWorklet` + `Ambient Lab`, Wave 3 `Mood Radio`, `vault-db.json` library schema, and strictly read-only covers/`.lrc`/fonts/stems).
+
+---
+
+## Wave 4 — PLANNED (Not Started)
+- Optional Local AI Word-Sync Forced Alignment (WhisperX / wav2vec2) to upgrade line-level `.lrc` files into true word-level `<mm:ss.xx>` timestamps for both Fullscreen Karaoke and MP4 Karaoke exports.
+
+
