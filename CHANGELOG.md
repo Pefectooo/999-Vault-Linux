@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Wave 2 — Clean Vocals AudioWorklet & Fine-Tune Controls (`public/worklets/clean-vocals-processor.js`, `src/audio/vocalCleanerDsp.ts`, `src/audio/AudioEngine.ts`, `src/stores/useStemsStore.ts`, `src/components/VocalIsolatorControl.tsx`)**: Added an allocation-free `AudioWorkletProcessor` (with automatic Web Audio fallback) running a hysteretic downward expander (`68–105 ms` hold, soft floor `-8/-16/-24 dB`) and dynamic split-band de-esser (`5.2–8.5 kHz` sidechain), automatic `vocals_dry.flac` compensation (`Dry-tuned` badge), loudness-matched makeup gain, `Hold A/B` momentary bypass compare button, and a collapsible `Fine Tune ▾` accordion (`Body/Presence`, `De-Ess`, `Tightness`, `Warmth/Air` + Reset).
+- **Wave 2 — Ambient Lab 10-Channel Stereo Expansion & Custom Presets (`src/audio/ambientPresets.ts`, `src/audio/AmbientSoundscapeEngine.ts`, `src/stores/useAmbientStore.ts`, `src/components/AmbientLabModal.tsx`, `src/components/HomeDailyAndAmbientBento.tsx`)**: Expanded Ambient Lab from `6` → `10` stereo channels (preserving all 6 original IDs and adding `distant-thunder`, `night-waves`, `wind-trees`, `cassette-flutter`) and `5` → `10` curated presets plus custom preset save/delete (persisted under `settings.ambientLab` in `vault-db.json`), leak-proof `AmbientEventScheduler` with evolving procedural micro-events (raindrops, vinyl pops, Doppler passing cars, ember snaps, thunder rolls + `Crack` audition button, shoreline waves, wind gusts), live bus RMS meter, channel Solo/Mute/pan indicators, `Activity`, `Space` (stereo width + `ConvolverNode` room reverb), `+6 dB Boost`, `Mix Pocket` vocal-carve EQ, and `Play while paused` toggle.
+
+### Changed
+- **Wave 2 — Clean Vocals Studio Signal Chain & Offline Parity (`src/audio/vocalCleanerDsp.ts`, `src/audio/AudioEngine.ts`, `src/audio/wavExporter.ts`, `src/audio/MashupEngine.ts`, `src/audio/clipRenderer.ts`, `src/stores/usePlayerStore.ts`)**: Rebuilt the `Off` / `Light` / `Studio` / `Ultra Dry` chain to studio order (`HPF 70/90/115 Hz` → `De-Mud 260–300 Hz` → `Hysteretic Downward Expander` → `Split-Band Dynamic De-Esser` → `Presence + Silky Air Shelf` → `Opto Leveler` → `Loudness-Matched Makeup` → `Soft Ceiling Limiter -1.5 dB`) with click-free true-bypass routing when `Off`, during `Hold A/B`, or in `Full Mix` / `Instrumental`.
+- **Wave 2 — Ambient Lab Gain Staging Recalibration (`src/audio/ambientPresets.ts`, `src/audio/AmbientSoundscapeEngine.ts`)**: Replaced the overly quiet `-44 dBFS` legacy gain path with RMS-normalized stereo noise beds, filter-insertion calibration, and perceptual Master tapering (`+20.3 dB` boost at `48%` Master / `68%` Rain; `-19.5 dBFS` at default `60%` Master) protected by a `-2.0 dB` soft bus limiter and `<= -1.0 dBFS` WaveShaper ceiling.
+
 ## [1.2.0] - 2026-12-30
 
 ### Added

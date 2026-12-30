@@ -12,6 +12,8 @@ import {
   Plus,
   Wand2,
   Archive,
+  ChevronDown,
+  RotateCcw,
 } from 'lucide-react';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
@@ -21,7 +23,16 @@ import {
   formatVocalCleanerLevelLabel,
 } from '../stores/useStemsStore';
 import { useUIStore } from '../stores/useUIStore';
-import type { StemPerformanceMode, StemPlaybackMode, VocalCleanerLevel } from '../types';
+import {
+  isDefaultFineTune,
+  sanitizeVocalCleanerFineTune,
+} from '../audio/vocalCleanerDsp';
+import type {
+  StemPerformanceMode,
+  StemPlaybackMode,
+  VocalCleanerFineTune,
+  VocalCleanerLevel,
+} from '../types';
 
 const QUALITY_MODES: Array<{ id: StemPerformanceMode; shortLabel: string; hint: string }> = [
   { id: 'fast', shortLabel: 'Fast', hint: 'FP16 · Overlap 2 (fastest)' },
@@ -30,9 +41,33 @@ const QUALITY_MODES: Array<{ id: StemPerformanceMode; shortLabel: string; hint: 
 ];
 
 const CLEANER_TIERS: Array<{ id: VocalCleanerLevel; label: string; hint: string }> = [
-  { id: 'light', label: 'Light', hint: 'Gentle 90 Hz HPF, low rumble trim, and soft noise gate' },
-  { id: 'studio', label: 'Studio', hint: 'Clean vocals: 110 Hz HPF, bleed notch, de-esser, gate & limiter' },
-  { id: 'ultra', label: 'Ultra Dry', hint: 'Maximum dry isolation: tight noise gate, stronger de-esser & limiter' },
+  {
+    id: 'light',
+    label: 'Light',
+    hint: '70 Hz HPF, gentle de-mud, -8 dB soft expander, light split-band de-esser & opto leveler',
+  },
+  {
+    id: 'studio',
+    label: 'Studio',
+    hint: '90 Hz 24 dB/oct HPF, de-mud carve, smooth -16 dB expander, dynamic de-esser, silky air & leveler',
+  },
+  {
+    id: 'ultra',
+    label: 'Ultra Dry',
+    hint: '115 Hz 24 dB/oct HPF, tight -24 dB expander, strong split-band de-esser & studio ceiling',
+  },
+];
+
+const FINE_TUNE_SLIDERS: Array<{
+  key: keyof VocalCleanerFineTune;
+  label: string;
+  leftHint: string;
+  rightHint: string;
+}> = [
+  { key: 'tightness', label: 'Tightness (Noise / Bleed)', leftHint: 'Open', rightHint: 'Tight' },
+  { key: 'deEss', label: 'De-Ess (5.2–8.5 kHz)', leftHint: 'Soft', rightHint: 'Crisp' },
+  { key: 'warmthAir', label: 'Warmth ↔ Air', leftHint: 'Warm', rightHint: 'Airy' },
+  { key: 'bodyPresence', label: 'Body ↔ Presence', leftHint: 'Body', rightHint: 'Present' },
 ];
 
 interface VocalIsolatorControlProps {
@@ -70,6 +105,9 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
   const setMode = useStemsStore((s) => s.setMode);
   const setVocalLevel = useStemsStore((s) => s.setVocalLevel);
   const setVocalCleaner = useStemsStore((s) => s.setVocalCleaner);
+  const setVocalCleanerFineTune = useStemsStore((s) => s.setVocalCleanerFineTune);
+  const resetVocalCleanerFineTune = useStemsStore((s) => s.resetVocalCleanerFineTune);
+  const setVocalCleanerAbBypass = useStemsStore((s) => s.setVocalCleanerAbBypass);
   const dereverbTrack = useStemsStore((s) => s.dereverbTrack);
   const exportTrackStem = useStemsStore((s) => s.exportTrackStem);
   const exportingZipTrackId = useStemsStore((s) => s.exportingZipTrackId);
@@ -81,10 +119,28 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
   const setCinemaOpen = useUIStore((s) => s.setCinemaOpen);
 
   const [open, setOpen] = useState(false);
+  const [fineTuneOpen, setFineTuneOpen] = useState(false);
+  const [abBypassHeld, setAbBypassHeld] = useState(false);
   const [selectedInitialPerf, setSelectedInitialPerf] = useState<StemPerformanceMode>(
     status?.performanceMode ?? 'fast'
   );
   const rootRef = useRef<HTMLDivElement | null>(null);
+
+  // Release Hold A/B bypass safely if popover closes, window blurs, or component unmounts
+  useEffect(() => {
+    if (!abBypassHeld) return;
+    const release = () => {
+      setAbBypassHeld(false);
+      setVocalCleanerAbBypass(false);
+    };
+    window.addEventListener('pointerup', release);
+    window.addEventListener('blur', release);
+    return () => {
+      window.removeEventListener('pointerup', release);
+      window.removeEventListener('blur', release);
+      setVocalCleanerAbBypass(false);
+    };
+  }, [abBypassHeld, setVocalCleanerAbBypass]);
 
   useEffect(() => {
     if (status?.performanceMode) {
@@ -391,27 +447,77 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
               <div className="flex items-center gap-1.5 text-[11px] font-semibold text-white">
                 <Wand2
                   size={12}
-                  style={{ color: vocalCleaner.enabled ? 'var(--accent)' : 'var(--text-muted)' }}
+                  style={{ color: vocalCleaner.enabled && !abBypassHeld ? 'var(--accent)' : 'var(--text-muted)' }}
                 />
                 <span>Clean Vocals</span>
+                {vocalCleaner.enabled && hasDryVocals && vocalCleaner.useAiDereverb && (
+                  <span
+                    className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/30 text-[9.5px] font-medium text-emerald-300 leading-none"
+                    title="Auto-relaxed expander & air lift for AI De-Reverb (vocals_dry.flac)"
+                  >
+                    Dry-tuned
+                  </span>
+                )}
               </div>
               <div className="text-[10px] text-[var(--text-muted)] truncate">
-                HPF · De-Esser · Gate · Limiter
+                {isCurrentActive && (mode === 'full' || mode === 'instrumental')
+                  ? 'Bypassed in Full Mix / Instrumental'
+                  : 'HPF · De-Mud · Expander · Dynamic De-Ess'}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => void handleToggleCleaner()}
-              className={`px-2.5 py-1 rounded-lg text-[10.5px] font-semibold transition whitespace-nowrap ${
-                vocalCleaner.enabled
-                  ? 'text-[#0a0b0f]'
-                  : 'bg-white/[0.07] text-white/70 hover:text-white hover:bg-white/[0.12]'
-              }`}
-              style={vocalCleaner.enabled ? { background: 'var(--accent)' } : undefined}
-              title="Toggle instant vocal cleanup (DSP applied only to the vocal stem)"
-            >
-              {vocalCleaner.enabled ? 'On' : 'Off'}
-            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              {vocalCleaner.enabled && (
+                <button
+                  type="button"
+                  onPointerDown={() => {
+                    setAbBypassHeld(true);
+                    setVocalCleanerAbBypass(true);
+                  }}
+                  onPointerUp={() => {
+                    setAbBypassHeld(false);
+                    setVocalCleanerAbBypass(false);
+                  }}
+                  onPointerLeave={() => {
+                    if (abBypassHeld) {
+                      setAbBypassHeld(false);
+                      setVocalCleanerAbBypass(false);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === ' ' || e.key === 'Enter') {
+                      e.preventDefault();
+                      setAbBypassHeld(true);
+                      setVocalCleanerAbBypass(true);
+                    }
+                  }}
+                  onKeyUp={() => {
+                    setAbBypassHeld(false);
+                    setVocalCleanerAbBypass(false);
+                  }}
+                  className={`px-2 py-1 rounded-lg text-[10px] font-semibold border transition select-none whitespace-nowrap ${
+                    abBypassHeld
+                      ? 'bg-amber-400/20 border-amber-400/50 text-amber-200'
+                      : 'bg-white/[0.05] border-white/[0.09] text-white/75 hover:text-white hover:bg-white/[0.11]'
+                  }`}
+                  title="Hold to temporarily bypass Clean Vocals DSP and compare raw vs processed at matched loudness"
+                >
+                  {abBypassHeld ? 'RAW' : 'Hold A/B'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleToggleCleaner()}
+                className={`px-2.5 py-1 rounded-lg text-[10.5px] font-semibold transition whitespace-nowrap ${
+                  vocalCleaner.enabled
+                    ? 'text-[#0a0b0f]'
+                    : 'bg-white/[0.07] text-white/70 hover:text-white hover:bg-white/[0.12]'
+                }`}
+                style={vocalCleaner.enabled ? { background: 'var(--accent)' } : undefined}
+                title="Toggle studio Clean Vocals DSP (applied only to isolated vocals)"
+              >
+                {vocalCleaner.enabled ? 'On' : 'Off'}
+              </button>
+            </div>
           </div>
 
           {/* 3 Cleanliness Tiers */}
@@ -435,6 +541,87 @@ export const VocalIsolatorControl: React.FC<VocalIsolatorControlProps> = ({
               );
             })}
           </div>
+
+          {/* Expandable Fine Tune Accordion (collapsed by default) */}
+          {(() => {
+            const ft = sanitizeVocalCleanerFineTune(vocalCleaner.fineTune);
+            const hasCustomFt = !isDefaultFineTune(ft);
+            return (
+              <div className="rounded-lg border border-white/[0.07] bg-white/[0.025] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setFineTuneOpen((v) => !v)}
+                  aria-expanded={fineTuneOpen}
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-[10.5px] font-medium text-white/75 hover:text-white hover:bg-white/[0.04] transition"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <span>Fine Tune</span>
+                    {hasCustomFt && (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full"
+                        style={{ background: 'var(--accent)' }}
+                        aria-hidden="true"
+                      />
+                    )}
+                  </span>
+                  <ChevronDown
+                    size={12}
+                    className={`transition-transform duration-150 ${fineTuneOpen ? 'rotate-180' : ''}`}
+                  />
+                </button>
+
+                {fineTuneOpen && (
+                  <div className="px-2.5 pb-2.5 pt-1 space-y-2 border-t border-white/[0.06]">
+                    {FINE_TUNE_SLIDERS.map((s) => {
+                      const val = ft[s.key];
+                      const pct = Math.round(val * 100);
+                      return (
+                        <div key={s.key} className="space-y-0.5">
+                          <div className="flex items-center justify-between text-[10px]">
+                            <span className="text-white/80">{s.label}</span>
+                            <span className="font-mono tabular-nums text-[var(--text-muted)]">
+                              {pct > 0 ? `+${pct}%` : `${pct}%`}
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={-1}
+                            max={1}
+                            step={0.05}
+                            value={val}
+                            onChange={(e) =>
+                              void setVocalCleanerFineTune({ [s.key]: parseFloat(e.target.value) })
+                            }
+                            aria-label={s.label}
+                            className="vault-slider w-full"
+                          />
+                          <div className="flex items-center justify-between text-[9px] text-white/40">
+                            <span>{s.leftHint}</span>
+                            <span>{s.rightHint}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/[0.06]">
+                      <span className="text-[9.5px] text-[var(--text-muted)] truncate">
+                        Live playback DSP · raw stem files unchanged
+                      </span>
+                      <button
+                        type="button"
+                        disabled={!hasCustomFt}
+                        onClick={() => void resetVocalCleanerFineTune()}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium text-white/75 hover:text-white bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-35 transition shrink-0"
+                      >
+                        <RotateCcw size={10} />
+                        <span>Reset</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Optional Local AI De-Reverb (Mel-Band RoFormer) */}
           <button

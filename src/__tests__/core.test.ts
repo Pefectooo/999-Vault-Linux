@@ -5767,3 +5767,415 @@ describe('Wave 1: Trophy Room Expansion (206 -> 294), Dynamic Placeholders & Ful
     expect(styleDrawerIdx).toBeGreaterThan(maxWIdx);
   });
 });
+
+describe('Wave 2 — Clean Vocals Studio DSP Overhaul', () => {
+  it('runs hysteretic downward expander without chopping quiet ad-libs or chattering around threshold', async () => {
+    const {
+      getVocalCleanerParams,
+      processDownwardExpanderBuffer,
+    } = await import('../audio/vocalCleanerDsp');
+
+    const sr = 48_000;
+    const params = getVocalCleanerParams('studio');
+    // Build synthetic 1.3s clip:
+    // [0.0..0.3s] loud vowel (-6 dBFS = 0.5 peak)
+    // [0.3..0.65s] quiet ad-lib tail (-38 dBFS = 0.0126 peak)
+    // [0.65..1.05s] bleed / near-silence (-72 dBFS = 0.00025 peak)
+    // [1.05..1.30s] slight level ripple right around threshold to verify hysteresis anti-chatter
+    const total = Math.floor(sr * 1.3);
+    const input = new Float32Array(total);
+    for (let i = 0; i < total; i++) {
+      const t = i / sr;
+      const carrier = Math.sin(2 * Math.PI * 320 * t);
+      if (t < 0.3) {
+        input[i] = 0.5 * carrier;
+      } else if (t < 0.65) {
+        input[i] = 0.0126 * carrier;
+      } else if (t < 1.05) {
+        input[i] = 0.00025 * carrier;
+      } else {
+        // Oscillate +/- 1.5 dB around the midpoint of open/close thresholds
+        const midDb = (params.gateOpenThresholdDb + params.gateCloseThresholdDb) * 0.5;
+        const rippleDb = midDb + 1.5 * Math.sin(2 * Math.PI * 18 * t);
+        input[i] = Math.pow(10, rippleDb / 20) * carrier;
+      }
+    }
+
+    const { output, gains, stateTransitions } = processDownwardExpanderBuffer(input, sr, params);
+
+    // Every sample must be finite
+    for (let i = 0; i < output.length; i++) {
+      expect(Number.isFinite(output[i]!)).toBe(true);
+      expect(Number.isFinite(gains[i]!)).toBe(true);
+    }
+
+    // Loud vowel region (settled after attack): gain stays near unity (>= 0.92)
+    let loudGainSum = 0;
+    const loudStart = Math.floor(sr * 0.05);
+    const loudEnd = Math.floor(sr * 0.28);
+    for (let i = loudStart; i < loudEnd; i++) loudGainSum += gains[i]!;
+    expect(loudGainSum / (loudEnd - loudStart)).toBeGreaterThanOrEqual(0.92);
+
+    // Quiet ad-lib tail: NOT hard-chopped to zero; stays cleanly >= gateFloorGain
+    let adlibMinGain = 1;
+    const adlibStart = Math.floor(sr * 0.35);
+    const adlibEnd = Math.floor(sr * 0.62);
+    for (let i = adlibStart; i < adlibEnd; i++) {
+      if (gains[i]! < adlibMinGain) adlibMinGain = gains[i]!;
+    }
+    expect(adlibMinGain).toBeGreaterThanOrEqual(params.gateFloorGain * 0.98);
+    expect(adlibMinGain).toBeGreaterThan(0.14);
+
+    // Silence tail (settled after hold + release): attenuated down near floor, never zero/NaN
+    let silenceGainSum = 0;
+    const silStart = Math.floor(sr * 0.92);
+    const silEnd = Math.floor(sr * 1.04);
+    for (let i = silStart; i < silEnd; i++) silenceGainSum += gains[i]!;
+    const avgSilenceGain = silenceGainSum / (silEnd - silStart);
+    expect(avgSilenceGain).toBeLessThan(0.45);
+    expect(avgSilenceGain).toBeGreaterThanOrEqual(params.gateFloorGain * 0.95);
+
+    // Hysteresis prevents rapid chatter on threshold ripple
+    expect(stateTransitions).toBeLessThanOrEqual(4);
+  });
+
+  it('targets 6.5 kHz sibilance dynamically while preserving 1 kHz body and 12 kHz air', async () => {
+    const {
+      getVocalCleanerParams,
+      processSplitBandDeEsserBuffer,
+    } = await import('../audio/vocalCleanerDsp');
+
+    const sr = 48_000;
+    const params = getVocalCleanerParams('studio');
+    const len = Math.floor(sr * 0.25);
+
+    const makeTone = (freqHz: number, amp: number): Float32Array => {
+      const buf = new Float32Array(len);
+      for (let i = 0; i < len; i++) {
+        buf[i] = amp * Math.sin((2 * Math.PI * freqHz * i) / sr);
+      }
+      return buf;
+    };
+
+    const measureSettledRmsDb = (buf: Float32Array): number => {
+      let sum = 0;
+      const start = Math.floor(len * 0.25);
+      const count = len - start;
+      for (let i = start; i < len; i++) sum += buf[i]! * buf[i]!;
+      return 20 * Math.log10(Math.sqrt(sum / count) + 1e-12);
+    };
+
+    const sibIn = makeTone(6500, 0.45);
+    const vowelIn = makeTone(1000, 0.45);
+    const airIn = makeTone(12000, 0.35);
+
+    const sibRes = processSplitBandDeEsserBuffer(sibIn, sr, params);
+    const vowelRes = processSplitBandDeEsserBuffer(vowelIn, sr, params);
+    const airRes = processSplitBandDeEsserBuffer(airIn, sr, params);
+
+    const sibDeltaDb = measureSettledRmsDb(sibRes.output) - measureSettledRmsDb(sibIn);
+    const vowelDeltaDb = measureSettledRmsDb(vowelRes.output) - measureSettledRmsDb(vowelIn);
+    const airDeltaDb = measureSettledRmsDb(airRes.output) - measureSettledRmsDb(airIn);
+
+    // 6.5 kHz sibilant receives meaningful dynamic attenuation (> 2 dB)
+    expect(sibDeltaDb).toBeLessThan(-2.0);
+    expect(sibRes.maxReductionDb).toBeLessThan(-2.5);
+
+    // 1 kHz mid-vocal and 12 kHz air remain largely untouched (< 0.6 dB loss)
+    expect(Math.abs(vowelDeltaDb)).toBeLessThan(0.6);
+    expect(Math.abs(airDeltaDb)).toBeLessThan(0.6);
+  });
+
+  it('enforces bypass purity, vocals_dry compensation, loudness-matched makeup bounds, and Fine-Tune clamping', async () => {
+    const {
+      getVocalCleanerParams,
+      sanitizeVocalCleanerFineTune,
+      shouldEngageVocalCleaner,
+      isDefaultFineTune,
+      DEFAULT_VOCAL_CLEANER_FINE_TUNE,
+    } = await import('../audio/vocalCleanerDsp');
+    const fsp = await import('node:fs/promises');
+    const path = await import('node:path');
+
+    // Bypass purity matrix: strictly off when disabled, A/B bypassed, Full Mix, or Instrumental
+    expect(
+      shouldEngageVocalCleaner({ enabled: false, abBypass: false, stemsActive: true, vocalLevel: 1, instLevel: 0 })
+    ).toBe(false);
+    expect(
+      shouldEngageVocalCleaner({ enabled: true, abBypass: true, stemsActive: true, vocalLevel: 1, instLevel: 0 })
+    ).toBe(false);
+    expect(
+      shouldEngageVocalCleaner({ enabled: true, abBypass: false, stemsActive: false, vocalLevel: 1, instLevel: 0 })
+    ).toBe(false);
+    expect(
+      shouldEngageVocalCleaner({ enabled: true, abBypass: false, stemsActive: true, vocalLevel: 1, instLevel: 1 })
+    ).toBe(false);
+    expect(
+      shouldEngageVocalCleaner({ enabled: true, abBypass: false, stemsActive: true, vocalLevel: 0, instLevel: 1 })
+    ).toBe(false);
+    expect(
+      shouldEngageVocalCleaner({ enabled: true, abBypass: false, stemsActive: true, vocalLevel: 1, instLevel: 0 })
+    ).toBe(true);
+    expect(
+      shouldEngageVocalCleaner({ enabled: true, abBypass: false, stemsActive: true, vocalLevel: 0.85, instLevel: 0.25 })
+    ).toBe(true);
+
+    // Preset loudness-matched makeup bounds & dry-stem automatic compensation
+    for (const level of ['light', 'studio', 'ultra'] as const) {
+      const normal = getVocalCleanerParams(level, { isDryStem: false });
+      const dry = getVocalCleanerParams(level, { isDryStem: true });
+      expect(normal.makeupGainDb).toBeGreaterThanOrEqual(-1.2);
+      expect(normal.makeupGainDb).toBeLessThanOrEqual(2.2);
+      expect(dry.makeupGainDb).toBeGreaterThanOrEqual(-1.2);
+      expect(dry.makeupGainDb).toBeLessThanOrEqual(2.2);
+
+      // Dry stem gets gentler HPF, gentler expander floor (+5 dB), softer de-mud and air
+      expect(dry.hpfHz).toBeLessThan(normal.hpfHz);
+      expect(dry.gateFloorDb).toBeGreaterThan(normal.gateFloorDb);
+      expect(dry.bleedNotchDb).toBeGreaterThan(normal.bleedNotchDb);
+      expect(dry.airShelfDb).toBeLessThanOrEqual(normal.airShelfDb);
+      expect(dry.isDryCompensated).toBe(true);
+    }
+
+    // Fine-Tune sanitization clamps NaN/Infinity/out-of-range safely
+    expect(isDefaultFineTune(DEFAULT_VOCAL_CLEANER_FINE_TUNE)).toBe(true);
+    const sanitized = sanitizeVocalCleanerFineTune({
+      bodyPresence: Number.NaN,
+      deEss: Number.POSITIVE_INFINITY,
+      tightness: -99,
+      warmthAir: 42,
+    });
+    expect(sanitized).toEqual({ bodyPresence: 0, deEss: 0, tightness: -1, warmthAir: 1 });
+    expect(isDefaultFineTune(sanitized)).toBe(false);
+
+    const fineTuned = getVocalCleanerParams('studio', {
+      fineTune: { bodyPresence: 0.5, deEss: 0.5, tightness: -1, warmthAir: 1 },
+    });
+    const baseStudio = getVocalCleanerParams('studio');
+    expect(fineTuned.hpfHz).toBeLessThan(baseStudio.hpfHz);
+    expect(fineTuned.airShelfDb).toBeGreaterThan(baseStudio.airShelfDb);
+    expect(fineTuned.deEsserMaxReductionDb).toBeLessThan(baseStudio.deEsserMaxReductionDb);
+
+    // Worklet processor asset exists and registers cleanly without ScriptProcessorNode
+    const workletPath = path.join(process.cwd(), 'public/worklets/clean-vocals-processor.js');
+    const workletSrc = await fsp.readFile(workletPath, 'utf8');
+    expect(workletSrc).toContain("registerProcessor('clean-vocals-processor'");
+    expect(workletSrc).not.toContain('ScriptProcessorNode');
+  });
+});
+
+describe('Wave 2 — Ambient Lab Calibrated Gain, 10 Channels/Presets & Leak-Proof Scheduler', () => {
+  it('delivers >= +15 dB calibrated audibility boost over legacy gain staging while enforcing <= -1 dBFS stack ceiling', async () => {
+    const {
+      ALL_AMBIENT_CHANNEL_IDS,
+      AMBIENT_PRESETS,
+      computeAmbientEffectiveRms,
+      computeAmbientStackOutputPeakLinear,
+      computeLegacyAmbientEffectiveGain,
+    } = await import('../audio/ambientPresets');
+
+    // Compare default "3 AM Rain Drive" at legacy 48% Master and default 60% Master
+    const legacy48 = computeLegacyAmbientEffectiveGain(0.48, 0.68);
+    const calibrated48 = computeAmbientEffectiveRms(0.48, 0.68, 1.45, false);
+    const calibrated60 = computeAmbientEffectiveRms(0.6, 0.78, 1.45, false);
+
+    const boost48Db = 20 * Math.log10(calibrated48 / legacy48);
+    const boost60Db = 20 * Math.log10(calibrated60 / legacy48);
+    expect(boost48Db).toBeGreaterThanOrEqual(15);
+    expect(boost60Db).toBeGreaterThanOrEqual(20);
+
+    // Worst-case 10-channel full stack (all 10 at 100%, Master 100%, +6 dB Boost ON)
+    const allMax = Object.fromEntries(ALL_AMBIENT_CHANNEL_IDS.map((id) => [id, 1])) as Record<
+      (typeof ALL_AMBIENT_CHANNEL_IDS)[number],
+      number
+    >;
+    const worstCasePeakLinear = computeAmbientStackOutputPeakLinear(allMax, 1.0, true);
+    expect(Number.isFinite(worstCasePeakLinear)).toBe(true);
+    // <= -1.0 dBFS (10^(-1/20) ~= 0.89125)
+    expect(worstCasePeakLinear).toBeLessThanOrEqual(0.892);
+    expect(worstCasePeakLinear).toBeGreaterThan(0.5);
+
+    // Verify all 10 curated presets stay well within safe bounds
+    for (const preset of AMBIENT_PRESETS) {
+      const peak = computeAmbientStackOutputPeakLinear(preset.volumes, preset.masterVolume, false);
+      expect(Number.isFinite(peak)).toBe(true);
+      expect(peak).toBeLessThanOrEqual(0.892);
+    }
+  });
+
+  it('preserves all 6 original channels and 5 original presets while expanding cleanly to 10 channels & 10 presets', async () => {
+    const {
+      ALL_AMBIENT_CHANNEL_IDS,
+      AMBIENT_CHANNEL_META,
+      AMBIENT_PRESETS,
+      migrateAmbientPersistedState,
+      sanitizeCustomAmbientPreset,
+    } = await import('../audio/ambientPresets');
+
+    expect(ALL_AMBIENT_CHANNEL_IDS).toHaveLength(10);
+    expect(AMBIENT_CHANNEL_META).toHaveLength(10);
+    expect(AMBIENT_PRESETS).toHaveLength(10);
+
+    const legacyChannelIds = [
+      'midnight-rain',
+      'vinyl-crackle',
+      'highway-cabin',
+      'tape-hiss',
+      'fireplace',
+      'city-hum',
+    ] as const;
+    for (const legacyCh of legacyChannelIds) {
+      expect(ALL_AMBIENT_CHANNEL_IDS).toContain(legacyCh);
+    }
+
+    const legacyPresetIds = [
+      'rain-drive',
+      'vinyl-booth',
+      'late-fireplace',
+      'highway-freestyle',
+      'deep-focus-rain',
+    ] as const;
+    const presetIds = AMBIENT_PRESETS.map((p) => p.id);
+    for (const legacyPreset of legacyPresetIds) {
+      expect(presetIds).toContain(legacyPreset);
+    }
+
+    const validSet = new Set<string>(ALL_AMBIENT_CHANNEL_IDS);
+    for (const preset of AMBIENT_PRESETS) {
+      const keys = Object.keys(preset.volumes);
+      expect(keys.length).toBeGreaterThan(0);
+      for (const k of keys) {
+        expect(validSet.has(k)).toBe(true);
+        const v = preset.volumes[k as keyof typeof preset.volumes]!;
+        expect(v).toBeGreaterThanOrEqual(0);
+        expect(v).toBeLessThanOrEqual(1);
+      }
+    }
+
+    // Custom preset validation
+    expect(
+      sanitizeCustomAmbientPreset({ name: '   ', volumes: { 'midnight-rain': 0.5 } })
+    ).toBeNull();
+    expect(
+      sanitizeCustomAmbientPreset({ name: 'Silent Mix', volumes: { 'midnight-rain': 0 } })
+    ).toBeNull();
+    const validCustom = sanitizeCustomAmbientPreset({
+      name: '  Late Night Studio Storm  ',
+      masterVolume: 0.72,
+      activity: Number.NaN,
+      space: 1.8,
+      volumes: { 'midnight-rain': 0.75, 'distant-thunder': 0.4, 'vinyl-crackle': Number.NaN },
+    });
+    expect(validCustom).not.toBeNull();
+    expect(validCustom!.name).toBe('Late Night Studio Storm');
+    expect(validCustom!.activity).toBe(0.65);
+    expect(validCustom!.space).toBe(1);
+    expect(validCustom!.volumes['midnight-rain']).toBe(0.75);
+    expect(validCustom!.volumes['vinyl-crackle']).toBe(0);
+
+    // Legacy 6-channel persisted state migration backfills 4 new channels to 0 and caps custom presets at 24
+    const migrated = migrateAmbientPersistedState({
+      masterVolume: 0.55,
+      activePresetId: 'rain-drive',
+      volumes: {
+        'midnight-rain': 0.7,
+        'highway-cabin': 0.4,
+      },
+      customPresets: Array.from({ length: 30 }, (_, i) => ({
+        name: `Mix ${i}`,
+        volumes: { 'midnight-rain': 0.5 },
+      })),
+    });
+    expect(migrated.masterVolume).toBe(0.55);
+    expect(migrated.volumes['midnight-rain']).toBe(0.7);
+    expect(migrated.volumes['distant-thunder']).toBe(0);
+    expect(migrated.volumes['night-waves']).toBe(0);
+    expect(migrated.volumes['wind-trees']).toBe(0);
+    expect(migrated.volumes['cassette-flutter']).toBe(0);
+    expect(migrated.customPresets).toHaveLength(24);
+  });
+
+  it('scales procedural event intervals monotonically with Activity and cancels 100% of timers on stop/dispose', async () => {
+    const { computeAmbientEventIntervalMs } = await import('../audio/ambientPresets');
+    const { AmbientEventScheduler } = await import('../audio/AmbientSoundscapeEngine');
+
+    // Monotonic interval scaling: higher Activity => shorter interval (higher event rate)
+    const slowMs = computeAmbientEventIntervalMs(2000, 5000, 0.0, 0.5);
+    const midMs = computeAmbientEventIntervalMs(2000, 5000, 0.5, 0.5);
+    const fastMs = computeAmbientEventIntervalMs(2000, 5000, 1.0, 0.5);
+    expect(slowMs).toBeGreaterThan(midMs);
+    expect(midMs).toBeGreaterThan(fastMs);
+
+    vi.useFakeTimers();
+    try {
+      let rainFires = 0;
+      let thunderFires = 0;
+      const scheduler = new AmbientEventScheduler(() => true);
+      scheduler.setActivity(0.8);
+      scheduler.register({
+        id: 'midnight-rain',
+        baseMinMs: 600,
+        baseMaxMs: 1100,
+        onFire: () => {
+          rainFires += 1;
+        },
+      });
+      scheduler.register({
+        id: 'distant-thunder',
+        baseMinMs: 1800,
+        baseMaxMs: 3200,
+        onFire: () => {
+          thunderFires += 1;
+        },
+      });
+
+      scheduler.start();
+      expect(scheduler.getPendingTimerCount()).toBe(2);
+
+      vi.advanceTimersByTime(10_000);
+      expect(rainFires).toBeGreaterThan(3);
+      expect(thunderFires).toBeGreaterThan(1);
+
+      const rainBeforeStop = rainFires;
+      const thunderBeforeStop = thunderFires;
+      scheduler.stop();
+      expect(scheduler.getPendingTimerCount()).toBe(0);
+
+      // Advance 60 seconds after stop -> zero stray timers fire
+      vi.advanceTimersByTime(60_000);
+      expect(rainFires).toBe(rainBeforeStop);
+      expect(thunderFires).toBe(thunderBeforeStop);
+
+      scheduler.start();
+      expect(scheduler.getPendingTimerCount()).toBe(2);
+      scheduler.dispose();
+      expect(scheduler.getPendingTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves 294 Trophy Room achievements and Ambient Lab achievement unlocking', async () => {
+    const achievements = computeVaultAchievements(
+      {
+        totalSeconds: 600,
+        totalPlays: 4,
+        trackPlays: {},
+        eraSeconds: {},
+        producerPlays: {},
+        statusPlays: {},
+        dailyActivity: {},
+        verifiedPlayLog: [],
+      },
+      [],
+      {
+        ambientSessionsStarted: 1,
+        ambientMinutes: 35,
+      }
+    );
+    expect(achievements).toHaveLength(294);
+    expect(achievements.find((a) => a.id === 'ambient-first')?.unlocked).toBe(true);
+    expect(achievements.find((a) => a.id === 'ambient-30m')?.unlocked).toBe(true);
+  });
+});
+

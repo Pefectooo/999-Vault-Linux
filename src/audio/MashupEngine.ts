@@ -258,12 +258,21 @@ export class MashupEngine {
       hp.connect(lp);
 
       if (this.params.vocalCleaner.enabled) {
-        const p = getVocalCleanerParams(this.params.vocalCleaner.level);
+        const p = getVocalCleanerParams(this.params.vocalCleaner.level, {
+          fineTune: this.params.vocalCleaner.fineTune,
+          isDryStem: this.params.vocalCleaner.useAiDereverb,
+        });
         const bleed = ctx.createBiquadFilter();
         bleed.type = 'peaking';
         bleed.frequency.value = p.bleedNotchHz;
         bleed.Q.value = p.bleedNotchQ;
         bleed.gain.value = p.bleedNotchDb;
+
+        const deEsser = ctx.createBiquadFilter();
+        deEsser.type = 'peaking';
+        deEsser.frequency.value = p.deEsserHz;
+        deEsser.Q.value = p.deEsserQ;
+        deEsser.gain.value = p.deEsserMaxReductionDb * 0.35;
 
         const presence = ctx.createBiquadFilter();
         presence.type = 'peaking';
@@ -271,23 +280,35 @@ export class MashupEngine {
         presence.Q.value = p.presenceQ;
         presence.gain.value = p.presenceDb;
 
-        const deEsser = ctx.createBiquadFilter();
-        deEsser.type = 'peaking';
-        deEsser.frequency.value = p.deEsserHz;
-        deEsser.Q.value = p.deEsserQ;
-        deEsser.gain.value = p.deEsserDb;
+        const airShelf = ctx.createBiquadFilter();
+        airShelf.type = 'highshelf';
+        airShelf.frequency.value = p.airShelfHz;
+        airShelf.gain.value = p.airShelfDb;
+
+        const vLeveler = ctx.createDynamicsCompressor();
+        vLeveler.threshold.value = p.levelerThresholdDb;
+        vLeveler.knee.value = p.levelerKnee;
+        vLeveler.ratio.value = p.levelerRatio;
+        vLeveler.attack.value = p.levelerAttackSec;
+        vLeveler.release.value = p.levelerReleaseSec;
+
+        const vMakeup = ctx.createGain();
+        vMakeup.gain.value = p.makeupGainLinear;
 
         const vComp = ctx.createDynamicsCompressor();
         vComp.threshold.value = p.limiterThresholdDb;
         vComp.knee.value = p.limiterKnee;
         vComp.ratio.value = p.limiterRatio;
-        vComp.attack.value = 0.002;
-        vComp.release.value = 0.08;
+        vComp.attack.value = p.limiterAttackSec;
+        vComp.release.value = p.limiterReleaseSec;
 
         tail.connect(bleed);
-        bleed.connect(presence);
-        presence.connect(deEsser);
-        deEsser.connect(vComp);
+        bleed.connect(deEsser);
+        deEsser.connect(presence);
+        presence.connect(airShelf);
+        airShelf.connect(vLeveler);
+        vLeveler.connect(vMakeup);
+        vMakeup.connect(vComp);
         tail = vComp;
       }
 
@@ -402,12 +423,21 @@ export class MashupEngine {
       let tail: AudioNode = lp;
 
       if (this.params.vocalCleaner.enabled) {
-        const p = getVocalCleanerParams(this.params.vocalCleaner.level);
+        const p = getVocalCleanerParams(this.params.vocalCleaner.level, {
+          fineTune: this.params.vocalCleaner.fineTune,
+          isDryStem: this.params.vocalCleaner.useAiDereverb,
+        });
         const bleed = offline.createBiquadFilter();
         bleed.type = 'peaking';
         bleed.frequency.value = p.bleedNotchHz;
         bleed.Q.value = p.bleedNotchQ;
         bleed.gain.value = p.bleedNotchDb;
+
+        const deEsser = offline.createBiquadFilter();
+        deEsser.type = 'peaking';
+        deEsser.frequency.value = p.deEsserHz;
+        deEsser.Q.value = p.deEsserQ;
+        deEsser.gain.value = p.deEsserMaxReductionDb * 0.35;
 
         const presence = offline.createBiquadFilter();
         presence.type = 'peaking';
@@ -415,23 +445,35 @@ export class MashupEngine {
         presence.Q.value = p.presenceQ;
         presence.gain.value = p.presenceDb;
 
-        const deEsser = offline.createBiquadFilter();
-        deEsser.type = 'peaking';
-        deEsser.frequency.value = p.deEsserHz;
-        deEsser.Q.value = p.deEsserQ;
-        deEsser.gain.value = p.deEsserDb;
+        const airShelf = offline.createBiquadFilter();
+        airShelf.type = 'highshelf';
+        airShelf.frequency.value = p.airShelfHz;
+        airShelf.gain.value = p.airShelfDb;
+
+        const vLeveler = offline.createDynamicsCompressor();
+        vLeveler.threshold.value = p.levelerThresholdDb;
+        vLeveler.knee.value = p.levelerKnee;
+        vLeveler.ratio.value = p.levelerRatio;
+        vLeveler.attack.value = p.levelerAttackSec;
+        vLeveler.release.value = p.levelerReleaseSec;
+
+        const vMakeup = offline.createGain();
+        vMakeup.gain.value = p.makeupGainLinear;
 
         const vComp = offline.createDynamicsCompressor();
         vComp.threshold.value = p.limiterThresholdDb;
         vComp.knee.value = p.limiterKnee;
         vComp.ratio.value = p.limiterRatio;
-        vComp.attack.value = 0.002;
-        vComp.release.value = 0.08;
+        vComp.attack.value = p.limiterAttackSec;
+        vComp.release.value = p.limiterReleaseSec;
 
         tail.connect(bleed);
-        bleed.connect(presence);
-        presence.connect(deEsser);
-        deEsser.connect(vComp);
+        bleed.connect(deEsser);
+        deEsser.connect(presence);
+        presence.connect(airShelf);
+        airShelf.connect(vLeveler);
+        vLeveler.connect(vMakeup);
+        vMakeup.connect(vComp);
         tail = vComp;
       }
 

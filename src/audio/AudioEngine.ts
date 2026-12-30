@@ -8,7 +8,15 @@ import type {
 import { getSyntheticImpulseResponse, clearImpulseCache } from './ReverbSynthesizer';
 import { SilenceTrimStateMachine } from './silenceTrimmer';
 import { registerCleanupHook } from '../utils/memoryManager';
-import { getVocalCleanerParams, type VocalCleanerDspParams } from './vocalCleanerDsp';
+import {
+  computeDynamicDeEsserGainDb,
+  createDownwardExpanderState,
+  getVocalCleanerParams,
+  shouldEngageVocalCleaner,
+  stepDownwardExpander,
+  type DownwardExpanderState,
+  type VocalCleanerDspParams,
+} from './vocalCleanerDsp';
 import {
   CLICK_FREE_RAMP_SEC,
   DSP_PARAM_TC_SEC,
@@ -124,16 +132,32 @@ class AudioEngineImpl {
   private stemInstAudio: HTMLAudioElement;
   private stemVocalsSource: MediaElementAudioSourceNode | null = null;
   private stemInstSource: MediaElementAudioSourceNode | null = null;
-  // Live Vocal Polish DSP chain (strictly on isolated Vocal bus)
+  // Live Vocal Polish DSP chain (strictly on isolated Vocal bus with true-bypass split)
+  private vocalCleanerBypassGain: GainNode | null = null;
+  private vocalCleanerWetGain: GainNode | null = null;
   private vocalHpfNode: BiquadFilterNode | null = null;
+  private vocalHpfNode2: BiquadFilterNode | null = null;
   private vocalBleedNotchNode: BiquadFilterNode | null = null;
   private vocalPresenceNode: BiquadFilterNode | null = null;
+  private vocalAirShelfNode: BiquadFilterNode | null = null;
   private vocalDeEsserNode: BiquadFilterNode | null = null;
+  private vocalDeEsserBandpassNode: BiquadFilterNode | null = null;
+  private vocalDeEsserAnalyser: AnalyserNode | null = null;
+  private vocalDeEsserBuf: Float32Array<ArrayBuffer> = new Float32Array(new ArrayBuffer(256 * 4));
+  private vocalDeEsserReductionDb = 0;
   private vocalGateAnalyser: AnalyserNode | null = null;
   private vocalGateBuf: Float32Array<ArrayBuffer> = new Float32Array(new ArrayBuffer(256 * 4));
   private vocalGateGainNode: GainNode | null = null;
+  private vocalExpanderState: DownwardExpanderState = createDownwardExpanderState(0);
+  private vocalLevelerNode: DynamicsCompressorNode | null = null;
+  private vocalMakeupGainNode: GainNode | null = null;
   private vocalLimiterNode: DynamicsCompressorNode | null = null;
+  private vocalWorkletNode: AudioWorkletNode | null = null;
+  private vocalWorkletReady = false;
+  private vocalWorkletLoading = false;
+  private vocalWorkletFailed = false;
   private vocalGateTimer: number | null = null;
+  private vocalCleanerAbBypass = false;
   private vocalCleaner: VocalCleanerConfig = {
     enabled: false,
     level: 'studio',
@@ -527,45 +551,82 @@ class AudioEngineImpl {
     this.loudnessNormGain.connect(this.preampNode);
 
     // Synchronized AI Stems bus:
-    // Vocals -> Vocal Polish DSP (HPF -> Bleed Notch -> Presence -> De-Esser -> Soft Gate -> Limiter) -> VocalsGain -> StemBus
+    // Vocals -> True-Bypass Split:
+    //   Dry/Bypass: stemVocalsSource -> vocalCleanerBypassGain -> stemVocalsGain
+    //   Wet DSP:    stemVocalsSource -> HPF1 -> HPF2 -> De-Mud Carve -> [Worklet OR Expander + Split-Band Dynamic De-Esser]
+    //               -> Presence -> Air Shelf -> Opto Leveler -> Loudness Makeup -> Ceiling Limiter -> vocalCleanerWetGain -> stemVocalsGain
     // Instrumental -> InstGain -> StemBus -> LoudnessNorm -> Preamp
     this.stemVocalsSource = ctx.createMediaElementSource(this.stemVocalsAudio);
     this.stemInstSource = ctx.createMediaElementSource(this.stemInstAudio);
+
+    this.vocalCleanerBypassGain = ctx.createGain();
+    this.vocalCleanerBypassGain.gain.value = 1;
+    this.vocalCleanerWetGain = ctx.createGain();
+    this.vocalCleanerWetGain.gain.value = 0;
 
     this.vocalHpfNode = ctx.createBiquadFilter();
     this.vocalHpfNode.type = 'highpass';
     this.vocalHpfNode.frequency.value = 20;
     this.vocalHpfNode.Q.value = 0.707;
 
+    this.vocalHpfNode2 = ctx.createBiquadFilter();
+    this.vocalHpfNode2.type = 'highpass';
+    this.vocalHpfNode2.frequency.value = 10;
+    this.vocalHpfNode2.Q.value = 0.707;
+
     this.vocalBleedNotchNode = ctx.createBiquadFilter();
     this.vocalBleedNotchNode.type = 'peaking';
-    this.vocalBleedNotchNode.frequency.value = 300;
-    this.vocalBleedNotchNode.Q.value = 1.6;
+    this.vocalBleedNotchNode.frequency.value = 280;
+    this.vocalBleedNotchNode.Q.value = 1.25;
     this.vocalBleedNotchNode.gain.value = 0;
-
-    this.vocalPresenceNode = ctx.createBiquadFilter();
-    this.vocalPresenceNode.type = 'peaking';
-    this.vocalPresenceNode.frequency.value = 3800;
-    this.vocalPresenceNode.Q.value = 1.1;
-    this.vocalPresenceNode.gain.value = 0;
-
-    this.vocalDeEsserNode = ctx.createBiquadFilter();
-    this.vocalDeEsserNode.type = 'peaking';
-    this.vocalDeEsserNode.frequency.value = 7000;
-    this.vocalDeEsserNode.Q.value = 2.4;
-    this.vocalDeEsserNode.gain.value = 0;
 
     this.vocalGateAnalyser = ctx.createAnalyser();
     this.vocalGateAnalyser.fftSize = 256;
-    this.vocalGateAnalyser.smoothingTimeConstant = 0.4;
+    this.vocalGateAnalyser.smoothingTimeConstant = 0.35;
 
     this.vocalGateGainNode = ctx.createGain();
     this.vocalGateGainNode.gain.value = 1;
 
+    this.vocalDeEsserBandpassNode = ctx.createBiquadFilter();
+    this.vocalDeEsserBandpassNode.type = 'bandpass';
+    this.vocalDeEsserBandpassNode.frequency.value = 6700;
+    this.vocalDeEsserBandpassNode.Q.value = 2.0;
+
+    this.vocalDeEsserAnalyser = ctx.createAnalyser();
+    this.vocalDeEsserAnalyser.fftSize = 256;
+    this.vocalDeEsserAnalyser.smoothingTimeConstant = 0.25;
+
+    this.vocalDeEsserNode = ctx.createBiquadFilter();
+    this.vocalDeEsserNode.type = 'peaking';
+    this.vocalDeEsserNode.frequency.value = 6700;
+    this.vocalDeEsserNode.Q.value = 2.15;
+    this.vocalDeEsserNode.gain.value = 0;
+
+    this.vocalPresenceNode = ctx.createBiquadFilter();
+    this.vocalPresenceNode.type = 'peaking';
+    this.vocalPresenceNode.frequency.value = 3500;
+    this.vocalPresenceNode.Q.value = 0.92;
+    this.vocalPresenceNode.gain.value = 0;
+
+    this.vocalAirShelfNode = ctx.createBiquadFilter();
+    this.vocalAirShelfNode.type = 'highshelf';
+    this.vocalAirShelfNode.frequency.value = 11200;
+    this.vocalAirShelfNode.gain.value = 0;
+
+    this.vocalLevelerNode = ctx.createDynamicsCompressor();
+    this.vocalLevelerNode.threshold.value = -20;
+    this.vocalLevelerNode.knee.value = 12;
+    this.vocalLevelerNode.ratio.value = 2.5;
+    this.vocalLevelerNode.attack.value = 0.014;
+    this.vocalLevelerNode.release.value = 0.13;
+
+    this.vocalMakeupGainNode = ctx.createGain();
+    this.vocalMakeupGainNode.gain.value = 1;
+
     this.vocalLimiterNode = ctx.createDynamicsCompressor();
-    this.vocalLimiterNode.threshold.value = 0;
-    this.vocalLimiterNode.knee.value = 6;
-    this.vocalLimiterNode.ratio.value = 1;
+    this.vocalLimiterNode.threshold.value = -1.5;
+    this.vocalLimiterNode.knee.value = 3;
+    this.vocalLimiterNode.ratio.value = 16;
     this.vocalLimiterNode.attack.value = 0.002;
     this.vocalLimiterNode.release.value = 0.08;
 
@@ -576,14 +637,33 @@ class AudioEngineImpl {
     this.stemInstGain.gain.value = this.stemInstLevel;
     this.stemBusGain.gain.value = 0;
 
+    // True-bypass direct branch
+    this.stemVocalsSource.connect(this.vocalCleanerBypassGain);
+    this.vocalCleanerBypassGain.connect(this.stemVocalsGain);
+
+    // Wet Clean Vocals branch (default Web Audio fallback dynamics slot; upgraded seamlessly if AudioWorklet loads)
     this.stemVocalsSource.connect(this.vocalHpfNode);
-    this.vocalHpfNode.connect(this.vocalBleedNotchNode);
-    this.vocalBleedNotchNode.connect(this.vocalPresenceNode);
-    this.vocalPresenceNode.connect(this.vocalDeEsserNode);
-    this.vocalDeEsserNode.connect(this.vocalGateAnalyser);
-    this.vocalDeEsserNode.connect(this.vocalGateGainNode);
-    this.vocalGateGainNode.connect(this.vocalLimiterNode);
-    this.vocalLimiterNode.connect(this.stemVocalsGain);
+    this.vocalHpfNode.connect(this.vocalHpfNode2);
+    this.vocalHpfNode2.connect(this.vocalBleedNotchNode);
+
+    this.vocalBleedNotchNode.connect(this.vocalGateAnalyser);
+    this.vocalBleedNotchNode.connect(this.vocalDeEsserBandpassNode);
+    this.vocalDeEsserBandpassNode.connect(this.vocalDeEsserAnalyser);
+    this.vocalBleedNotchNode.connect(this.vocalGateGainNode);
+    this.vocalGateGainNode.connect(this.vocalDeEsserNode);
+    this.vocalDeEsserNode.connect(this.vocalPresenceNode);
+
+    this.vocalPresenceNode.connect(this.vocalAirShelfNode);
+    this.vocalAirShelfNode.connect(this.vocalLevelerNode);
+    this.vocalLevelerNode.connect(this.vocalMakeupGainNode);
+    this.vocalMakeupGainNode.connect(this.vocalLimiterNode);
+    this.vocalLimiterNode.connect(this.vocalCleanerWetGain);
+    this.vocalCleanerWetGain.connect(this.stemVocalsGain);
+
+    this.vocalWorkletNode = null;
+    this.vocalWorkletReady = false;
+    this.vocalWorkletLoading = false;
+    this.vocalWorkletFailed = false;
 
     this.stemInstSource.connect(this.stemInstGain);
     this.stemVocalsGain.connect(this.stemBusGain);
@@ -892,42 +972,133 @@ class AudioEngineImpl {
     }
   }
 
+  private isLoadedVocalStemDry(): boolean {
+    if (!this.loadedStemVocalsUrl) return Boolean(this.vocalCleaner.useAiDereverb);
+    return this.loadedStemVocalsUrl.toLowerCase().includes('vocals_dry');
+  }
+
+  private isVocalCleanerEngaged(): boolean {
+    return shouldEngageVocalCleaner({
+      enabled: this.vocalCleaner.enabled,
+      abBypass: this.vocalCleanerAbBypass,
+      stemsActive: this.stemsActive,
+      vocalLevel: this.stemVocalLevel,
+      instLevel: this.stemInstLevel,
+    });
+  }
+
+  private ensureVocalWorkletLoaded(): void {
+    if (
+      !this.ctx ||
+      this.vocalWorkletReady ||
+      this.vocalWorkletLoading ||
+      this.vocalWorkletFailed ||
+      typeof AudioWorkletNode === 'undefined' ||
+      !this.ctx.audioWorklet ||
+      typeof this.ctx.audioWorklet.addModule !== 'function'
+    ) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    this.vocalWorkletLoading = true;
+    const moduleUrl =
+      typeof window !== 'undefined' && window.location
+        ? new URL('./worklets/clean-vocals-processor.js', window.location.href).href
+        : './worklets/clean-vocals-processor.js';
+
+    void ctx.audioWorklet
+      .addModule(moduleUrl)
+      .then(() => {
+        this.vocalWorkletLoading = false;
+        if (this.disposed || this.ctx !== ctx || !this.vocalBleedNotchNode || !this.vocalPresenceNode) {
+          return;
+        }
+        try {
+          const node = new AudioWorkletNode(ctx, 'clean-vocals-processor', {
+            numberOfInputs: 1,
+            numberOfOutputs: 1,
+            outputChannelCount: [2],
+          });
+
+          // Rewire dynamics slot from fallback (gateGain -> deEsser) to sample-accurate AudioWorkletNode
+          try {
+            this.vocalBleedNotchNode.disconnect(this.vocalGateGainNode!);
+          } catch {
+            // ignore
+          }
+          try {
+            this.vocalDeEsserNode?.disconnect(this.vocalPresenceNode);
+          } catch {
+            // ignore
+          }
+          this.vocalBleedNotchNode.connect(node);
+          node.connect(this.vocalPresenceNode);
+          this.vocalWorkletNode = node;
+          this.vocalWorkletReady = true;
+          this.stopVocalGateMonitor();
+          this.applyVocalCleanerToNodes();
+        } catch {
+          this.vocalWorkletFailed = true;
+        }
+      })
+      .catch(() => {
+        this.vocalWorkletLoading = false;
+        this.vocalWorkletFailed = true;
+      });
+  }
+
   private startVocalGateMonitorIfNeeded(): void {
-    if (!this.stemsActive || !this.vocalCleaner.enabled || this.vocalGateTimer !== null) return;
+    // When AudioWorklet is active, sample-accurate dynamics run directly on the audio thread
+    if (this.vocalWorkletReady || !this.isVocalCleanerEngaged() || this.vocalGateTimer !== null) return;
+    this.vocalExpanderState = createDownwardExpanderState(0);
+    this.vocalDeEsserReductionDb = 0;
+
+    const dtSec = 0.015;
     this.vocalGateTimer = window.setInterval(() => {
-      if (!this.ctx || !this.vocalGateAnalyser || !this.vocalGateGainNode) return;
-      if (!this.stemsActive || !this.vocalCleaner.enabled || this.stemSwapInFlight || this.stemVocalsAudio.paused) {
+      if (!this.ctx || !this.vocalGateAnalyser || !this.vocalGateGainNode || !this.vocalDeEsserNode) return;
+      if (!this.isVocalCleanerEngaged() || this.stemSwapInFlight || this.stemVocalsAudio.paused) {
         this.safeSetTarget(this.vocalGateGainNode.gain, 1, this.ctx.currentTime, 0.02);
+        this.safeSetTarget(this.vocalDeEsserNode.gain, 0, this.ctx.currentTime, 0.02);
         return;
       }
-      const p = getVocalCleanerParams(this.vocalCleaner.level);
+
+      const p = getVocalCleanerParams(this.vocalCleaner.level, {
+        fineTune: this.vocalCleaner.fineTune,
+        isDryStem: this.isLoadedVocalStemDry(),
+      });
+
       this.vocalGateAnalyser.getFloatTimeDomainData(this.vocalGateBuf);
-      let sumSq = 0;
+      let broadSumSq = 0;
       for (let i = 0; i < this.vocalGateBuf.length; i++) {
         const s = this.vocalGateBuf[i] ?? 0;
-        sumSq += s * s;
+        broadSumSq += s * s;
       }
-      const rms = Math.sqrt(sumSq / Math.max(1, this.vocalGateBuf.length));
-      const rmsDb = rms <= 0.00001 ? -100 : 20 * Math.log10(rms);
+      const broadRms = Math.sqrt(broadSumSq / Math.max(1, this.vocalGateBuf.length));
 
-      // Soft-knee adaptive vocal gate: smoothly opens when singing, gently ducks reverb/bleed between lines
-      const kneeWidthDb = 8;
-      let targetGain: number;
-      if (rmsDb >= p.gateThresholdDb) {
-        targetGain = 1.0;
-      } else if (rmsDb <= p.gateThresholdDb - kneeWidthDb) {
-        targetGain = p.gateFloorGain;
-      } else {
-        const ratio = (rmsDb - (p.gateThresholdDb - kneeWidthDb)) / kneeWidthDb;
-        targetGain = p.gateFloorGain + (1 - p.gateFloorGain) * (ratio * ratio);
+      // Hysteretic downward expander with hold time & smooth floor
+      const targetGain = stepDownwardExpander(this.vocalExpanderState, broadRms, dtSec, p);
+      this.safeSetTarget(this.vocalGateGainNode.gain, targetGain, this.ctx.currentTime, 0.012);
+
+      // Split-band dynamic de-esser (5.2–8.5 kHz sidechain bandpass -> dynamic peaking gain)
+      if (this.vocalDeEsserAnalyser) {
+        this.vocalDeEsserAnalyser.getFloatTimeDomainData(this.vocalDeEsserBuf);
+        let sibSumSq = 0;
+        for (let i = 0; i < this.vocalDeEsserBuf.length; i++) {
+          const s = this.vocalDeEsserBuf[i] ?? 0;
+          sibSumSq += s * s;
+        }
+        const sibRms = Math.sqrt(sibSumSq / Math.max(1, this.vocalDeEsserBuf.length));
+        this.vocalDeEsserReductionDb = computeDynamicDeEsserGainDb(
+          sibRms,
+          broadRms,
+          this.vocalDeEsserReductionDb,
+          dtSec,
+          p
+        );
+        this.safeSetTarget(this.vocalDeEsserNode.gain, this.vocalDeEsserReductionDb, this.ctx.currentTime, 0.008);
       }
-
-      const currentVal = Number.isFinite(this.vocalGateGainNode.gain.value)
-        ? this.vocalGateGainNode.gain.value
-        : 1;
-      const tc = targetGain > currentVal ? p.gateAttackSec : p.gateReleaseSec;
-      this.safeSetTarget(this.vocalGateGainNode.gain, targetGain, this.ctx.currentTime, tc);
-    }, 20);
+    }, 15);
   }
 
   private safeCancelParam(param: AudioParam, now: number): void {
@@ -1004,65 +1175,151 @@ class AudioEngineImpl {
       window.clearInterval(this.vocalGateTimer);
       this.vocalGateTimer = null;
     }
+    this.vocalDeEsserReductionDb = 0;
     if (this.ctx && this.vocalGateGainNode) {
-      this.safeSetValue(this.vocalGateGainNode.gain, 1, this.ctx.currentTime);
+      this.safeSetTarget(this.vocalGateGainNode.gain, 1, this.ctx.currentTime, 0.015);
+    }
+    if (this.ctx && this.vocalDeEsserNode) {
+      this.safeSetTarget(this.vocalDeEsserNode.gain, 0, this.ctx.currentTime, 0.015);
     }
   }
 
   private applyVocalCleanerToNodes(): void {
     if (
       !this.ctx ||
+      !this.vocalCleanerBypassGain ||
+      !this.vocalCleanerWetGain ||
       !this.vocalHpfNode ||
+      !this.vocalHpfNode2 ||
       !this.vocalBleedNotchNode ||
       !this.vocalPresenceNode ||
+      !this.vocalAirShelfNode ||
       !this.vocalDeEsserNode ||
+      !this.vocalDeEsserBandpassNode ||
       !this.vocalGateGainNode ||
+      !this.vocalLevelerNode ||
+      !this.vocalMakeupGainNode ||
       !this.vocalLimiterNode
     ) {
       return;
     }
+
     const now = this.ctx.currentTime;
-    if (!this.vocalCleaner.enabled) {
-      this.safeSetTarget(this.vocalHpfNode.frequency, 20, now, 0.02);
-      this.safeSetTarget(this.vocalBleedNotchNode.gain, 0, now, 0.02);
-      this.safeSetTarget(this.vocalPresenceNode.gain, 0, now, 0.02);
+    const engaged = this.isVocalCleanerEngaged();
+
+    if (!engaged) {
+      // Pure bit-clean bypass (smooth 18 ms crossfade so zero clicks occur on toggle / Hold A/B)
+      this.safeSetTarget(this.vocalCleanerBypassGain.gain, 1, now, 0.018);
+      this.safeSetTarget(this.vocalCleanerWetGain.gain, 0, now, 0.018);
       this.safeSetTarget(this.vocalDeEsserNode.gain, 0, now, 0.02);
-      this.safeSetTarget(this.vocalLimiterNode.threshold, 0, now, 0.02);
-      this.safeSetTarget(this.vocalLimiterNode.ratio, 1, now, 0.02);
       this.stopVocalGateMonitor();
+      if (this.vocalWorkletReady && this.vocalWorkletNode) {
+        try {
+          this.vocalWorkletNode.port.postMessage({ enabled: false });
+        } catch {
+          // ignore
+        }
+      }
       return;
     }
 
-    const p = getVocalCleanerParams(this.vocalCleaner.level);
+    const p = getVocalCleanerParams(this.vocalCleaner.level, {
+      fineTune: this.vocalCleaner.fineTune,
+      isDryStem: this.isLoadedVocalStemDry(),
+    });
+
+    // 1. Sub-Rumble HPF (12 dB/oct on Light, 24 dB/oct cascaded on Studio/Ultra)
     this.safeSetTarget(this.vocalHpfNode.frequency, p.hpfHz, now, 0.02);
+    this.safeSetTarget(this.vocalHpfNode.Q, p.hpfQ, now, 0.02);
+    this.safeSetTarget(this.vocalHpfNode2.frequency, p.hpfStages === 2 ? p.hpfHz : 10, now, 0.02);
+    this.safeSetTarget(this.vocalHpfNode2.Q, p.hpfQ, now, 0.02);
+
+    // 2. De-Mud / Boxiness Carve
     this.safeSetTarget(this.vocalBleedNotchNode.frequency, p.bleedNotchHz, now, 0.02);
     this.safeSetTarget(this.vocalBleedNotchNode.Q, p.bleedNotchQ, now, 0.02);
     this.safeSetTarget(this.vocalBleedNotchNode.gain, p.bleedNotchDb, now, 0.02);
 
+    // 3–4. Downward Expander + Split-Band Dynamic De-Esser
+    this.safeSetTarget(this.vocalDeEsserBandpassNode.frequency, p.deEsserHz, now, 0.02);
+    this.safeSetTarget(this.vocalDeEsserNode.frequency, p.deEsserHz, now, 0.02);
+    this.safeSetTarget(this.vocalDeEsserNode.Q, p.deEsserQ, now, 0.02);
+
+    if (this.vocalWorkletReady && this.vocalWorkletNode) {
+      try {
+        this.vocalWorkletNode.port.postMessage({
+          enabled: true,
+          gateOpenThresholdDb: p.gateOpenThresholdDb,
+          gateCloseThresholdDb: p.gateCloseThresholdDb,
+          expanderRatio: p.expanderRatio,
+          gateFloorDb: p.gateFloorDb,
+          gateAttackSec: p.gateAttackSec,
+          gateHoldSec: p.gateHoldSec,
+          gateReleaseSec: p.gateReleaseSec,
+          deEsserHz: p.deEsserHz,
+          deEsserQ: p.deEsserQ,
+          deEsserThresholdDb: p.deEsserThresholdDb,
+          deEsserRatio: p.deEsserRatio,
+          deEsserMaxReductionDb: p.deEsserMaxReductionDb,
+          deEsserAttackSec: p.deEsserAttackSec,
+          deEsserReleaseSec: p.deEsserReleaseSec,
+        });
+      } catch {
+        // ignore
+      }
+      this.stopVocalGateMonitor();
+    } else {
+      this.ensureVocalWorkletLoaded();
+      this.startVocalGateMonitorIfNeeded();
+    }
+
+    // 5. Presence & Silky Air Sculpt
     this.safeSetTarget(this.vocalPresenceNode.frequency, p.presenceHz, now, 0.02);
     this.safeSetTarget(this.vocalPresenceNode.Q, p.presenceQ, now, 0.02);
     this.safeSetTarget(this.vocalPresenceNode.gain, p.presenceDb, now, 0.02);
 
-    this.safeSetTarget(this.vocalDeEsserNode.frequency, p.deEsserHz, now, 0.02);
-    this.safeSetTarget(this.vocalDeEsserNode.Q, p.deEsserQ, now, 0.02);
-    this.safeSetTarget(this.vocalDeEsserNode.gain, p.deEsserDb, now, 0.02);
+    this.safeSetTarget(this.vocalAirShelfNode.frequency, p.airShelfHz, now, 0.02);
+    this.safeSetTarget(this.vocalAirShelfNode.gain, p.airShelfDb, now, 0.02);
 
+    // 6. Opto-Style Leveling Compressor
+    this.safeSetTarget(this.vocalLevelerNode.threshold, p.levelerThresholdDb, now, 0.02);
+    this.safeSetTarget(this.vocalLevelerNode.knee, p.levelerKnee, now, 0.02);
+    this.safeSetTarget(this.vocalLevelerNode.ratio, p.levelerRatio, now, 0.02);
+    this.safeSetTarget(this.vocalLevelerNode.attack, p.levelerAttackSec, now, 0.02);
+    this.safeSetTarget(this.vocalLevelerNode.release, p.levelerReleaseSec, now, 0.02);
+
+    // 7. Loudness-Matched Makeup + Soft Ceiling Safety Limiter
+    this.safeSetTarget(this.vocalMakeupGainNode.gain, p.makeupGainLinear, now, 0.02);
     this.safeSetTarget(this.vocalLimiterNode.threshold, p.limiterThresholdDb, now, 0.02);
     this.safeSetTarget(this.vocalLimiterNode.knee, p.limiterKnee, now, 0.02);
     this.safeSetTarget(this.vocalLimiterNode.ratio, p.limiterRatio, now, 0.02);
+    this.safeSetTarget(this.vocalLimiterNode.attack, p.limiterAttackSec, now, 0.02);
+    this.safeSetTarget(this.vocalLimiterNode.release, p.limiterReleaseSec, now, 0.02);
 
-    if (this.stemsActive) {
-      this.startVocalGateMonitorIfNeeded();
-    }
+    // Smooth click-free crossfade into processed chain
+    this.safeSetTarget(this.vocalCleanerBypassGain.gain, 0, now, 0.018);
+    this.safeSetTarget(this.vocalCleanerWetGain.gain, 1, now, 0.018);
   }
 
   public setVocalCleanerConfig(config: VocalCleanerConfig): void {
-    this.vocalCleaner = { ...config };
+    this.vocalCleaner = {
+      ...config,
+      fineTune: config.fineTune ? { ...config.fineTune } : undefined,
+    };
+    this.applyVocalCleanerToNodes();
+  }
+
+  public setVocalCleanerAbBypass(bypass: boolean): void {
+    const next = Boolean(bypass);
+    if (this.vocalCleanerAbBypass === next) return;
+    this.vocalCleanerAbBypass = next;
     this.applyVocalCleanerToNodes();
   }
 
   public getVocalCleanerConfig(): VocalCleanerConfig {
-    return { ...this.vocalCleaner };
+    return {
+      ...this.vocalCleaner,
+      fineTune: this.vocalCleaner.fineTune ? { ...this.vocalCleaner.fineTune } : undefined,
+    };
   }
 
   private applyLoudnessNormToNode(): void {
@@ -1522,6 +1779,7 @@ class AudioEngineImpl {
     if (this.stemsActive && !this.stemSwapInFlight && this.stemBusGain) {
       this.safeSetTarget(this.stemBusGain.gain, 1, now, 0.015);
     }
+    this.applyVocalCleanerToNodes();
   }
 
   public isStemsActive(): boolean {
@@ -2693,6 +2951,19 @@ class AudioEngineImpl {
     this.disableStems(true);
     this.unloadDeck(this.deckA);
     this.unloadDeck(this.deckB);
+
+    this.stopVocalGateMonitor();
+    if (this.vocalWorkletNode) {
+      try {
+        this.vocalWorkletNode.port.postMessage({ enabled: false });
+        this.vocalWorkletNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.vocalWorkletNode = null;
+      this.vocalWorkletReady = false;
+      this.vocalWorkletLoading = false;
+    }
 
     if (this.convolverNode) {
       try {

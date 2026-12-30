@@ -28,7 +28,9 @@
 │                                     # grail-arena, home-hub, library, mashup-studio, stats-xp, tape-deck,
 │                                     # tape-deck-studio, tracker-timeline, vault-map, vaultle-games
 ├── public/
-│   └── icon.svg                      # Web favicon referenced by index.html (./icon.svg) and copied into dist/
+│   ├── icon.svg                      # Web favicon referenced by index.html (./icon.svg) and copied into dist/
+│   └── worklets/
+│       └── clean-vocals-processor.js # Allocation-free AudioWorkletProcessor (hysteretic expander + split-band de-esser)
 ├── scripts/
 │   ├── build-electron.mjs            # esbuild bundler for dist-electron/main.mjs & preload.cjs
 │   └── generate-icon.mjs             # Procedural PNG/SVG app icon generator
@@ -86,10 +88,10 @@
 - `src/index.css` — Tailwind CSS v4 entry (`@import "tailwindcss";`), base theme CSS custom properties, scrollbar styling, and Liquid Glass utility classes.
 
 ### Audio Engine, DSP, Loudness, Export & Vocal Cleaner
-- `src/audio/AudioEngine.ts` — `audioEngine`, `EQ_FREQUENCIES`, `EQ_PRESETS` (6), `TRANSITION_STYLES` (6); dual-deck Web Audio playback graph (`latencyHint: 'playback'`) with dynamic true-bypass 10-band EQ/Lo-Fi/Reverb/8D LFO stages, bypass-safe preamp/headroom, unity-gain soft-knee peak ceiling (`WaveShaperNode`), click-free transport envelopes (`loadAndPlay`, `play`, `pause`, `seek`, `stop`), equal-power crossfades, phase-locked dual-stem playback, single-owner `AudioContext.setSinkId` routing, PipeWire `statechange` recovery, and `dispose()` teardown.
+- `src/audio/AudioEngine.ts` — `audioEngine`, `EQ_FREQUENCIES`, `EQ_PRESETS` (6), `TRANSITION_STYLES` (6); dual-deck Web Audio playback graph (`latencyHint: 'playback'`) with dynamic true-bypass 10-band EQ/Lo-Fi/Reverb/8D LFO stages, studio-ordered Clean Vocals chain (AudioWorklet + Web Audio fallback, `Hold A/B` bypass, `vocals_dry` compensation), bypass-safe preamp/headroom, unity-gain soft-knee peak ceiling (`WaveShaperNode`), click-free transport envelopes, equal-power crossfades, phase-locked dual-stem playback, single-owner `AudioContext.setSinkId` routing, PipeWire `statechange` recovery, and `dispose()` teardown.
 - `src/audio/audioPipelineUtils.ts` — `sanitizeLoudnessGainDb`, `computeLoudnessGainLinear`, `isEqFlatOrBypassed`, `computeEffectivePreampDb`, `computeEffectivePreampLinear`, `createSoftCeilingCurve`, `normalizeSinkId`, `resolveTargetSinkId`, `shouldApplySinkSwitch`, `createDeviceSignature`; pure, unit-tested DSP headroom, soft ceiling, ReplayGain safety, and PipeWire sink routing helpers.
 - `src/audio/ReverbSynthesizer.ts` — `getSyntheticImpulseResponse`, `clearImpulseCache`; procedural stereo convolution reverb IR generator with cache.
-- `src/audio/vocalCleanerDsp.ts` — `VocalCleanerDspParams`, `getVocalCleanerParams`; pure DSP parameter profiles (`light` / `studio` / `ultra`) for the isolated vocal bus (HPF, bleed notch, presence, de-esser, gate, limiter).
+- `src/audio/vocalCleanerDsp.ts` — `VocalCleanerDspParams`, `getVocalCleanerParams`, `sanitizeVocalCleanerFineTune`, `shouldEngageVocalCleaner`, `stepDownwardExpander`, `processDownwardExpanderBuffer`, `processSplitBandDeEsserBuffer`; pure studio DSP profiles (`light` / `studio` / `ultra`) with `vocals_dry` compensation, Fine-Tune offsets, hysteretic downward expander, split-band dynamic de-esser, opto leveler, and loudness-matched makeup gain.
 - `src/audio/silenceTrimmer.ts` — `SILENCE_THRESHOLD_DB` (`-55`), `MIN_SILENCE_MS` (`1500`), `SilenceTrimStateMachine`; leading/trailing silence auto-skip state machine.
 - `src/audio/bpmKeyAnalyzer.ts` — `downsampleMono`, `detectBpmFromPcm`, `detectKeyFromPcm`, `analyzeAudioTrackBpmAndKey`; offline PCM onset-autocorrelation BPM detector + Goertzel chromagram / Krumhansl-Schmuckler musical key detector.
 - `src/audio/wavExporter.ts` — `encodePcmChannelsToWav`, `encodeAudioBufferToWav`, `renderTrackMixToWav`; offline `OfflineAudioContext` mix/stem renderer with active DSP chain to WAV bytes (transcoded by Electron `ffmpeg` to FLAC or 320 kbps MP3).
@@ -106,7 +108,7 @@
 - `src/stores/useStemsStore.ts` — `useStemsStore`, `formatPerformanceModeLabel` (`studio` → `Studio Max`, `balanced` → `Balanced`, `fast` → `Fast`), `formatVocalCleanerLevelLabel`; renderer state for AI Stems setup, active separation/de-reverb jobs, sequential batch queue with execution diagnostics, cached stem versions, vocal volume, live Vocal Cleaner DSP toggles, and `.zip` stem pack export (`exportTrackStemZip`, `exportingZipTrackId`).
 - `src/components/AiStemsSettingsPanel.tsx` — `AiStemsSettingsPanel`; one-click engine setup, model downloader, GPU/CPU status with explicit CPU fallback diagnostics & last-run metrics, performance mode, and stem cache size cap UI inside Settings.
 - `src/components/StemsVaultView.tsx` — `StemsVaultView`; dedicated view listing disk-cached stems, cached modes, De-Reverb status, freed-space deletion, CPU fallback indicators, `ZIP Pack` export, and batch separation queue.
-- `src/components/VocalIsolatorControl.tsx` — `VocalIsolatorControl`; Player Bar / Karaoke stem mode switcher (`Full Mix` / `Acapella` / `Instrumental`), 0–100% vocal fader, live progress with CPU fallback notices, Vocal Cleaner DSP controls, and single-stem + `ZIP Pack` export buttons.
+- `src/components/VocalIsolatorControl.tsx` — `VocalIsolatorControl`; Player Bar / Karaoke stem mode switcher (`Full Mix` / `Acapella` / `Instrumental`), 0–100% vocal fader, live progress with CPU fallback notices, Clean Vocals DSP controls (`Dry-tuned` badge, `Hold A/B` compare, collapsible `Fine Tune ▾`), and single-stem + `ZIP Pack` export buttons.
 
 ### Mashup Studio, Clip Maker & 999 Tape Deck
 - `src/audio/MashupEngine.ts` — `MashupEngine`, `DEFAULT_MASHUP_PARAMS`; dual-deck real-time vocal + instrumental Web Audio mixer with pitch/BPM sync, offset alignment, crossfader, and offline rendering.
@@ -139,9 +141,10 @@
 - `src/components/GeniusDrawer.tsx` — `GeniusDrawer`; Genius song annotations & lore drawer.
 
 ### Ambient Lab, Radio, Themes & Visualizers
-- `src/audio/AmbientSoundscapeEngine.ts` — `ambientSoundscapeEngine`; procedural 6-channel Web Audio soundscape synthesizer (`midnight-rain`, `vinyl-crackle`, `highway-cabin`, `tape-hiss`, `fireplace`, `city-hum`).
-- `src/stores/useAmbientStore.ts` — `AMBIENT_CHANNEL_META`, `AMBIENT_PRESETS`, `useAmbientStore`; in-memory ambient channel levels, presets, and active toggle state.
-- `src/components/AmbientLabModal.tsx` — `AmbientLabModal`; full multi-channel mixer & preset selector for Ambient Soundscape Lab.
+- `src/audio/ambientPresets.ts` — `AMBIENT_CHANNEL_META` (10), `AMBIENT_PRESETS` (10), `computeAmbientMasterGain`, `computeAmbientChannelGain`, `computeAmbientEffectiveRms`, `computeAmbientStackOutputPeakLinear`, `computeAmbientEventIntervalMs`, `sanitizeCustomAmbientPreset`, `migrateAmbientPersistedState`; calibrated gain staging, preset definitions, custom preset validation, and 6→10-channel persistence migration.
+- `src/audio/AmbientSoundscapeEngine.ts` — `AmbientEventScheduler`, `ambientSoundscapeEngine`; calibrated procedural 10-channel stereo Web Audio soundscape synthesizer (`midnight-rain`, `vinyl-crackle`, `highway-cabin`, `tape-hiss`, `fireplace`, `city-hum`, `distant-thunder`, `night-waves`, `wind-trees`, `cassette-flutter`) with evolving micro-events, `ConvolverNode` stereo Space reverb, `Mix Pocket` EQ, `+6 dB` boost, soft bus limiter (`<= -1 dBFS`), and live RMS/pulse metering.
+- `src/stores/useAmbientStore.ts` — `AMBIENT_CHANNEL_META`, `AMBIENT_PRESETS`, `useAmbientStore`; persisted (`settings.ambientLab`) 10-channel levels, mute/solo, `Activity`/`Space`/`Mix Pocket`/`+6 dB` boost, `Play while paused`, curated + custom preset CRUD, and Thunder `Crack` trigger.
+- `src/components/AmbientLabModal.tsx` — `AmbientLabModal`; full 10-channel stereo mixer with live bus RMS meter, curated + custom preset save/delete, Solo/Mute/pan badges, live event pulse bars, and Thunder `Crack` audition.
 - `src/stores/useRadioStore.ts` — `useRadioStore`; custom user radio stations persisted to `radios` store.
 - `src/components/RadioView.tsx` — `RadioView`; Era & Mood smart radio stations launcher and custom station manager.
 - `src/components/CustomRadioModal.tsx` — `CustomRadioModal`; custom Era/Mood/BPM/Tag radio builder.

@@ -251,6 +251,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
           enabled: profile.vocalCleaner.enabled,
           level: profile.vocalCleaner.level,
           useAiDereverb: profile.vocalCleaner.useAiDereverb,
+          ...(profile.vocalCleaner.fineTune ? { fineTune: profile.vocalCleaner.fineTune } : {}),
         });
       }
       return;

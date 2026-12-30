@@ -21,6 +21,7 @@ import { useMprisSync } from './hooks/useMprisSync';
 import { configurePeriodicGc, scheduleIdleGc } from './utils/memoryManager';
 import { audioEngine } from './audio/AudioEngine';
 import { ambientSoundscapeEngine } from './audio/AmbientSoundscapeEngine';
+import { useAmbientStore } from './stores/useAmbientStore';
 import { gameAudioController } from './audio/GameAudioController';
 import { previewAudioController } from './audio/PreviewAudioController';
 import { createDeviceSignature, resolveTargetSinkId } from './audio/audioPipelineUtils';
@@ -236,6 +237,7 @@ const MainWorkspace: React.FC = () => {
       usePlayerStore.getState().hydrateAudioPrefs(),
       useEqStore.getState().hydrate(),
       useStemsStore.getState().hydrate(),
+      useAmbientStore.getState().hydrate(),
       usePinsStore.getState().hydrate(),
       useShortcutsStore.getState().hydrate(),
     ]).then(() => {

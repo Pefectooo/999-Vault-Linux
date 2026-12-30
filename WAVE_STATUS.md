@@ -19,9 +19,16 @@
 
 ---
 
-## Wave 2 of 3 — PLANNED
-- `Clean Vocals` DSP chain overhaul.
-- `Ambient Lab` volume, richness, and preset expansion.
+## Wave 2 of 3 — COMPLETED
+- **Verified**: `npm run typecheck` (0 errors across renderer + electron), `npm test` (161/161 passed), `npm run build` (clean `dist-electron/` + `dist/` incl. `dist/worklets/clean-vocals-processor.js`), hygiene audit (`HYGIENE_AUDIT_CLEAN`).
+- **Scope**:
+  1. **`Clean Vocals` Studio DSP Overhaul** ([`public/worklets/clean-vocals-processor.js`](public/worklets/clean-vocals-processor.js), [`src/audio/vocalCleanerDsp.ts`](src/audio/vocalCleanerDsp.ts), [`src/audio/AudioEngine.ts`](src/audio/AudioEngine.ts), [`src/audio/wavExporter.ts`](src/audio/wavExporter.ts), [`src/audio/MashupEngine.ts`](src/audio/MashupEngine.ts), [`src/audio/clipRenderer.ts`](src/audio/clipRenderer.ts), [`src/stores/useStemsStore.ts`](src/stores/useStemsStore.ts), [`src/stores/usePlayerStore.ts`](src/stores/usePlayerStore.ts), [`src/components/VocalIsolatorControl.tsx`](src/components/VocalIsolatorControl.tsx)):
+     - Rebuilt signal chain to studio order (`HPF 70/90/115 Hz` → `De-Mud 260–300 Hz` → `Hysteretic Downward Expander` → `Split-Band Dynamic De-Esser 5.2–8.5 kHz` → `Presence + Silky Air Shelf` → `Opto Leveler` → `Loudness-Matched Makeup` → `Soft Ceiling Limiter -1.5 dB`).
+     - Added allocation-free `AudioWorkletProcessor` with automatic Web Audio envelope-follower + bandpass-sidechain fallback, click-free true-bypass routing (`Off`, `Hold A/B`, `Full Mix`, `Instrumental`), automatic `vocals_dry.flac` compensation (`Dry-tuned` pill), and collapsible `Fine Tune ▾` accordion persisted in `settings`.
+  2. **`Ambient Lab` Calibrated Gain, Richness & 10-Channel/10-Preset Expansion** ([`src/audio/ambientPresets.ts`](src/audio/ambientPresets.ts), [`src/audio/AmbientSoundscapeEngine.ts`](src/audio/AmbientSoundscapeEngine.ts), [`src/stores/useAmbientStore.ts`](src/stores/useAmbientStore.ts), [`src/components/HomeDailyAndAmbientBento.tsx`](src/components/HomeDailyAndAmbientBento.tsx), [`src/components/AmbientLabModal.tsx`](src/components/AmbientLabModal.tsx), [`src/App.tsx`](src/App.tsx)):
+     - Recalibrated RMS-normalized stereo noise beds + filter-insertion compensation + perceptual Master taper (`+20.3 dB` louder at `48%` Master / `68%` Rain; `-19.5 dBFS` at default `60%` Master) with `-2.0 dB` bus soft limiter & `<= -1.0 dBFS` WaveShaper ceiling.
+     - Expanded `6` → `10` stereo channels (preserving all 6 original IDs) and `5` → `10` curated presets (preserving all 5 original IDs) + persisted custom preset save/delete (`settings.ambientLab`), leak-proof `AmbientEventScheduler` with organic stereo micro-events, live bus RMS meter, channel Solo/Mute/pan indicators, `Activity`, `Space` (`ConvolverNode` room reverb), `Mix Pocket` EQ, `+6 dB Boost`, `Play while paused`, and `Crack` thunder audition button.
+- **Wave 1 & VelocityCut Compatibility Contract**: Preserved untouched (`294` Trophy Room achievements, `VAULT_RANKS`, Fullscreen Karaoke layout, `stemZipExporter.ts`, `vault-db.json` library schema, and read-only `~/.cache/999-vault/stems/` files).
 
 ---
 

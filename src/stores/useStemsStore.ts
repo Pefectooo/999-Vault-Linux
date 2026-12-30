@@ -1,5 +1,10 @@
 import { create } from 'zustand';
 import { audioEngine } from '../audio/AudioEngine';
+import {
+  DEFAULT_VOCAL_CLEANER_FINE_TUNE,
+  isDefaultFineTune,
+  sanitizeVocalCleanerFineTune,
+} from '../audio/vocalCleanerDsp';
 import { renderTrackMixToWav } from '../audio/wavExporter';
 import { vaultApi } from '../utils/vaultBridge';
 import { useEqStore } from './useEqStore';
@@ -18,6 +23,7 @@ import type {
   StemsSetupProgress,
   StemZipExportResult,
   VocalCleanerConfig,
+  VocalCleanerFineTune,
   VocalCleanerLevel,
 } from '../types';
 
@@ -119,6 +125,9 @@ interface StemsState {
   deleteCacheEntry: (trackHash: string) => Promise<boolean>;
 
   setVocalCleaner: (patch: Partial<VocalCleanerConfig>) => Promise<void>;
+  setVocalCleanerFineTune: (patch: Partial<VocalCleanerFineTune>) => Promise<void>;
+  resetVocalCleanerFineTune: () => Promise<void>;
+  setVocalCleanerAbBypass: (bypass: boolean) => void;
   toggleVocalCleaner: () => Promise<void>;
   cycleVocalCleanerLevel: () => Promise<void>;
   dereverbTrack: (
@@ -367,6 +376,9 @@ export const useStemsStore = create<StemsState>((set, get) => {
       try {
         const saved = await vaultApi.storage.read<{ vocalCleaner?: Partial<VocalCleanerConfig> }>('settings', {});
         if (saved.vocalCleaner) {
+          const cleanFineTune = saved.vocalCleaner.fineTune
+            ? sanitizeVocalCleanerFineTune(saved.vocalCleaner.fineTune)
+            : undefined;
           const merged: VocalCleanerConfig = {
             enabled: Boolean(saved.vocalCleaner.enabled),
             level:
@@ -376,6 +388,7 @@ export const useStemsStore = create<StemsState>((set, get) => {
                 ? saved.vocalCleaner.level
                 : 'studio',
             useAiDereverb: Boolean(saved.vocalCleaner.useAiDereverb),
+            ...(cleanFineTune && !isDefaultFineTune(cleanFineTune) ? { fineTune: cleanFineTune } : {}),
           };
           audioEngine.setVocalCleanerConfig(merged);
           set({ vocalCleaner: merged });
@@ -523,7 +536,18 @@ export const useStemsStore = create<StemsState>((set, get) => {
 
     setVocalCleaner: async (patch) => {
       const prev = get().vocalCleaner;
-      const next: VocalCleanerConfig = { ...prev, ...patch };
+      const mergedFineTune =
+        patch.fineTune !== undefined
+          ? sanitizeVocalCleanerFineTune(patch.fineTune)
+          : prev.fineTune
+            ? sanitizeVocalCleanerFineTune(prev.fineTune)
+            : undefined;
+      const next: VocalCleanerConfig = {
+        enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : prev.enabled,
+        level: patch.level ?? prev.level,
+        useAiDereverb: patch.useAiDereverb !== undefined ? Boolean(patch.useAiDereverb) : prev.useAiDereverb,
+        ...(mergedFineTune && !isDefaultFineTune(mergedFineTune) ? { fineTune: mergedFineTune } : {}),
+      };
       audioEngine.setVocalCleanerConfig(next);
       set({ vocalCleaner: next });
       void persistVocalCleanerPrefs(next);
@@ -549,6 +573,20 @@ export const useStemsStore = create<StemsState>((set, get) => {
       }
     },
 
+    setVocalCleanerFineTune: async (patch) => {
+      const prevFt = sanitizeVocalCleanerFineTune(get().vocalCleaner.fineTune);
+      const nextFt = sanitizeVocalCleanerFineTune({ ...prevFt, ...patch });
+      await get().setVocalCleaner({ fineTune: nextFt });
+    },
+
+    resetVocalCleanerFineTune: async () => {
+      await get().setVocalCleaner({ fineTune: { ...DEFAULT_VOCAL_CLEANER_FINE_TUNE } });
+    },
+
+    setVocalCleanerAbBypass: (bypass) => {
+      audioEngine.setVocalCleanerAbBypass(bypass);
+    },
+
     toggleVocalCleaner: async () => {
       const nextEnabled = !get().vocalCleaner.enabled;
       await get().setVocalCleaner({ enabled: nextEnabled });
@@ -558,7 +596,7 @@ export const useStemsStore = create<StemsState>((set, get) => {
           nextEnabled
             ? `Vocal Cleaner: ${formatVocalCleanerLevelLabel(get().vocalCleaner.level)}`
             : 'Vocal Cleaner: Off',
-          nextEnabled ? 'HPF · Bleed Notch · De-Esser · Soft Gate · Limiter' : 'Raw RoFormer vocals',
+          nextEnabled ? 'HPF · De-Mud · Expander · Dynamic De-Ess · Leveler' : 'Raw RoFormer vocals',
           'info'
         );
     },

@@ -1023,10 +1023,22 @@ export type StemPerformanceMode = 'fast' | 'balanced' | 'studio';
 export type VocalCleanerLevel = 'light' | 'studio' | 'ultra';
 export type AudioExportFormat = 'wav' | 'flac' | 'mp3';
 
+export interface VocalCleanerFineTune {
+  /** -1 (gentler) .. +1 (tighter noise/bleed cleanup) */
+  tightness: number;
+  /** -1 (lighter) .. +1 (stronger dynamic sibilance control) */
+  deEss: number;
+  /** -1 (warmer/darker) .. +1 (airier/silkier top end) */
+  warmthAir: number;
+  /** -1 (fuller body) .. +1 (crisper vocal presence) */
+  bodyPresence: number;
+}
+
 export interface VocalCleanerConfig {
   enabled: boolean;
   level: VocalCleanerLevel;
   useAiDereverb: boolean;
+  fineTune?: VocalCleanerFineTune;
 }
 
 export interface StemModelOption {
@@ -1455,7 +1467,11 @@ export type AmbientChannelId =
   | 'highway-cabin'
   | 'tape-hiss'
   | 'fireplace'
-  | 'city-hum';
+  | 'city-hum'
+  | 'distant-thunder'
+  | 'night-waves'
+  | 'wind-trees'
+  | 'cassette-flutter';
 
 export interface AmbientLayerState {
   id: AmbientChannelId;
@@ -1463,6 +1479,36 @@ export interface AmbientLayerState {
   subtitle: string;
   volume: number; // 0..1
   muted: boolean;
+  solo?: boolean;
+}
+
+export interface AmbientCustomPreset {
+  id: string;
+  name: string;
+  description: string;
+  tags: string;
+  accent: string;
+  masterVolume: number;
+  activity: number;
+  space: number;
+  mixPocket?: boolean;
+  loudnessBoost?: boolean;
+  volumes: Record<AmbientChannelId, number>;
+  isCustom: true;
+  createdAt: number;
+}
+
+export interface AmbientPersistedState {
+  masterVolume: number;
+  loudnessBoost: boolean;
+  activity: number;
+  space: number;
+  mixPocket: boolean;
+  autoPauseWithMusic: boolean;
+  activePresetId: string | null;
+  volumes: Partial<Record<AmbientChannelId, number>>;
+  muted: Partial<Record<AmbientChannelId, boolean>>;
+  customPresets: AmbientCustomPreset[];
 }
 
 export interface XpProfileData {

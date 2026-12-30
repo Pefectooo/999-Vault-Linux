@@ -3,9 +3,13 @@ import type {
   SlowedReverbConfig,
   StudioFxConfig,
   VocalCleanerConfig,
-  VocalCleanerLevel,
 } from '../types';
-import { getVocalCleanerParams } from './vocalCleanerDsp';
+import {
+  createDownwardExpanderState,
+  getVocalCleanerParams,
+  stepDownwardExpander,
+  type VocalCleanerDspParams,
+} from './vocalCleanerDsp';
 import { getSyntheticImpulseResponse } from './ReverbSynthesizer';
 
 const EQ_FREQUENCIES = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;
@@ -84,28 +88,23 @@ function createSoftSaturationCurve(amount: number): Float32Array<ArrayBuffer> {
 }
 
 /**
- * Computes a smoothed soft-knee vocal gate gain envelope curve from decoded vocal PCM,
- * matching the live AudioEngine soft-floor bleed/reverb suppressor for offline WAV/FLAC export.
+ * Computes a smoothed hysteretic downward-expander gain envelope curve from decoded vocal PCM,
+ * matching the live AudioEngine Clean Vocals expander for offline WAV/FLAC export.
  */
 function buildOfflineVocalGateCurve(
   vocalBuffer: AudioBuffer,
-  level: VocalCleanerLevel,
+  params: VocalCleanerDspParams,
   playbackRate: number
 ): Float32Array<ArrayBuffer> {
-  const p = getVocalCleanerParams(level);
   const sr = vocalBuffer.sampleRate || 44100;
   const ch0 = vocalBuffer.getChannelData(0);
   const ch1 = vocalBuffer.numberOfChannels > 1 ? vocalBuffer.getChannelData(1) : ch0;
-  const hopSamples = Math.max(128, Math.round(sr * 0.015)); // 15ms frames
+  const hopSamples = Math.max(128, Math.round(sr * 0.01)); // 10ms frames
   const frameCount = Math.max(2, Math.ceil(vocalBuffer.length / hopSamples));
   const curve = new Float32Array(new ArrayBuffer(frameCount * 4));
-
   const dt = (hopSamples / sr) / Math.max(0.25, playbackRate);
-  const attackAlpha = 1 - Math.exp(-dt / Math.max(0.002, p.gateAttackSec));
-  const releaseAlpha = 1 - Math.exp(-dt / Math.max(0.02, p.gateReleaseSec));
-  const kneeWidthDb = 8;
+  const state = createDownwardExpanderState(0);
 
-  let envGain = p.gateFloorGain;
   for (let f = 0; f < frameCount; f++) {
     const start = f * hopSamples;
     const end = Math.min(vocalBuffer.length, start + hopSamples);
@@ -116,21 +115,8 @@ function buildOfflineVocalGateCurve(
       sumSq += mono * mono;
     }
     const rms = Math.sqrt(sumSq / count);
-    const rmsDb = rms <= 0.00001 ? -100 : 20 * Math.log10(rms);
-
-    let target: number;
-    if (rmsDb >= p.gateThresholdDb) {
-      target = 1.0;
-    } else if (rmsDb <= p.gateThresholdDb - kneeWidthDb) {
-      target = p.gateFloorGain;
-    } else {
-      const ratio = (rmsDb - (p.gateThresholdDb - kneeWidthDb)) / kneeWidthDb;
-      target = p.gateFloorGain + (1 - p.gateFloorGain) * (ratio * ratio);
-    }
-
-    const alpha = target > envGain ? attackAlpha : releaseAlpha;
-    envGain += (target - envGain) * alpha;
-    curve[f] = Math.max(0.001, Math.min(1, envGain));
+    const g = stepDownwardExpander(state, rms, dt, params);
+    curve[f] = Math.max(0.001, Math.min(1, g));
   }
   return curve;
 }
@@ -256,12 +242,23 @@ export async function renderTrackMixToWav(options: OfflineMixExportOptions): Pro
 
       // Bake Studio Vocal Polish DSP strictly on the isolated vocal stem
       if (vocalCleaner?.enabled) {
-        const p = getVocalCleanerParams(vocalCleaner.level);
+        const isDryStem = Boolean(
+          vocalCleaner.useAiDereverb || (stemVocalsUrl && stemVocalsUrl.toLowerCase().includes('vocals_dry'))
+        );
+        const p = getVocalCleanerParams(vocalCleaner.level, {
+          fineTune: vocalCleaner.fineTune,
+          isDryStem,
+        });
 
         const hpf = offline.createBiquadFilter();
         hpf.type = 'highpass';
         hpf.frequency.value = p.hpfHz;
-        hpf.Q.value = 0.707;
+        hpf.Q.value = p.hpfQ;
+
+        const hpf2 = offline.createBiquadFilter();
+        hpf2.type = 'highpass';
+        hpf2.frequency.value = p.hpfStages === 2 ? p.hpfHz : 10;
+        hpf2.Q.value = p.hpfQ;
 
         const bleedNotch = offline.createBiquadFilter();
         bleedNotch.type = 'peaking';
@@ -269,36 +266,56 @@ export async function renderTrackMixToWav(options: OfflineMixExportOptions): Pro
         bleedNotch.Q.value = p.bleedNotchQ;
         bleedNotch.gain.value = p.bleedNotchDb;
 
+        const gateGain = offline.createGain();
+        const gateCurve = buildOfflineVocalGateCurve(vocalsDecoded, p, effectiveRate);
+        const gateDur = Math.max(0.05, vocalsDecoded.duration / effectiveRate);
+        gateGain.gain.setValueCurveAtTime(gateCurve, 0, gateDur);
+
+        const deEsser = offline.createBiquadFilter();
+        deEsser.type = 'peaking';
+        deEsser.frequency.value = p.deEsserHz;
+        deEsser.Q.value = p.deEsserQ;
+        // Gentle offline static sibilance trim (35% of dynamic peak) so non-sibilants remain silky
+        deEsser.gain.value = p.deEsserMaxReductionDb * 0.35;
+
         const presence = offline.createBiquadFilter();
         presence.type = 'peaking';
         presence.frequency.value = p.presenceHz;
         presence.Q.value = p.presenceQ;
         presence.gain.value = p.presenceDb;
 
-        const deEsser = offline.createBiquadFilter();
-        deEsser.type = 'peaking';
-        deEsser.frequency.value = p.deEsserHz;
-        deEsser.Q.value = p.deEsserQ;
-        deEsser.gain.value = p.deEsserDb;
+        const airShelf = offline.createBiquadFilter();
+        airShelf.type = 'highshelf';
+        airShelf.frequency.value = p.airShelfHz;
+        airShelf.gain.value = p.airShelfDb;
 
-        const gateGain = offline.createGain();
-        const gateCurve = buildOfflineVocalGateCurve(vocalsDecoded, vocalCleaner.level, effectiveRate);
-        const gateDur = Math.max(0.05, vocalsDecoded.duration / effectiveRate);
-        gateGain.gain.setValueCurveAtTime(gateCurve, 0, gateDur);
+        const vLeveler = offline.createDynamicsCompressor();
+        vLeveler.threshold.value = p.levelerThresholdDb;
+        vLeveler.knee.value = p.levelerKnee;
+        vLeveler.ratio.value = p.levelerRatio;
+        vLeveler.attack.value = p.levelerAttackSec;
+        vLeveler.release.value = p.levelerReleaseSec;
+
+        const vMakeup = offline.createGain();
+        vMakeup.gain.value = p.makeupGainLinear;
 
         const vLimiter = offline.createDynamicsCompressor();
         vLimiter.threshold.value = p.limiterThresholdDb;
         vLimiter.knee.value = p.limiterKnee;
         vLimiter.ratio.value = p.limiterRatio;
-        vLimiter.attack.value = 0.002;
-        vLimiter.release.value = 0.08;
+        vLimiter.attack.value = p.limiterAttackSec;
+        vLimiter.release.value = p.limiterReleaseSec;
 
         vTail.connect(hpf);
-        hpf.connect(bleedNotch);
-        bleedNotch.connect(presence);
-        presence.connect(deEsser);
-        deEsser.connect(gateGain);
-        gateGain.connect(vLimiter);
+        hpf.connect(hpf2);
+        hpf2.connect(bleedNotch);
+        bleedNotch.connect(gateGain);
+        gateGain.connect(deEsser);
+        deEsser.connect(presence);
+        presence.connect(airShelf);
+        airShelf.connect(vLeveler);
+        vLeveler.connect(vMakeup);
+        vMakeup.connect(vLimiter);
         vTail = vLimiter;
       }
 

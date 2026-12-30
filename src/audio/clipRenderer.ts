@@ -80,10 +80,14 @@ export async function renderClipToWav(options: RenderClipOptions): Promise<Uint8
   let tail: AudioNode = src;
 
   if (vocalCleaner?.enabled) {
-    const p = getVocalCleanerParams(vocalCleaner.level);
+    const p = getVocalCleanerParams(vocalCleaner.level, {
+      fineTune: vocalCleaner.fineTune,
+      isDryStem: vocalCleaner.useAiDereverb,
+    });
     const hpf = offline.createBiquadFilter();
     hpf.type = 'highpass';
     hpf.frequency.value = p.hpfHz;
+    hpf.Q.value = p.hpfQ;
 
     const bleed = offline.createBiquadFilter();
     bleed.type = 'peaking';
@@ -91,23 +95,33 @@ export async function renderClipToWav(options: RenderClipOptions): Promise<Uint8
     bleed.Q.value = p.bleedNotchQ;
     bleed.gain.value = p.bleedNotchDb;
 
+    const deEsser = offline.createBiquadFilter();
+    deEsser.type = 'peaking';
+    deEsser.frequency.value = p.deEsserHz;
+    deEsser.Q.value = p.deEsserQ;
+    deEsser.gain.value = p.deEsserMaxReductionDb * 0.35;
+
     const presence = offline.createBiquadFilter();
     presence.type = 'peaking';
     presence.frequency.value = p.presenceHz;
     presence.Q.value = p.presenceQ;
     presence.gain.value = p.presenceDb;
 
-    const deEsser = offline.createBiquadFilter();
-    deEsser.type = 'peaking';
-    deEsser.frequency.value = p.deEsserHz;
-    deEsser.Q.value = p.deEsserQ;
-    deEsser.gain.value = p.deEsserDb;
+    const airShelf = offline.createBiquadFilter();
+    airShelf.type = 'highshelf';
+    airShelf.frequency.value = p.airShelfHz;
+    airShelf.gain.value = p.airShelfDb;
+
+    const makeup = offline.createGain();
+    makeup.gain.value = p.makeupGainLinear;
 
     tail.connect(hpf);
     hpf.connect(bleed);
-    bleed.connect(presence);
-    presence.connect(deEsser);
-    tail = deEsser;
+    bleed.connect(deEsser);
+    deEsser.connect(presence);
+    presence.connect(airShelf);
+    airShelf.connect(makeup);
+    tail = makeup;
   }
 
   const fadeGain = offline.createGain();
