@@ -1154,12 +1154,16 @@ function registerIpcHandlers(): void {
         durationSec: payload.durationSec,
         aspect: payload.aspect,
         fps: payload.fps,
+        lineCount: payload.lineCount === 5 ? 5 : 3,
         assContent: payload.assContent,
         hasAssEvents,
+        hasLyrics: payload.hasLyrics,
+        hasMetadata: payload.hasMetadata,
         coverImagePath: resolvedCoverPath,
         showHeader: Boolean(payload.showHeader),
         showWaveform: Boolean(payload.showWaveform),
         accentHex: payload.waveformAccentHex,
+        fontFilePath: typeof payload.fontFilePath === 'string' ? payload.fontFilePath : null,
         preferVaapi: payload.preferVaapi !== false,
         onProgress: (progress) => {
           if (!event.sender.isDestroyed()) {

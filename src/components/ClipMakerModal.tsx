@@ -19,8 +19,10 @@ import { useLibraryStore } from '../stores/useLibraryStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useStemsStore } from '../stores/useStemsStore';
 import { useKaraokeStore } from '../stores/useKaraokeStore';
+import { useThemeStore } from '../stores/useThemeStore';
 import { vaultApi } from '../utils/vaultBridge';
-import { makeId } from '../utils/format';
+import { getEffectiveCoverUrl, makeId } from '../utils/format';
+import { extractPaletteFromImage } from '../utils/colorExtractor';
 import { clampClipRange, formatPreciseTime, parsePreciseTime } from '../audio/mashupMath';
 import {
   computeClipOutputDurationSec,
@@ -29,13 +31,16 @@ import {
   renderClipToWav,
 } from '../audio/clipRenderer';
 import { compileClipAssSubtitles } from '../audio/clipAssCompiler';
+import { resolveKaraokeVideoStyle } from '../audio/resolveKaraokeVideoStyle';
 import type {
+  AdaptivePalette,
   AudioExportFormat,
   CachedStemsResult,
   ClipExportFormat,
   ClipVideoAspect,
   ClipVideoCapabilities,
   ClipVideoFps,
+  ClipVideoLineCount,
   ClipVideoStylePreset,
 } from '../types';
 
@@ -51,28 +56,6 @@ interface ExportProgressState {
   encoder?: 'h264_vaapi' | 'libx264';
 }
 
-const FONT_PICK_ORDER = ['Inter', 'DejaVu Sans', 'Noto Sans', 'Liberation Sans', 'Ubuntu', 'Cantarell'];
-
-function pickInstalledKaraokeFont(preferred: string | undefined, installed: string[]): string {
-  const byLower = new Map<string, string>();
-  for (const f of installed) {
-    const key = f.toLowerCase();
-    if (!byLower.has(key)) byLower.set(key, f);
-  }
-  if (preferred) {
-    for (const part of preferred.split(',')) {
-      const clean = part.replace(/^['"]+|['"]+$/g, '').trim();
-      const hit = byLower.get(clean.toLowerCase());
-      if (hit) return hit;
-    }
-  }
-  for (const fb of FONT_PICK_ORDER) {
-    const hit = byLower.get(fb.toLowerCase());
-    if (hit) return hit;
-  }
-  return installed[0] ?? 'DejaVu Sans';
-}
-
 export const ClipMakerModal: React.FC = () => {
   const clipMaker = useUIStore((s) => s.clipMakerModal);
   const closeClipMaker = useUIStore((s) => s.closeClipMaker);
@@ -81,6 +64,7 @@ export const ClipMakerModal: React.FC = () => {
   const track = useLibraryStore((s) => s.tracks.find((t) => t.id === clipMaker.trackId) ?? null);
   const addCustomSnippet = useLibraryStore((s) => s.addCustomSnippet);
 
+  const currentTrackId = usePlayerStore((s) => s.currentTrackId);
   const loopA = usePlayerStore((s) => s.loopA);
   const loopB = usePlayerStore((s) => s.loopB);
   const mainPlaying = usePlayerStore((s) => s.isPlaying);
@@ -89,6 +73,8 @@ export const ClipMakerModal: React.FC = () => {
   const vocalCleaner = useStemsStore((s) => s.vocalCleaner);
   const selectedModel = useStemsStore((s) => s.status?.selectedModel);
   const karaokeConfig = useKaraokeStore();
+  const liveThemeAdaptivePalette = useThemeStore((s) => s.adaptivePalette);
+  const getEffectiveThemeTokens = useThemeStore((s) => s.getEffectiveTokens);
 
   const [sourceKind, setSourceKind] = useState<ClipSourceKind>('full');
   const [cachedStems, setCachedStems] = useState<CachedStemsResult | null>(null);
@@ -106,15 +92,17 @@ export const ClipMakerModal: React.FC = () => {
   const [exportFormat, setExportFormat] = useState<ClipExportFormat>('flac');
   const [clipTitle, setClipTitle] = useState('');
 
-  // Wave 3 MP4 Karaoke Video Settings
+  // Wave 3 / 3.1 MP4 Karaoke Video Settings
   const [videoAspect, setVideoAspect] = useState<ClipVideoAspect>('9:16');
   const [videoFps, setVideoFps] = useState<ClipVideoFps>(30);
+  const [videoLineCount, setVideoLineCount] = useState<ClipVideoLineCount>(3);
   const [videoStylePreset, setVideoStylePreset] = useState<ClipVideoStylePreset>('active');
   const [includeLyrics, setIncludeLyrics] = useState(true);
   const [showHeader, setShowHeader] = useState(true);
   const [showWaveform, setShowWaveform] = useState(true);
   const [rawLrc, setRawLrc] = useState<string | null>(null);
   const [videoCaps, setVideoCaps] = useState<ClipVideoCapabilities | null>(null);
+  const [trackAdaptivePalette, setTrackAdaptivePalette] = useState<AdaptivePalette | null>(null);
 
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewPos, setPreviewPos] = useState(0);
@@ -162,12 +150,31 @@ export const ClipMakerModal: React.FC = () => {
       .getVideoCapabilities()
       .then((caps) => setVideoCaps(caps))
       .catch(() => setVideoCaps(null));
+
+    // Extract the exact adaptive cover-art palette used by Fullscreen Karaoke for this track
+    let paletteActive = true;
+    const coverUrl = getEffectiveCoverUrl(track);
+    if (!coverUrl) {
+      setTrackAdaptivePalette(track.id === currentTrackId ? liveThemeAdaptivePalette : null);
+    } else {
+      if (track.id === currentTrackId) {
+        setTrackAdaptivePalette(liveThemeAdaptivePalette);
+      }
+      void extractPaletteFromImage(coverUrl).then((pal) => {
+        if (paletteActive) setTrackAdaptivePalette(pal);
+      });
+    }
+    return () => {
+      paletteActive = false;
+    };
   }, [
     clipMaker.open,
     clipMaker.trackId,
     clipMaker.initialStartSec,
     clipMaker.initialEndSec,
     track,
+    currentTrackId,
+    liveThemeAdaptivePalette,
     totalDur,
     selectedModel,
     slowedReverb.enabled,
@@ -299,9 +306,31 @@ export const ClipMakerModal: React.FC = () => {
   const clipLength = Math.max(0.5, endSec - startSec);
   const outputLengthSec = computeClipOutputDurationSec(startSec, endSec, effectiveSlowedReverb);
 
-  const resolvedFont = useMemo(
-    () => pickInstalledKaraokeFont(karaokeConfig.fontFamily, videoCaps?.installedFonts ?? []),
-    [karaokeConfig.fontFamily, videoCaps?.installedFonts]
+  const effectiveAdaptivePalette =
+    trackAdaptivePalette ?? (track && track.id === currentTrackId ? liveThemeAdaptivePalette : null);
+
+  const themeAccentHex = getEffectiveThemeTokens().accent;
+
+  const resolvedVideoStyle = useMemo(
+    () =>
+      resolveKaraokeVideoStyle({
+        preset: videoStylePreset,
+        activeKaraoke: karaokeConfig,
+        adaptivePalette: effectiveAdaptivePalette,
+        themeAccentHex,
+        installedFonts: videoCaps?.installedFonts,
+        installedFontFiles: videoCaps?.installedFontFiles,
+        lineCount: videoLineCount,
+      }),
+    [
+      videoStylePreset,
+      karaokeConfig,
+      effectiveAdaptivePalette,
+      themeAccentHex,
+      videoCaps?.installedFonts,
+      videoCaps?.installedFontFiles,
+      videoLineCount,
+    ]
   );
 
   const badgeText = useMemo(() => {
@@ -322,6 +351,20 @@ export const ClipMakerModal: React.FC = () => {
     );
   }, [track]);
 
+  const clipTrackMetadata = useMemo(() => {
+    if (!track) return null;
+    return {
+      statusLabel: track.statusLabel ?? track.status ?? null,
+      album: track.projectName ?? track.album ?? null,
+      eraCode: track.eraCode ?? null,
+      eraName: track.eraName ?? null,
+      recordedDate: track.recordedDate ?? null,
+      producers: (track.producers ?? []).map((p) => p.name).filter(Boolean),
+    };
+  }, [track]);
+
+  const effectiveTimingOffsetMs = (karaokeConfig.timingOffsetMs ?? 0) + (track?.syncOffsetMs ?? 0);
+
   // Live preview of .ass lyric cue count inside [startSec, endSec]
   const compiledAssPreview = useMemo(() => {
     if (!track || exportFormat !== 'mp4') return null;
@@ -330,18 +373,24 @@ export const ClipMakerModal: React.FC = () => {
       startSec,
       endSec,
       playbackRate: effectiveRate,
-      timingOffsetMs: karaokeConfig.timingOffsetMs,
+      timingOffsetMs: effectiveTimingOffsetMs,
       aspect: videoAspect,
+      lineCount: videoLineCount,
       stylePreset: videoStylePreset,
       activeKaraoke: karaokeConfig,
-      fontFamily: resolvedFont,
+      adaptivePalette: effectiveAdaptivePalette,
+      themeAccentHex,
+      installedFonts: videoCaps?.installedFonts,
+      installedFontFiles: videoCaps?.installedFontFiles,
       includeLyrics,
       showHeader,
+      showSpectrum: showWaveform,
       hasCover: Boolean(trackCoverKey),
       trackTitle: track.title,
       trackArtist: track.artist || 'Juice WRLD',
       trackEra: track.eraName ?? track.eraCode ?? null,
       badgeText,
+      metadata: clipTrackMetadata,
     });
   }, [
     track,
@@ -351,13 +400,20 @@ export const ClipMakerModal: React.FC = () => {
     startSec,
     endSec,
     effectiveRate,
+    effectiveTimingOffsetMs,
     karaokeConfig,
+    effectiveAdaptivePalette,
+    themeAccentHex,
     videoAspect,
+    videoLineCount,
     videoStylePreset,
-    resolvedFont,
+    videoCaps?.installedFonts,
+    videoCaps?.installedFontFiles,
     includeLyrics,
     showHeader,
+    showWaveform,
     badgeText,
+    clipTrackMetadata,
   ]);
 
   if (!clipMaker.open || !track) return null;
@@ -439,18 +495,24 @@ export const ClipMakerModal: React.FC = () => {
           startSec,
           endSec,
           playbackRate: effectiveRate,
-          timingOffsetMs: karaokeConfig.timingOffsetMs,
+          timingOffsetMs: effectiveTimingOffsetMs,
           aspect: videoAspect,
+          lineCount: videoLineCount,
           stylePreset: videoStylePreset,
           activeKaraoke: karaokeConfig,
-          fontFamily: resolvedFont,
+          adaptivePalette: effectiveAdaptivePalette,
+          themeAccentHex,
+          installedFonts: videoCaps?.installedFonts,
+          installedFontFiles: videoCaps?.installedFontFiles,
           includeLyrics,
           showHeader,
+          showSpectrum: showWaveform,
           hasCover: Boolean(trackCoverKey),
           trackTitle: track.title,
           trackArtist: track.artist || 'Juice WRLD',
           trackEra: track.eraName ?? track.eraCode ?? null,
           badgeText,
+          metadata: clipTrackMetadata,
         });
 
         setExportState({
@@ -467,11 +529,15 @@ export const ClipMakerModal: React.FC = () => {
           durationSec: compiled.outputDurationSec,
           aspect: videoAspect,
           fps: videoFps,
+          lineCount: videoLineCount,
           assContent: compiled.hasEvents ? compiled.assContent : null,
           artCacheKey: trackCoverKey,
           showHeader,
           showWaveform,
+          hasLyrics: compiled.hasLyricsEvents,
+          hasMetadata: compiled.hasMetadataBlock,
           waveformAccentHex: compiled.style.accentHex,
+          fontFilePath: compiled.style.resolvedVideoStyle.fontFilePath,
           preferVaapi: true,
         });
 
@@ -945,8 +1011,29 @@ export const ClipMakerModal: React.FC = () => {
                 </div>
               </div>
 
-              {/* Karaoke Style */}
+              {/* Lyric Lines (3 | 5) */}
               <div>
+                <div className="text-[10px] uppercase tracking-wider text-white/50 mb-1">Visible Lines</div>
+                <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-black/35 border border-white/[0.08]">
+                  {([3, 5] as ClipVideoLineCount[]).map((count) => (
+                    <button
+                      key={count}
+                      type="button"
+                      onClick={() => setVideoLineCount(count)}
+                      className={`py-1 rounded-md text-[11px] font-mono font-semibold transition ${
+                        videoLineCount === count ? 'bg-white text-black' : 'text-white/65 hover:text-white'
+                      }`}
+                    >
+                      {count} Lines
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Karaoke Style Selector + Live Style Preview Swatch */}
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="w-full sm:w-52 shrink-0">
                 <div className="text-[10px] uppercase tracking-wider text-white/50 mb-1">Karaoke Style</div>
                 <select
                   value={videoStylePreset}
@@ -958,6 +1045,43 @@ export const ClipMakerModal: React.FC = () => {
                   <option value="warm-ember">Warm Ember</option>
                   <option value="999-chrome">999 Chrome</option>
                 </select>
+              </div>
+
+              <div className="flex-1 min-w-[210px] pt-3.5">
+                <div
+                  className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/[0.08] text-[11px] text-white/80 truncate"
+                  title={`Resolved export style: ${resolvedVideoStyle.accentHex} · ${resolvedVideoStyle.fontFamily}${
+                    !resolvedVideoStyle.isExactFontMatch &&
+                    resolvedVideoStyle.requestedFontFamily !== resolvedVideoStyle.fontFamily
+                      ? ` (fallback for ${resolvedVideoStyle.requestedFontFamily})`
+                      : ''
+                  }`}
+                >
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    style={{
+                      backgroundColor: resolvedVideoStyle.accentHex,
+                      boxShadow: `0 0 8px ${resolvedVideoStyle.accentHex}`,
+                    }}
+                  />
+                  <span className="font-mono font-semibold text-white">{resolvedVideoStyle.accentHex}</span>
+                  <span className="text-white/30">·</span>
+                  <span className="truncate font-medium text-white/85">{resolvedVideoStyle.fontFamily}</span>
+                  {resolvedVideoStyle.textTransform !== 'none' && (
+                    <>
+                      <span className="text-white/30">·</span>
+                      <span className="capitalize text-white/70">{resolvedVideoStyle.textTransform}</span>
+                    </>
+                  )}
+                  {resolvedVideoStyle.isAdaptive && (
+                    <>
+                      <span className="text-white/30">·</span>
+                      <span className="text-[10px] font-semibold uppercase tracking-wide text-emerald-300/90">
+                        Adaptive
+                      </span>
+                    </>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -987,7 +1111,7 @@ export const ClipMakerModal: React.FC = () => {
                   onChange={(e) => setShowWaveform(e.target.checked)}
                   className="accent-[var(--accent)]"
                 />
-                Subtle Waveform
+                Spectrum Visualizer
               </label>
             </div>
           </div>

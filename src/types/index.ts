@@ -1661,6 +1661,7 @@ export interface RadioMoodScanResult {
 export type ClipExportFormat = AudioExportFormat | 'mp4';
 export type ClipVideoAspect = '9:16' | '1:1' | '16:9';
 export type ClipVideoFps = 30 | 60;
+export type ClipVideoLineCount = 3 | 5;
 export type ClipVideoStylePreset = 'active' | 'clean-minimal' | 'warm-ember' | '999-chrome';
 
 export interface ClipVideoCapabilities {
@@ -1670,6 +1671,7 @@ export interface ClipVideoCapabilities {
   vaapiAvailable: boolean;
   assFilterAvailable: boolean;
   installedFonts: string[];
+  installedFontFiles?: Record<string, string>;
   ffmpegMajorVersion: number;
 }
 
@@ -1680,12 +1682,16 @@ export interface ClipVideoExportPayload {
   durationSec: number;
   aspect: ClipVideoAspect;
   fps: ClipVideoFps;
+  lineCount?: ClipVideoLineCount;
   assContent: string | null;
   artCacheKey?: string | null;
   coverFilePath?: string | null;
   showHeader: boolean;
   showWaveform: boolean;
+  hasLyrics?: boolean;
+  hasMetadata?: boolean;
   waveformAccentHex?: string;
+  fontFilePath?: string | null;
   preferVaapi?: boolean;
 }
 
