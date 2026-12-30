@@ -1,0 +1,593 @@
+import React, { useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Cpu,
+  Download,
+  HardDrive,
+  Loader2,
+  RefreshCw,
+  Square,
+  Trash2,
+  Wand2,
+  Zap,
+} from 'lucide-react';
+import { useLyricSyncStore } from '../stores/useLyricSyncStore';
+import { useUIStore } from '../stores/useUIStore';
+import { formatBytes } from '../utils/format';
+import type { LyricSyncMode } from '../audio/lyricSyncTypes';
+
+const ALIGNMENT_MODES: Array<{
+  mode: LyricSyncMode;
+  label: string;
+  badge: string;
+  desc: string;
+}> = [
+  {
+    mode: 'fast',
+    label: 'Fast',
+    badge: 'Single Window · Low Overhead',
+    desc: 'Quick forced alignment across standard verse/hook bars with minimal GPU/CPU wait.',
+  },
+  {
+    mode: 'balanced',
+    label: 'Balanced',
+    badge: 'Recommended Default',
+    desc: 'Best balance of crisp word onsets, natural tail trimming, and speed on long tracks.',
+  },
+  {
+    mode: 'precision',
+    label: 'High Precision',
+    badge: 'Tighter Context · Best Boundaries',
+    desc: 'Extra window overlap and refined boundary pass for rapid double-time flows and uncut sessions.',
+  },
+];
+
+const UNLOAD_OPTIONS: Array<{ value: 0 | 90 | 300; label: string }> = [
+  { value: 0, label: '0s (Immediate)' },
+  { value: 90, label: '90s (Default)' },
+  { value: 300, label: '300s (5 min)' },
+];
+
+function formatSpeed(bps?: number): string | null {
+  if (!bps || bps <= 0) return null;
+  if (bps >= 1024 * 1024) return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
+  return `${Math.round(bps / 1024)} KB/s`;
+}
+
+function formatEta(sec?: number | null): string | null {
+  if (typeof sec !== 'number' || !Number.isFinite(sec) || sec <= 0) return null;
+  if (sec < 60) return `${Math.round(sec)}s left`;
+  const m = Math.floor(sec / 60);
+  const s = Math.round(sec % 60);
+  return `${m}m ${s}s left`;
+}
+
+export const AiWordSyncSettingsTab: React.FC = () => {
+  const settings = useLyricSyncStore((s) => s.settings);
+  const env = useLyricSyncStore((s) => s.env);
+  const loadingEnv = useLyricSyncStore((s) => s.loadingEnv);
+  const setupProgress = useLyricSyncStore((s) => s.setupProgress);
+  const setupLogs = useLyricSyncStore((s) => s.setupLogs);
+
+  const refreshEnvironment = useLyricSyncStore((s) => s.refreshEnvironment);
+  const updateSettings = useLyricSyncStore((s) => s.updateSettings);
+  const installEngine = useLyricSyncStore((s) => s.installEngine);
+  const downloadModel = useLyricSyncStore((s) => s.downloadModel);
+  const setActiveModel = useLyricSyncStore((s) => s.setActiveModel);
+  const deleteModel = useLyricSyncStore((s) => s.deleteModel);
+  const uninstallEngine = useLyricSyncStore((s) => s.uninstallEngine);
+  const cancelJob = useLyricSyncStore((s) => s.cancelJob);
+  const clearCache = useLyricSyncStore((s) => s.clearCache);
+  const unloadWorker = useLyricSyncStore((s) => s.unloadWorker);
+  const pushToast = useUIStore((s) => s.pushToast);
+
+  const [logsOpen, setLogsOpen] = useState(false);
+
+  useEffect(() => {
+    void refreshEnvironment();
+  }, [refreshEnvironment]);
+
+  const busy =
+    setupProgress?.status === 'installing' ||
+    setupProgress?.status === 'downloading' ||
+    setupProgress?.status === 'self_testing';
+
+  const handleInstall = async (backend: 'auto' | 'cpu') => {
+    const res = await installEngine({ backend, modelId: settings.activeModelId });
+    if (res.ok) {
+      pushToast('AI Word-Sync Ready', 'MMS-300M CTC engine verified and ready offline.', 'success');
+    } else if (!/cancel/i.test(res.error ?? '')) {
+      pushToast('AI Word-Sync Install Failed', res.error || 'Setup failed.', 'error');
+    }
+  };
+
+  const handleClearCache = async () => {
+    const res = await clearCache();
+    pushToast('Word-Sync Cache Cleared', `Removed ${res.cleared} cached alignment files.`, 'info');
+  };
+
+  const handleUninstall = async () => {
+    await uninstallEngine();
+    pushToast(
+      'AI Word-Sync Removed',
+      'Removed sibling word-sync-venv & models. Your AI Stems environment was untouched.',
+      'info'
+    );
+  };
+
+  const speedLabel = formatSpeed(setupProgress?.speedBps);
+  const etaLabel = formatEta(setupProgress?.etaSec);
+  const dlMB =
+    typeof setupProgress?.downloadedBytes === 'number'
+      ? (setupProgress.downloadedBytes / (1024 * 1024)).toFixed(1)
+      : null;
+  const totalMB =
+    typeof setupProgress?.totalBytes === 'number' && setupProgress.totalBytes > 0
+      ? (setupProgress.totalBytes / (1024 * 1024)).toFixed(1)
+      : null;
+
+  return (
+    <section className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-bold text-white tracking-tight">
+            AI Word-Sync (MMS-300M CTC Forced Aligner)
+          </h2>
+          <p className="text-xs text-[var(--text-secondary)] mt-1 max-w-2xl leading-relaxed">
+            Optional local, offline forced alignment upgrading line-synced `.lrc` lyrics into crisp word-by-word karaoke timing &amp; true vocal end points (`speechEndMs`). Runs in its own sibling Python venv — never touches your AI Stems environment.
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={loadingEnv || busy}
+          onClick={() => void refreshEnvironment()}
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] text-xs font-medium text-white/80 transition disabled:opacity-40 whitespace-nowrap"
+        >
+          <RefreshCw size={13} className={loadingEnv ? 'animate-spin' : ''} />
+          <span>Refresh Status</span>
+        </button>
+      </div>
+
+      {/* Engine Status & One-Click Installer Card */}
+      <div className="rounded-2xl p-5 bg-white/[0.03] border border-white/[0.08] space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-2 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                  env?.ready
+                    ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
+                    : env?.installed
+                      ? 'bg-amber-500/15 border-amber-400/35 text-amber-200'
+                      : 'bg-white/[0.06] border-white/[0.12] text-white/70'
+                }`}
+              >
+                {env?.ready ? <Check size={12} /> : <Wand2 size={12} />}
+                {env?.ready
+                  ? 'Engine Ready (Offline)'
+                  : env?.installed
+                    ? 'Model Missing'
+                    : 'Not Installed'}
+              </span>
+
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono border bg-white/[0.05] border-white/[0.1] text-white/80">
+                <Cpu size={12} />
+                {env?.backend === 'rocm' && env.gpuActive
+                  ? `ROCm GPU · ${env.runtimeLabel || 'Active'}`
+                  : env?.backend === 'cuda' && env.gpuActive
+                    ? 'CUDA GPU'
+                    : 'CPU Mode'}
+              </span>
+
+              {env?.warmWorkerLoaded && (
+                <button
+                  type="button"
+                  onClick={() => void unloadWorker()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-violet-500/15 hover:bg-violet-500/25 border border-violet-400/30 text-violet-200 transition"
+                >
+                  <Zap size={11} />
+                  Warm Worker · Unload VRAM
+                </button>
+              )}
+
+              {env?.aiStemsVenvDetected && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10.5px] font-mono border bg-sky-500/10 border-sky-400/25 text-sky-200">
+                  AI Stems Venv Read-Only ({env.aiStemsPythonVersion || 'Detected'})
+                </span>
+              )}
+            </div>
+
+            {env?.gpuName && (
+              <p className="text-[11px] text-[var(--text-muted)] font-mono truncate">
+                Device: {env.gpuName}
+                {env.pythonVersion ? ` · Python ${env.pythonVersion}` : ''}
+                {env.ffmpegFound ? ' · ffmpeg OK' : ' · ffmpeg missing'}
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {!env?.ready && (
+              <>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleInstall('auto')}
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition disabled:opacity-45 whitespace-nowrap"
+                  style={{ background: 'var(--accent)', color: '#0a0b0f' }}
+                >
+                  {busy ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+                  Install &amp; Download Model
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleInstall('cpu')}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.07] hover:bg-white/[0.13] border border-white/[0.1] text-xs font-medium text-white/85 transition disabled:opacity-45 whitespace-nowrap"
+                >
+                  Install CPU-Only
+                </button>
+              </>
+            )}
+
+            {(env?.canFallbackToCpu || setupProgress?.canFallbackToCpu) && !busy && (
+              <button
+                type="button"
+                onClick={() => void handleInstall('cpu')}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/35 text-xs font-semibold text-amber-200 transition whitespace-nowrap"
+              >
+                <AlertTriangle size={13} />
+                Retry on CPU
+              </button>
+            )}
+
+            {env?.installed && !busy && (
+              <button
+                type="button"
+                onClick={() => void handleUninstall()}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/30 text-xs font-semibold text-rose-200 transition whitespace-nowrap"
+              >
+                <Trash2 size={13} />
+                Uninstall Engine
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Persistent Progress & Log Drawer */}
+        {setupProgress && (busy || setupProgress.status === 'error' || setupProgress.status === 'cancelled') && (
+          <div className="rounded-xl bg-black/35 border border-white/[0.08] p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                {busy && <Loader2 size={13} className="animate-spin text-[var(--accent)] shrink-0" />}
+                {setupProgress.status === 'error' && (
+                  <AlertTriangle size={13} className="text-rose-400 shrink-0" />
+                )}
+                <span className="font-medium text-white truncate">
+                  {setupProgress.stageIndex && setupProgress.stageTotal
+                    ? `[${setupProgress.stageIndex}/${setupProgress.stageTotal}] `
+                    : ''}
+                  {setupProgress.stageLabel || 'Working…'}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2.5 shrink-0 font-mono text-[11px] text-white/75 tabular-nums">
+                {dlMB && totalMB && (
+                  <span>
+                    {dlMB} / {totalMB} MB
+                  </span>
+                )}
+                {speedLabel && <span>{speedLabel}</span>}
+                {etaLabel && <span>{etaLabel}</span>}
+                <span className="font-bold text-white">{Math.round(setupProgress.percent ?? 0)}%</span>
+                {busy && (
+                  <button
+                    type="button"
+                    onClick={() => void cancelJob()}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-[10.5px] font-sans font-semibold text-rose-200"
+                  >
+                    <Square size={9} fill="currentColor" />
+                    Cancel
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="h-2 w-full rounded-full bg-white/[0.08] overflow-hidden">
+              <div
+                className="h-full rounded-full transition-all duration-200"
+                style={{
+                  width: `${Math.max(2, Math.min(100, setupProgress.percent ?? 0))}%`,
+                  background: setupProgress.status === 'error' ? '#f43f5e' : 'var(--accent)',
+                }}
+              />
+            </div>
+
+            {setupProgress.error && (
+              <p className="text-[11px] text-rose-300 leading-relaxed">{setupProgress.error}</p>
+            )}
+
+            {setupLogs.length > 0 && (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setLogsOpen((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[11px] text-white/60 hover:text-white transition"
+                >
+                  {logsOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                  Install Logs ({setupLogs.length})
+                </button>
+                {logsOpen && (
+                  <pre className="mt-2 max-h-40 overflow-y-auto rounded-lg bg-black/55 border border-white/[0.06] p-2.5 text-[10.5px] font-mono text-white/70 whitespace-pre-wrap break-all">
+                    {setupLogs.join('\n')}
+                  </pre>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* 3 Alignment Mode Cards */}
+      <div className="space-y-2.5">
+        <h3 className="text-xs font-semibold uppercase tracking-wider text-white/60">
+          Alignment Mode
+        </h3>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {ALIGNMENT_MODES.map((opt) => {
+            const active = settings.alignmentMode === opt.mode;
+            return (
+              <button
+                key={opt.mode}
+                type="button"
+                onClick={() => void updateSettings({ alignmentMode: opt.mode })}
+                className={`text-left rounded-2xl p-4 border transition ${
+                  active
+                    ? 'bg-white/[0.08] border-[var(--accent)]/60 shadow-lg'
+                    : 'bg-white/[0.03] hover:bg-white/[0.06] border-white/[0.08]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-bold text-white">{opt.label}</span>
+                  {active && (
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ background: 'var(--accent)', boxShadow: '0 0 8px var(--accent)' }}
+                    />
+                  )}
+                </div>
+                <div className="text-[10.5px] font-mono text-white/55 mt-1">{opt.badge}</div>
+                <p className="text-[11px] text-[var(--text-secondary)] mt-2 leading-relaxed">
+                  {opt.desc}
+                </p>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Compact Controls */}
+      <div className="rounded-2xl p-5 bg-white/[0.03] border border-white/[0.08] space-y-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          {/* Default Sync Mode */}
+          <div className="space-y-2">
+            <label className="block text-xs font-semibold text-white">Default Sync Mode</label>
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-black/35 border border-white/[0.08]">
+              {(['standard', 'ai'] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => void updateSettings({ defaultSyncMode: m })}
+                  className={`py-1.5 rounded-lg text-xs font-semibold transition ${
+                    settings.defaultSyncMode === m
+                      ? 'bg-white text-black'
+                      : 'text-white/65 hover:text-white'
+                  }`}
+                >
+                  {m === 'standard' ? 'Standard LRC' : 'AI Word-Sync'}
+                </button>
+              ))}
+            </div>
+            <p className="text-[11px] text-white/45">
+              Switch per track anytime via the toolbar pill in Fullscreen Karaoke.
+            </p>
+          </div>
+
+          {/* Idle VRAM Unload */}
+          <div className="space-y-2">
+            <label className="block text-xs font-semibold text-white">Idle VRAM Unload</label>
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-black/35 border border-white/[0.08]">
+              {UNLOAD_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => void updateSettings({ idleVramUnloadSec: opt.value })}
+                  className={`py-1.5 rounded-lg text-[11px] font-mono font-semibold transition ${
+                    settings.idleVramUnloadSec === opt.value
+                      ? 'bg-white text-black'
+                      : 'text-white/65 hover:text-white'
+                  }`}
+                >
+                  {opt.value}s
+                </button>
+              ))}
+            </div>
+            <p className="text-[11px] text-white/45">
+              Releases the warm Python worker &amp; VRAM automatically when idle.
+            </p>
+          </div>
+        </div>
+
+        {/* Word Lead Slider */}
+        <div className="space-y-2 pt-3 border-t border-white/[0.07]">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold text-white">Word Lead Timing</span>
+            <span className="font-mono tabular-nums text-white/85">
+              {settings.wordLeadMs > 0 ? `+${settings.wordLeadMs}` : settings.wordLeadMs}ms
+            </span>
+          </div>
+          <input
+            type="range"
+            min={-80}
+            max={80}
+            step={5}
+            value={settings.wordLeadMs}
+            onChange={(e) => void updateSettings({ wordLeadMs: parseInt(e.target.value, 10) })}
+            className="vault-slider w-full"
+          />
+          <div className="flex justify-between text-[10.5px] text-white/45 font-mono">
+            <span>-80ms (Earlier)</span>
+            <span>-30ms (Default)</span>
+            <span>+80ms (Later)</span>
+          </div>
+        </div>
+
+        {/* Pre-cache & Audio Source Priority */}
+        <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-white/[0.07]">
+          <label className="inline-flex items-center gap-2.5 text-xs text-white/90 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings.preCacheNextTrack}
+              onChange={(e) => void updateSettings({ preCacheNextTrack: e.target.checked })}
+              className="accent-[var(--accent)]"
+            />
+            <span>
+              Pre-cache next track in queue
+              <span className="block text-[10.5px] text-white/45">
+                Off by default — yields automatically whenever AI Stems or MP4 VAAPI uses the GPU.
+              </span>
+            </span>
+          </label>
+
+          <div className="px-3 py-2 rounded-xl bg-black/30 border border-white/[0.08] text-[10.5px] font-mono text-white/70">
+            Auto Audio Source: <span className="text-white/90">vocals_dry → vocals → bandpass_mix</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Verified Model Registry */}
+      <div className="rounded-2xl p-5 bg-white/[0.03] border border-white/[0.08] space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-white/60">
+            Verified Alignment Models
+          </h3>
+          <span className="text-[10.5px] font-mono text-white/45">
+            SHA-256 Verified · Pinned Revision
+          </span>
+        </div>
+
+        {(env?.models ?? []).length === 0 ? (
+          <p className="text-xs text-white/50">
+            Model registry loads automatically in the native Linux desktop app.
+          </p>
+        ) : (
+          <div className="space-y-2.5">
+            {env!.models.map((m) => (
+              <div
+                key={m.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-black/25 border border-white/[0.08] p-3.5"
+              >
+                <div className="space-y-1 min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold text-white">{m.name}</span>
+                    <span className="px-2 py-0.5 rounded-md bg-white/[0.07] border border-white/[0.1] text-[10px] font-mono text-white/75">
+                      {m.license}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-white/[0.05] text-[10px] font-mono text-white/60">
+                      {formatBytes(m.totalBytes)}
+                    </span>
+                    {m.isActive && m.downloaded && (
+                      <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/30 text-[10px] font-semibold text-emerald-300">
+                        Active
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+                    {m.description}
+                  </p>
+                  <p className="text-[10px] font-mono text-white/40 truncate">
+                    {m.repoId} @ {m.revision.slice(0, 12)}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {!m.downloaded ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void downloadModel(m.id)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white/[0.08] hover:bg-white/[0.15] text-white transition disabled:opacity-40"
+                    >
+                      <Download size={12} />
+                      Download
+                    </button>
+                  ) : (
+                    <>
+                      {!m.isActive && (
+                        <button
+                          type="button"
+                          onClick={() => void setActiveModel(m.id)}
+                          className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white text-black hover:opacity-90 transition"
+                        >
+                          Use Model
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void deleteModel(m.id)}
+                        className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/25 text-rose-200 transition disabled:opacity-40"
+                        title="Delete downloaded model weights"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Cache & Paths */}
+      <div className="rounded-2xl p-5 bg-white/[0.03] border border-white/[0.08] space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs font-semibold text-white">
+            <HardDrive size={14} className="text-[var(--accent)]" />
+            <span>Alignment Cache &amp; Isolation Paths</span>
+          </div>
+          <button
+            type="button"
+            disabled={busy || (env?.cacheTrackCount ?? 0) === 0}
+            onClick={() => void handleClearCache()}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-xs font-medium text-white/80 transition disabled:opacity-35"
+          >
+            <Trash2 size={12} />
+            Clear Cache
+          </button>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] font-mono text-white/65">
+          <div>
+            Cached tracks:{' '}
+            <span className="text-white font-semibold">{env?.cacheTrackCount ?? 0}</span> (
+            {formatBytes(env?.cacheBytes ?? 0)})
+          </div>
+          <div className="truncate">
+            Cache: <span className="text-white/80">{env?.cacheDir || '~/.cache/999-vault/lyric-sync'}</span>
+          </div>
+          <div className="truncate">
+            Venv: <span className="text-white/80">{env?.venvDir || '~/.config/999-vault-linux/word-sync-venv'}</span>
+          </div>
+          <div className="truncate">
+            Models: <span className="text-white/80">{env?.modelsDir || '~/.config/999-vault-linux/word-sync-models'}</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+};

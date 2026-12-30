@@ -26,12 +26,15 @@ import { usePlayerStore } from '../stores/usePlayerStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { usePlaylistStore } from '../stores/usePlaylistStore';
 import { useKaraokeStore } from '../stores/useKaraokeStore';
+import { useLyricSyncStore } from '../stores/useLyricSyncStore';
 import { useThemeStore } from '../stores/useThemeStore';
 import { useUIStore } from '../stores/useUIStore';
 import { useTrackEnrichment } from '../hooks/useTrackEnrichment';
 import { getEraAccent, resolveCanonicalEra } from '../constants/eras';
+import { computeBaseLrcHash } from '../audio/lyricSyncTypes';
 import {
   CriticallyDampedSpring,
+  applyAiWordSyncToTimeline,
   computeCenteredScrollTop,
   evaluateKaraokeFrame,
   prepareKaraokeTimeline,
@@ -99,6 +102,13 @@ export const LyricsPanel: React.FC = () => {
   const createPlaylist = usePlaylistStore((s) => s.createPlaylist);
 
   const karaoke = useKaraokeStore();
+  const lyricSyncSettings = useLyricSyncStore((s) => s.settings);
+  const aiCacheEntry = useLyricSyncStore((s) => (track ? s.cacheByTrack[track.id] : undefined));
+  const aiStreamingLines = useLyricSyncStore((s) => (track ? s.streamingLinesByTrack[track.id] : undefined));
+  const syncModeOverride = useLyricSyncStore((s) => (track ? s.trackSyncModeOverride[track.id] : undefined));
+  const retimeDeltas = useLyricSyncStore((s) => (track ? s.retimeDeltasByTrack[track.id] : undefined));
+  const loadCachedForTrack = useLyricSyncStore((s) => s.loadCachedForTrack);
+  const effectiveSyncMode = syncModeOverride ?? lyricSyncSettings.defaultSyncMode;
   const isNowPlayingView = rightSidebarTab === 'lyrics' || rightSidebarTab === 'now-playing';
   const shouldEnrich = position !== 'hidden' && (rightSidebarTab === 'info' || rightSidebarTab === 'now-playing');
   const { detail, snippets, genius, loadingJw } = useTrackEnrichment(shouldEnrich ? track : null);
@@ -123,6 +133,17 @@ export const LyricsPanel: React.FC = () => {
   const isSessionEdit = Boolean(track && isSessionEditTrack(track));
   const sessionLyricsDisabled = Boolean(track && !shouldShowKaraokeLyrics(track));
 
+  const baseLrcHash = useMemo(() => {
+    if (!currentLyrics?.synced || !currentLyrics.lines.length) return null;
+    return computeBaseLrcHash(currentLyrics.lines);
+  }, [currentLyrics]);
+
+  useEffect(() => {
+    if (!track || !baseLrcHash || sessionLyricsDisabled) return;
+    if (aiCacheEntry?.lrcHash === baseLrcHash) return;
+    void loadCachedForTrack(track.id, baseLrcHash);
+  }, [track, baseLrcHash, sessionLyricsDisabled, aiCacheEntry?.lrcHash, loadCachedForTrack]);
+
   const handleImportSidebarLrc = async () => {
     if (!track) return;
     const picked = await vaultApi.dialogs.pickLrcFile();
@@ -137,16 +158,43 @@ export const LyricsPanel: React.FC = () => {
     pushToast('Imported .LRC', `${parsed.lines.length} lines loaded`, 'success');
   };
 
+  const activeAiLines = useMemo(() => {
+    if (effectiveSyncMode !== 'ai') return null;
+    if (aiCacheEntry && (!baseLrcHash || aiCacheEntry.lrcHash === baseLrcHash)) {
+      return aiCacheEntry.lines;
+    }
+    if (aiStreamingLines && aiStreamingLines.length > 0) return aiStreamingLines;
+    return null;
+  }, [effectiveSyncMode, aiCacheEntry, baseLrcHash, aiStreamingLines]);
+
   const timeline = useMemo(() => {
     if (sessionLyricsDisabled || !currentLyrics || currentLyrics.lines.length === 0) {
       return { lines: [], breaks: [] };
     }
-    return prepareKaraokeTimeline(currentLyrics.lines, {
+    const base = prepareKaraokeTimeline(currentLyrics.lines, {
       bpm: detail?.bpm ?? track?.bpm,
       vocalPacingMultiplier: karaoke.vocalPacingMultiplier,
       hideAdlibs: karaoke.hideAdlibs,
     });
-  }, [sessionLyricsDisabled, currentLyrics, detail?.bpm, track?.bpm, karaoke.vocalPacingMultiplier, karaoke.hideAdlibs]);
+    if (activeAiLines && activeAiLines.length > 0) {
+      return applyAiWordSyncToTimeline(base, activeAiLines, {
+        wordLeadMs: lyricSyncSettings.wordLeadMs,
+        retimeDeltasMs: retimeDeltas,
+        hideAdlibs: karaoke.hideAdlibs,
+      });
+    }
+    return base;
+  }, [
+    sessionLyricsDisabled,
+    currentLyrics,
+    detail?.bpm,
+    track?.bpm,
+    karaoke.vocalPacingMultiplier,
+    karaoke.hideAdlibs,
+    activeAiLines,
+    lyricSyncSettings.wordLeadMs,
+    retimeDeltas,
+  ]);
 
   useEffect(() => {
     karaokeClock.setTrackSyncOffsetMs(track?.syncOffsetMs ?? 0);
@@ -590,14 +638,21 @@ export const LyricsPanel: React.FC = () => {
             <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 border-b border-white/[0.06] shrink-0">
               <div className="flex items-center gap-2 min-w-0">
                 <span className="text-[11px] font-bold tracking-wide text-white/92">Live Lyrics</span>
+                {activeAiLines && activeAiLines.length > 0 && (
+                  <span className="px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-400/35 text-[9px] font-mono font-bold text-violet-200">
+                    AI
+                  </span>
+                )}
                 <span className="text-[9.5px] font-mono text-white/45 truncate">
-                  {currentLyrics?.wordSynced
-                    ? 'Word Sync'
-                    : currentLyrics?.synced
-                      ? 'Synced'
-                      : timeline.lines.length > 0
-                        ? 'Text'
-                        : 'Idle'}
+                  {activeAiLines && activeAiLines.length > 0
+                    ? 'AI Word-Sync'
+                    : currentLyrics?.wordSynced
+                      ? 'Word Sync'
+                      : currentLyrics?.synced
+                        ? 'Synced'
+                        : timeline.lines.length > 0
+                          ? 'Text'
+                          : 'Idle'}
                 </span>
               </div>
 

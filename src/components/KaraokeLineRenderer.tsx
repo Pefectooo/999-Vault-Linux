@@ -371,6 +371,10 @@ export function applyKaraokeLineDomFrame(
   if (!lineEl) return;
   lineEl.style.setProperty('--karaoke-rate-scale', rateScale.toFixed(3));
   lineEl.style.setProperty('--line-p', isActive ? evalFrame.lineProgress.toFixed(4) : '0');
+  const nextResting = isActive && evalFrame.isRestingAfterSpeech ? '1' : '0';
+  if (lineEl.dataset && lineEl.dataset.resting !== nextResting) {
+    lineEl.dataset.resting = nextResting;
+  }
 
   if (
     visualMode === 'word' ||
@@ -416,6 +420,9 @@ export function applyKaraokeLineDomFrame(
 export function resetKaraokeLineDom(lineEl: HTMLElement | null | undefined): void {
   if (!lineEl) return;
   lineEl.style.setProperty('--line-p', '0');
+  if (lineEl.dataset.resting !== '0') {
+    lineEl.dataset.resting = '0';
+  }
   const wordEls = lineEl.querySelectorAll<HTMLElement>('[data-word-idx]');
   for (let i = 0; i < wordEls.length; i++) {
     const el = wordEls[i]!;

@@ -533,9 +533,35 @@ export interface ClipVideoExportPayload {
   showWaveform: boolean;
   hasLyrics?: boolean;
   hasMetadata?: boolean;
+  layoutHasCover?: boolean;
+  animatedBackdrop?: boolean;
   waveformAccentHex?: string;
   fontFilePath?: string | null;
   preferVaapi?: boolean;
+}
+
+export interface ClipCoverResolvePayload {
+  artCacheKey?: string | null;
+  coverUrl?: string | null;
+  coverUrls?: string[];
+  coverFilePath?: string | null;
+  trackFilePath?: string | null;
+}
+
+export interface ClipCoverResolveResult {
+  loaded: boolean;
+  dataUrl?: string | null;
+  filePath?: string | null;
+  source?: 'cacheKey' | 'local' | 'remote' | 'embedded' | 'none';
+  palette?: {
+    dominant: string;
+    vibrant: string;
+    muted: string;
+    darkSurface: string;
+    glow: string;
+    accentText: string;
+  } | null;
+  warning?: string;
 }
 
 export interface ClipVideoExportProgress {
@@ -559,5 +585,6 @@ export interface ClipVideoExportResult {
   warnings?: string[];
   error?: string;
 }
+
 
 

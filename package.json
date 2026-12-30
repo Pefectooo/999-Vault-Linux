@@ -55,7 +55,11 @@
       "dist/**/*",
       "dist-electron/**/*",
       "assets/**/*",
+      "python/**/*",
       "package.json"
+    ],
+    "asarUnpack": [
+      "python/**/*"
     ],
     "linux": {
       "target": [

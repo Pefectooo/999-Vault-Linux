@@ -13,16 +13,20 @@ import {
   Cpu,
   AlertTriangle,
   Square,
+  Wand2,
 } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useStemsStore } from '../stores/useStemsStore';
 import { useKaraokeStore } from '../stores/useKaraokeStore';
+import { useLyricSyncStore } from '../stores/useLyricSyncStore';
 import { useThemeStore } from '../stores/useThemeStore';
 import { vaultApi } from '../utils/vaultBridge';
 import { getEffectiveCoverUrl, makeId } from '../utils/format';
 import { extractPaletteFromImage } from '../utils/colorExtractor';
+import { parseLrc } from '../utils/lrcParser';
+import { computeBaseLrcHash } from '../audio/lyricSyncTypes';
 import { clampClipRange, formatPreciseTime, parsePreciseTime } from '../audio/mashupMath';
 import {
   computeClipOutputDurationSec,
@@ -129,6 +133,8 @@ export const ClipMakerModal: React.FC = () => {
   const clipMaker = useUIStore((s) => s.clipMakerModal);
   const closeClipMaker = useUIStore((s) => s.closeClipMaker);
   const pushToast = useUIStore((s) => s.pushToast);
+  const setActiveView = useUIStore((s) => s.setActiveView);
+  const setSettingsTab = useUIStore((s) => s.setSettingsTab);
 
   const track = useLibraryStore((s) => s.tracks.find((t) => t.id === clipMaker.trackId) ?? null);
   const addCustomSnippet = useLibraryStore((s) => s.addCustomSnippet);
@@ -142,6 +148,13 @@ export const ClipMakerModal: React.FC = () => {
   const vocalCleaner = useStemsStore((s) => s.vocalCleaner);
   const selectedModel = useStemsStore((s) => s.status?.selectedModel);
   const karaokeConfig = useKaraokeStore();
+  const lyricSyncSettings = useLyricSyncStore((s) => s.settings);
+  const lyricSyncEnv = useLyricSyncStore((s) => s.env);
+  const aiCacheEntry = useLyricSyncStore((s) => (track ? s.cacheByTrack[track.id] : undefined));
+  const aiAlignProgress = useLyricSyncStore((s) => (track ? s.alignProgressByTrack[track.id] : undefined));
+  const retimeDeltas = useLyricSyncStore((s) => (track ? s.retimeDeltasByTrack[track.id] : undefined));
+  const loadCachedWordSync = useLyricSyncStore((s) => s.loadCachedForTrack);
+  const alignWordSyncTrack = useLyricSyncStore((s) => s.alignTrack);
   const liveThemeAdaptivePalette = useThemeStore((s) => s.adaptivePalette);
   const getEffectiveThemeTokens = useThemeStore((s) => s.getEffectiveTokens);
 
@@ -161,7 +174,7 @@ export const ClipMakerModal: React.FC = () => {
   const [exportFormat, setExportFormat] = useState<ClipExportFormat>('flac');
   const [clipTitle, setClipTitle] = useState('');
 
-  // Wave 3 / 3.1 / 3.2 MP4 Karaoke Video Settings
+  // Wave 3 / 3.1 / 3.2 / Wave 4 MP4 Karaoke Video Settings
   const [videoAspect, setVideoAspect] = useState<ClipVideoAspect>('9:16');
   const [videoFps, setVideoFps] = useState<ClipVideoFps>(30);
   const [videoLineCount, setVideoLineCount] = useState<ClipVideoLineCount>(3);
@@ -170,10 +183,15 @@ export const ClipMakerModal: React.FC = () => {
   const [includeLyrics, setIncludeLyrics] = useState(true);
   const [showHeader, setShowHeader] = useState(true);
   const [showWaveform, setShowWaveform] = useState(true);
+  const [animatedBackdrop, setAnimatedBackdrop] = useState(true);
+  const [useAiWordSync, setUseAiWordSync] = useState(true);
   const [rawLrc, setRawLrc] = useState<string | null>(null);
   const [videoCaps, setVideoCaps] = useState<ClipVideoCapabilities | null>(null);
   const [trackAdaptivePalette, setTrackAdaptivePalette] = useState<AdaptivePalette | null>(null);
   const [materializedCoverDataUrl, setMaterializedCoverDataUrl] = useState<string | null>(null);
+  const [resolvedCoverPath, setResolvedCoverPath] = useState<string | null>(null);
+  const [resolvedCoverLoaded, setResolvedCoverLoaded] = useState<boolean | null>(null);
+  const [coverWarning, setCoverWarning] = useState<string | null>(null);
 
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewPos, setPreviewPos] = useState(0);
@@ -191,12 +209,28 @@ export const ClipMakerModal: React.FC = () => {
 
   const totalDur = Math.max(1, track?.duration || 1);
 
-  // Initialize range, cached stems, lyrics, and ffmpeg video capabilities on open
+  const collectTrackCoverUrls = (t: NonNullable<typeof track>): string[] => {
+    const urls: string[] = [];
+    const eff = getEffectiveCoverUrl(t);
+    if (eff) urls.push(eff);
+    if (Array.isArray(t.coverCandidates)) {
+      for (const c of t.coverCandidates) {
+        if (c.url) urls.push(c.url);
+      }
+    }
+    return Array.from(new Set(urls));
+  };
+
+  // Initialize range, cached stems, lyrics, AI Word-Sync cache, and ffmpeg video capabilities on open
   useEffect(() => {
     if (!clipMaker.open || !track) return;
     setSourceKind('full');
     setClipTitle(`${track.title} (Clip)`);
     setApplySlowedReverb(Boolean(slowedReverb.enabled));
+    setVideoLineCount(3);
+    setUseAiWordSync(
+      lyricSyncSettings.defaultSyncMode === 'ai' || Boolean(useLyricSyncStore.getState().cacheByTrack[track.id])
+    );
 
     const initStart = clipMaker.initialStartSec ?? 0;
     const initEnd = clipMaker.initialEndSec ?? Math.min(totalDur, initStart + 30);
@@ -214,7 +248,17 @@ export const ClipMakerModal: React.FC = () => {
 
     void vaultApi.lyrics
       .read(track.id, track.lrcPath)
-      .then((res) => setRawLrc(res?.content ?? null))
+      .then((res) => {
+        const content = res?.content ?? null;
+        setRawLrc(content);
+        if (content) {
+          const parsed = parseLrc(content, 'sidecar');
+          const hash = parsed.lines.length > 0 ? computeBaseLrcHash(parsed.lines) : undefined;
+          void loadCachedWordSync(track.id, hash).then((cached) => {
+            if (cached) setUseAiWordSync(true);
+          });
+        }
+      })
       .catch(() => setRawLrc(null));
 
     void vaultApi.clip
@@ -222,22 +266,64 @@ export const ClipMakerModal: React.FC = () => {
       .then((caps) => setVideoCaps(caps))
       .catch(() => setVideoCaps(null));
 
-    // Materialize actual cover bytes (same-origin data URL) and extract exact adaptive cover-art palette
-    // without CORS taint or accidental amber DEFAULT_ADAPTIVE_PALETTE fallback override.
+    // Resolve cover art & extract palette in Electron main (immune to CORS/vault-media issues),
+    // with renderer loadCoverImageAsDataUrl fallback for browser preview only.
     let paletteActive = true;
     const coverUrl = getEffectiveCoverUrl(track);
+    const coverUrls = collectTrackCoverUrls(track);
+    const artKey =
+      track.customCoverKey ||
+      track.embeddedCoverKey ||
+      track.coverCandidates?.find((c) => Boolean(c.cacheKey))?.cacheKey ||
+      null;
+
     setMaterializedCoverDataUrl(null);
+    setResolvedCoverPath(null);
+    setResolvedCoverLoaded(null);
+    setCoverWarning(null);
     if (track.id === currentTrackId && !isDefaultFallbackAdaptivePalette(liveThemeAdaptivePalette)) {
       setTrackAdaptivePalette(liveThemeAdaptivePalette);
     } else {
       setTrackAdaptivePalette(null);
     }
 
-    if (coverUrl) {
-      void (async () => {
+    void (async () => {
+      if (vaultApi.isElectron) {
+        const resolved = await vaultApi.clip
+          .resolveCover({
+            artCacheKey: artKey,
+            coverUrl,
+            coverUrls,
+            trackFilePath: track.filePath,
+          })
+          .catch(() => null);
+        if (!paletteActive) return;
+        if (resolved && resolved.loaded) {
+          setResolvedCoverLoaded(true);
+          setResolvedCoverPath(resolved.filePath ?? null);
+          if (resolved.dataUrl) setMaterializedCoverDataUrl(resolved.dataUrl);
+          if (resolved.palette && !isDefaultFallbackAdaptivePalette(resolved.palette)) {
+            setTrackAdaptivePalette(resolved.palette);
+          }
+          setCoverWarning(null);
+          return;
+        }
+        if (resolved) {
+          setResolvedCoverLoaded(false);
+          setCoverWarning(resolved.warning ?? 'Cover art could not be loaded — using animated fallback backdrop.');
+        }
+      }
+
+      if (coverUrl) {
         const dataUrl = await loadCoverImageAsDataUrl(coverUrl);
         if (!paletteActive) return;
-        if (dataUrl) setMaterializedCoverDataUrl(dataUrl);
+        if (dataUrl) {
+          setMaterializedCoverDataUrl(dataUrl);
+          setResolvedCoverLoaded(true);
+          setCoverWarning(null);
+        } else if (!vaultApi.isElectron) {
+          setResolvedCoverLoaded(false);
+        }
         const pal = await extractPaletteFromImage(dataUrl ?? coverUrl);
         if (!paletteActive) return;
         if (!isDefaultFallbackAdaptivePalette(pal)) {
@@ -245,8 +331,12 @@ export const ClipMakerModal: React.FC = () => {
         } else if (track.id === currentTrackId && !isDefaultFallbackAdaptivePalette(liveThemeAdaptivePalette)) {
           setTrackAdaptivePalette(liveThemeAdaptivePalette);
         }
-      })();
-    }
+      } else {
+        setResolvedCoverLoaded(false);
+        setCoverWarning('No cover artwork found — using animated fallback backdrop.');
+      }
+    })();
+
     return () => {
       paletteActive = false;
     };
@@ -261,6 +351,8 @@ export const ClipMakerModal: React.FC = () => {
     totalDur,
     selectedModel,
     slowedReverb.enabled,
+    lyricSyncSettings.defaultSyncMode,
+    loadCachedWordSync,
   ]);
 
   // Subscribe to live MP4 video export progress
@@ -464,6 +556,8 @@ export const ClipMakerModal: React.FC = () => {
 
   const effectiveTimingOffsetMs = (karaokeConfig.timingOffsetMs ?? 0) + (track?.syncOffsetMs ?? 0);
 
+  const activeAiWordSync = useAiWordSync ? aiCacheEntry ?? null : null;
+
   // Live preview of .ass lyric cue count inside [startSec, endSec]
   const compiledAssPreview = useMemo(() => {
     if (!track || exportFormat !== 'mp4') return null;
@@ -473,6 +567,9 @@ export const ClipMakerModal: React.FC = () => {
       endSec,
       playbackRate: effectiveRate,
       timingOffsetMs: effectiveTimingOffsetMs,
+      wordLeadMs: lyricSyncSettings.wordLeadMs,
+      retimeDeltasMs: retimeDeltas,
+      aiWordSync: activeAiWordSync,
       aspect: videoAspect,
       lineCount: videoLineCount,
       animationMode: videoAnimationMode,
@@ -502,6 +599,9 @@ export const ClipMakerModal: React.FC = () => {
     endSec,
     effectiveRate,
     effectiveTimingOffsetMs,
+    lyricSyncSettings.wordLeadMs,
+    retimeDeltas,
+    activeAiWordSync,
     karaokeConfig,
     effectiveAdaptivePalette,
     liveCssAccentHex,
@@ -593,12 +693,38 @@ export const ClipMakerModal: React.FC = () => {
             }),
         });
 
-        // Ensure cover bytes & palette are materialized before compiling final ASS + FFmpeg payload
-        const coverDataUrlForExport =
-          materializedCoverDataUrl ??
-          (effectiveCoverUrl ? await loadCoverImageAsDataUrl(effectiveCoverUrl) : null);
-
+        // Resolve cover art & palette cleanly via main process before compiling final ASS + FFmpeg payload
+        let coverDataUrlForExport = materializedCoverDataUrl;
+        let coverFilePathForExport = resolvedCoverPath;
         let finalAdaptivePalette = effectiveAdaptivePalette;
+
+        if (vaultApi.isElectron && (!coverDataUrlForExport || !finalAdaptivePalette)) {
+          const resolved = await vaultApi.clip
+            .resolveCover({
+              artCacheKey: trackCoverKey,
+              coverUrl: effectiveCoverUrl,
+              coverUrls: collectTrackCoverUrls(track),
+              trackFilePath: track.filePath,
+            })
+            .catch(() => null);
+          if (resolved?.loaded) {
+            coverDataUrlForExport = coverDataUrlForExport ?? resolved.dataUrl ?? null;
+            coverFilePathForExport = coverFilePathForExport ?? resolved.filePath ?? null;
+            if (!finalAdaptivePalette && resolved.palette && !isDefaultFallbackAdaptivePalette(resolved.palette)) {
+              finalAdaptivePalette = resolved.palette;
+            }
+            setResolvedCoverLoaded(true);
+            setCoverWarning(null);
+          } else if (resolved) {
+            setResolvedCoverLoaded(false);
+            setCoverWarning(resolved.warning ?? 'No cover artwork found — using animated fallback backdrop.');
+          }
+        }
+
+        if (!coverDataUrlForExport && effectiveCoverUrl) {
+          coverDataUrlForExport = await loadCoverImageAsDataUrl(effectiveCoverUrl);
+        }
+
         if (!finalAdaptivePalette && coverDataUrlForExport) {
           const freshPal = await extractPaletteFromImage(coverDataUrlForExport);
           if (!isDefaultFallbackAdaptivePalette(freshPal)) {
@@ -612,6 +738,9 @@ export const ClipMakerModal: React.FC = () => {
           endSec,
           playbackRate: effectiveRate,
           timingOffsetMs: effectiveTimingOffsetMs,
+          wordLeadMs: lyricSyncSettings.wordLeadMs,
+          retimeDeltasMs: retimeDeltas,
+          aiWordSync: activeAiWordSync,
           aspect: videoAspect,
           lineCount: videoLineCount,
           animationMode: videoAnimationMode,
@@ -625,7 +754,7 @@ export const ClipMakerModal: React.FC = () => {
           includeLyrics,
           showHeader,
           showSpectrum: showWaveform,
-          hasCover: Boolean(hasAnyCoverSource || coverDataUrlForExport),
+          hasCover: Boolean(hasAnyCoverSource || coverDataUrlForExport || coverFilePathForExport),
           trackTitle: track.title,
           trackArtist: track.artist || 'Juice WRLD',
           trackEra: track.eraName ?? track.eraCode ?? null,
@@ -652,12 +781,15 @@ export const ClipMakerModal: React.FC = () => {
           assContent: compiled.hasEvents ? compiled.assContent : null,
           artCacheKey: trackCoverKey,
           coverUrl: effectiveCoverUrl,
+          coverFilePath: coverFilePathForExport,
           coverDataUrl: coverDataUrlForExport,
           trackFilePath: track.filePath,
           showHeader,
           showWaveform,
           hasLyrics: compiled.hasLyricsEvents,
           hasMetadata: compiled.hasMetadataBlock,
+          layoutHasCover: compiled.layout.coverBox !== null,
+          animatedBackdrop,
           waveformAccentHex: compiled.style.accentHex,
           fontFilePath: compiled.style.resolvedVideoStyle.fontFilePath,
           preferVaapi: true,
@@ -1096,6 +1228,18 @@ export const ClipMakerModal: React.FC = () => {
               </div>
             )}
 
+            {showHeader && (resolvedCoverLoaded === false || isDefaultFallbackAdaptivePalette(effectiveAdaptivePalette)) && (
+              <div className="flex items-center gap-2 rounded-lg bg-amber-500/12 border border-amber-400/30 px-3 py-2 text-[11px] text-amber-200">
+                <AlertTriangle size={13} className="shrink-0 text-amber-300" />
+                <span>
+                  {coverWarning ||
+                    (resolvedCoverLoaded === false
+                      ? 'Cover art not found — rendering animated fallback backdrop.'
+                      : 'Using fallback accent palette — attach or pick a track cover for adaptive colors.')}
+                </span>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               {/* Aspect Ratio */}
               <div>
@@ -1223,9 +1367,17 @@ export const ClipMakerModal: React.FC = () => {
                   </span>
                 </>
               )}
+              {activeAiWordSync && (
+                <>
+                  <span className="text-white/30">·</span>
+                  <span className="text-[10px] font-semibold uppercase tracking-wide text-violet-300">
+                    AI Sync
+                  </span>
+                </>
+              )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-4 pt-0.5 text-xs text-white/80">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-0.5 text-xs text-white/80">
               <label className="inline-flex items-center gap-1.5 cursor-pointer">
                 <input
                   type="checkbox"
@@ -1253,6 +1405,49 @@ export const ClipMakerModal: React.FC = () => {
                 />
                 Spectrum Visualizer
               </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={animatedBackdrop}
+                  onChange={(e) => setAnimatedBackdrop(e.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                Animated Backdrop
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={useAiWordSync}
+                  disabled={!rawLrc}
+                  onChange={(e) => setUseAiWordSync(e.target.checked)}
+                  className="accent-violet-400"
+                />
+                Use AI Word-Sync
+              </label>
+              {rawLrc && !aiCacheEntry && (
+                <button
+                  type="button"
+                  disabled={aiAlignProgress?.status === 'aligning'}
+                  onClick={() => {
+                    if (!lyricSyncEnv?.ready) {
+                      closeClipMaker();
+                      setActiveView('settings');
+                      setSettingsTab('ai-word-sync');
+                      return;
+                    }
+                    setUseAiWordSync(true);
+                    void alignWordSyncTrack(track.id, { priorityMs: Math.round(startSec * 1000) });
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/35 text-[10.5px] font-semibold text-violet-200 transition disabled:opacity-45"
+                >
+                  <Wand2 size={11} />
+                  {aiAlignProgress?.status === 'aligning'
+                    ? `Syncing ${Math.round(aiAlignProgress.percent ?? 0)}%…`
+                    : lyricSyncEnv?.ready
+                      ? 'Sync Words Now'
+                      : 'Install AI Word-Sync'}
+                </button>
+              )}
             </div>
           </div>
         )}

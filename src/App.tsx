@@ -6,6 +6,7 @@ import { usePlaylistStore } from './stores/usePlaylistStore';
 import { useRadioStore } from './stores/useRadioStore';
 import { useThemeStore } from './stores/useThemeStore';
 import { useKaraokeStore } from './stores/useKaraokeStore';
+import { useLyricSyncStore } from './stores/useLyricSyncStore';
 import { useSettingsStore } from './stores/useSettingsStore';
 import { useStatsStore } from './stores/useStatsStore';
 import { useGamesStore } from './stores/useGamesStore';
@@ -223,6 +224,7 @@ const MainWorkspace: React.FC = () => {
       void useSettingsStore.getState().cleanRamNow(aggressive);
     };
 
+    useLyricSyncStore.getState().initSubscription();
     usePlayerStore.getState().initEngine(runSweep);
     void Promise.all([
       useLibraryStore.getState().hydrate(),
@@ -230,6 +232,7 @@ const MainWorkspace: React.FC = () => {
       useRadioStore.getState().hydrate(),
       useThemeStore.getState().hydrate(),
       useKaraokeStore.getState().hydrate(),
+      useLyricSyncStore.getState().hydrate(),
       useStatsStore.getState().hydrate(),
       useGamesStore.getState().hydrate(),
       useXpStore.getState().hydrate(),
@@ -310,6 +313,11 @@ const MainWorkspace: React.FC = () => {
 
   useEffect(() => {
     useStemsStore.getState().deactivateStemsForTrackChange(currentTrackId);
+    const { queueIds, queueIndex } = usePlayerStore.getState();
+    const nextTrackId = queueIndex >= 0 && queueIndex + 1 < queueIds.length ? queueIds[queueIndex + 1] : null;
+    if (nextTrackId) {
+      void useLyricSyncStore.getState().preCacheNextTrackIfEnabled(nextTrackId);
+    }
   }, [currentTrackId]);
 
   useEffect(() => {

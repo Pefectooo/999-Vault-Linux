@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
+import { parseFile } from 'music-metadata';
+import { releaseGpuLock, tryAcquireGpuLock } from './gpuLock.js';
 import {
   computeClipLayoutGeometry,
   getClipVideoDimensions,
@@ -43,6 +45,8 @@ export interface RunClipVideoExportOptions {
   sourceAudioPath?: string | null;
   showHeader: boolean;
   showWaveform: boolean;
+  layoutHasCover?: boolean;
+  animatedBackdrop?: boolean;
   accentHex?: string;
   fontFilePath?: string | null;
   preferVaapi?: boolean;
@@ -431,7 +435,7 @@ async function transcodeToStandardCoverPng(inputPath: string, outPngPath: string
       '-frames:v',
       '1',
       '-vf',
-      "scale='min(1200,iw)':'min(1200,ih)':force_original_aspect_ratio=decrease,setsar=1,format=rgb24",
+      "scale='min(1200,iw)':'min(1200,ih)':force_original_aspect_ratio=decrease,scale='max(2,trunc(iw/2)*2)':'max(2,trunc(ih/2)*2)',setsar=1,format=rgb24",
       outPngPath,
     ],
     10_000
@@ -446,9 +450,9 @@ async function transcodeToStandardCoverPng(inputPath: string, outPngPath: string
 }
 
 /**
- * Resolves cover art from local path, `file://` URL, `data:image/...;base64,...`, or embedded
- * audio container picture (`ffmpeg -map 0:v:0 -frames:v 1`) and materializes a guaranteed
- * opaque RGB24 PNG at `<tmpDir>/cover.png` for FFmpeg compositing.
+ * Resolves cover art from local path, `file://` URL, `data:image/...;base64,...`,
+ * `music-metadata` embedded picture, or `ffmpeg -map 0:v:0 -frames:v 1`, and materializes
+ * an even-dimension opaque RGB24 PNG at `<tmpDir>/cover.png`.
  */
 export async function resolveAndMaterializeCoverPng(options: {
   tmpDir: string;
@@ -492,12 +496,30 @@ export async function resolveAndMaterializeCoverPng(options: {
     }
   }
 
-  // 3. Final fallback: embedded album art inside the source audio container
+  // 3. Embedded album art via music-metadata (fast, supports FLAC/MP3/M4A/OGG) before ffmpeg fallback
   const normalizedAudio = normalizeLocalCoverPath(options.sourceAudioPath);
   if (normalizedAudio) {
     try {
       const st = await fs.stat(normalizedAudio);
       if (st.isFile() && st.size > 0) {
+        const meta = await parseFile(normalizedAudio, { skipCovers: false }).catch(() => null);
+        const pic = meta?.common.picture?.[0];
+        if (pic?.data && pic.data.length > 0 && pic.data.length <= MAX_COVER_BYTES) {
+          const fmt = (pic.format || '').toLowerCase();
+          const ext = fmt.includes('png') ? 'png' : fmt.includes('webp') ? 'webp' : 'jpg';
+          const rawMetaFile = path.join(options.tmpDir, `cover_meta.${ext}`);
+          try {
+            await fs.writeFile(rawMetaFile, Buffer.from(pic.data));
+            const ok = await transcodeToStandardCoverPng(rawMetaFile, outPngPath);
+            await fs.unlink(rawMetaFile).catch(() => {});
+            if (ok) {
+              return { loaded: true, coverPngPath: outPngPath, source: 'embedded' };
+            }
+          } catch {
+            await fs.unlink(rawMetaFile).catch(() => {});
+          }
+        }
+
         const extractedRaw = path.join(options.tmpDir, 'cover_embedded.png');
         const extRes = await runSimpleCommand(
           'ffmpeg',
@@ -514,7 +536,7 @@ export async function resolveAndMaterializeCoverPng(options: {
             '-frames:v',
             '1',
             '-vf',
-            "scale='min(1200,iw)':'min(1200,ih)':force_original_aspect_ratio=decrease,setsar=1,format=rgb24",
+            "scale='min(1200,iw)':'min(1200,ih)':force_original_aspect_ratio=decrease,scale='max(2,trunc(iw/2)*2)':'max(2,trunc(ih/2)*2)',setsar=1,format=rgb24",
             extractedRaw,
           ],
           10_000
@@ -537,7 +559,7 @@ export async function resolveAndMaterializeCoverPng(options: {
     loaded: false,
     coverPngPath: null,
     source: 'none',
-    warning: 'No cover art could be resolved; rendered with tinted dark gradient backdrop.',
+    warning: 'No cover art could be resolved; rendered with animated dark gradient backdrop.',
   };
 }
 
@@ -697,6 +719,8 @@ export function buildClipFiltergraphSpec(opts: {
   durationSec: number;
   lineCount?: ClipVideoLineCount;
   hasCover: boolean;
+  layoutHasCover?: boolean;
+  animatedBackdrop?: boolean;
   showHeader: boolean;
   showWaveform: boolean;
   hasLyrics?: boolean;
@@ -706,11 +730,15 @@ export function buildClipFiltergraphSpec(opts: {
   accentHex?: string;
   useVaapiUpload?: boolean;
 }): BuildClipFiltergraphResult {
+  const effectiveLayoutHasCover =
+    typeof opts.layoutHasCover === 'boolean' ? opts.layoutHasCover : opts.hasCover;
+  const animatedBackdrop = opts.animatedBackdrop !== false;
+
   const layout = computeClipLayoutGeometry({
     aspect: opts.aspect,
     showHeader: opts.showHeader,
     showSpectrum: opts.showWaveform,
-    hasCover: opts.hasCover,
+    hasCover: effectiveLayoutHasCover,
     hasLyrics: opts.hasLyrics ?? opts.hasAss,
     hasMetadata: opts.hasMetadata ?? false,
     lineCount: opts.lineCount ?? 3,
@@ -719,6 +747,7 @@ export function buildClipFiltergraphSpec(opts: {
   const { width, height } = layout;
   const fps = opts.fps === 60 ? 60 : 30;
   const durStr = Math.max(0.5, opts.durationSec).toFixed(3);
+  const loopFrames = Math.max(1, Math.ceil(opts.durationSec * fps) + fps);
   const accentColor = sanitizeFfmpegColor(opts.accentHex, '0xA855F7');
 
   const extraInputFiles: string[] = [];
@@ -728,97 +757,159 @@ export function buildClipFiltergraphSpec(opts: {
   };
 
   const coverIdx = opts.hasCover ? nextInputIdx('cover.png') : -1;
-  const auraIdx = layout.auraCenter ? nextInputIdx('aura.png') : -1;
+  const auraPrimaryIdx = animatedBackdrop
+    ? nextInputIdx('aura_primary.png')
+    : layout.auraCenter
+      ? nextInputIdx('aura.png')
+      : -1;
+  const auraSecondaryIdx = animatedBackdrop ? nextInputIdx('aura_secondary.png') : -1;
   const shadowIdx = opts.hasCover && layout.coverBox ? nextInputIdx('cover_shadow.png') : -1;
   const maskIdx = opts.hasCover && layout.coverBox ? nextInputIdx('cover_mask.png') : -1;
   const rimIdx = opts.hasCover && layout.coverBox ? nextInputIdx('cover_rim.png') : -1;
   const specCardIdx = opts.showWaveform && layout.spectrumBox ? nextInputIdx('spectrum_card.png') : -1;
 
   const chains: string[] = [];
+  let currentLabel = 'base_v';
 
-  // 1. Static Still Base Frame: blurred atmospheric cover backdrop OR dark obsidian matte fallback
-  if (opts.hasCover && coverIdx > 0) {
-    if (layout.coverBox) {
-      chains.push(`[${coverIdx}:v]split=2[cov_bg_src][cov_card_src]`);
+  if (animatedBackdrop) {
+    // 1A. Animated 60fps Atmospheric Backdrop: oversized blurred cover + Ken Burns drift + dual drifting radial auras + pre-loop vignette
+    if (opts.hasCover && coverIdx > 0) {
+      const bgW = width + 160; // even (+160)
+      const bgH = height + 100; // even (+100)
+      if (layout.coverBox) {
+        chains.push(`[${coverIdx}:v]split=2[cov_bg_src][cov_card_src]`);
+      } else {
+        chains.push(`[${coverIdx}:v]copy[cov_bg_src]`);
+      }
       chains.push(
-        `[cov_bg_src]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,gblur=sigma=42:steps=2,eq=brightness=-0.26:saturation=1.22,vignette=PI/4,format=rgba[still_0]`
+        `[cov_bg_src]scale=${bgW}:${bgH}:force_original_aspect_ratio=increase,crop=${bgW}:${bgH},setsar=1,gblur=sigma=42:steps=2,eq=brightness=-0.26:saturation=1.22,vignette=PI/4,format=yuv420p[bg_still]`
+      );
+      chains.push(
+        `[bg_still]loop=loop=${loopFrames}:size=1:start=0,settb=1/${fps},setpts=N,trim=duration=${durStr},crop=w=${width}:h=${height}:x='(in_w-out_w)/2+48*sin(2*PI*t/12)':y='(in_h-out_h)/2+30*cos(2*PI*t/15)',setsar=1[bg_kb]`
       );
     } else {
       chains.push(
-        `[${coverIdx}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,gblur=sigma=42:steps=2,eq=brightness=-0.26:saturation=1.22,vignette=PI/4,format=rgba[still_0]`
+        `color=c=0x0B0C14:s=${width}x${height}:r=${fps}:d=${durStr},settb=1/${fps},setsar=1,format=yuv420p[bg_kb]`
       );
     }
+
+    let bgLabel = 'bg_kb';
+    if (auraPrimaryIdx > 0) {
+      const a1W = opts.aspect === '16:9' ? 880 : 760;
+      const a1H = opts.aspect === '16:9' ? 820 : 760;
+      const cx1 = layout.auraCenter ? layout.auraCenter.x : Math.round(width * 0.25);
+      const cy1 = layout.auraCenter ? layout.auraCenter.y : Math.round(height * 0.34);
+      const baseX1 = Math.round(cx1 - a1W / 2);
+      const baseY1 = Math.round(cy1 - a1H / 2);
+      const ampX1 = opts.hasCover ? 52 : 110;
+      const ampY1 = opts.hasCover ? 34 : 74;
+      chains.push(`[${auraPrimaryIdx}:v]scale=${a1W}:${a1H}:flags=bilinear,setsar=1,format=yuva420p[aura_p]`);
+      chains.push(
+        `[${bgLabel}][aura_p]overlay=x='${baseX1}+${ampX1}*sin(2*PI*t/9)':y='${baseY1}+${ampY1}*cos(2*PI*t/11)':eval=frame:eof_action=repeat:format=yuv420[bg_a1]`
+      );
+      bgLabel = 'bg_a1';
+    }
+    if (auraSecondaryIdx > 0) {
+      const a2W = opts.aspect === '16:9' ? 980 : 820;
+      const a2H = opts.aspect === '16:9' ? 880 : 820;
+      const cx2 = Math.round(width * 0.78);
+      const cy2 = Math.round(height * 0.68);
+      const baseX2 = Math.round(cx2 - a2W / 2);
+      const baseY2 = Math.round(cy2 - a2H / 2);
+      const ampX2 = opts.hasCover ? 68 : 130;
+      const ampY2 = opts.hasCover ? 42 : 84;
+      chains.push(`[${auraSecondaryIdx}:v]scale=${a2W}:${a2H}:flags=bilinear,setsar=1,format=yuva420p[aura_s2]`);
+      chains.push(
+        `[${bgLabel}][aura_s2]overlay=x='${baseX2}+${ampX2}*cos(2*PI*t/10)':y='${baseY2}+${ampY2}*sin(2*PI*t/13)':eval=frame:eof_action=repeat:format=yuv420[bg_a2]`
+      );
+      bgLabel = 'bg_a2';
+    }
+    currentLabel = bgLabel;
   } else {
+    // 1B. Static Atmospheric Base (when user explicitly toggles Animated Backdrop OFF) — finite loop!
+    if (opts.hasCover && coverIdx > 0) {
+      if (layout.coverBox) {
+        chains.push(`[${coverIdx}:v]split=2[cov_bg_src][cov_card_src]`);
+        chains.push(
+          `[cov_bg_src]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,gblur=sigma=42:steps=2,eq=brightness=-0.26:saturation=1.22,vignette=PI/4,format=yuv420p[still_0]`
+        );
+      } else {
+        chains.push(
+          `[${coverIdx}:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,gblur=sigma=42:steps=2,eq=brightness=-0.26:saturation=1.22,vignette=PI/4,format=yuv420p[still_0]`
+        );
+      }
+    } else {
+      chains.push(
+        `color=c=0x0B0C14:s=${width}x${height}:d=1:r=${fps},trim=end_frame=1,setsar=1,vignette=PI/3.6,format=yuv420p[still_0]`
+      );
+    }
+
+    let stillLabel = 'still_0';
+    if (auraPrimaryIdx > 0 && layout.auraCenter) {
+      const auraW = opts.aspect === '16:9' ? 980 : 780;
+      const auraH = opts.aspect === '16:9' ? 900 : 780;
+      const auraX = Math.round(layout.auraCenter.x - auraW / 2);
+      const auraY = Math.round(layout.auraCenter.y - auraH / 2);
+      chains.push(`[${auraPrimaryIdx}:v]scale=${auraW}:${auraH}:flags=bilinear,setsar=1,format=yuva420p[aura_s]`);
+      chains.push(`[${stillLabel}][aura_s]overlay=x=${auraX}:y=${auraY}:format=yuv420[still_aura]`);
+      stillLabel = 'still_aura';
+    }
     chains.push(
-      `color=c=0x0B0C14:s=${width}x${height}:d=1:r=${fps},trim=end_frame=1,setsar=1,vignette=PI/3.6,format=rgba[still_0]`
+      `[${stillLabel}]setsar=1,loop=loop=${loopFrames}:size=1:start=0,settb=1/${fps},setpts=N,trim=duration=${durStr},format=yuv420p[base_v]`
     );
   }
 
-  let stillLabel = 'still_0';
-
-  // 2. Soft Cover/Accent-Tinted Radial Aura Glow anchored behind left column / cover card
-  if (auraIdx > 0 && layout.auraCenter) {
-    const auraW = opts.aspect === '16:9' ? 980 : 780;
-    const auraH = opts.aspect === '16:9' ? 900 : 780;
-    const auraX = Math.round(layout.auraCenter.x - auraW / 2);
-    const auraY = Math.round(layout.auraCenter.y - auraH / 2);
-    chains.push(`[${auraIdx}:v]scale=${auraW}:${auraH}:flags=bilinear,setsar=1,format=rgba[aura_s]`);
-    chains.push(`[${stillLabel}][aura_s]overlay=x=${auraX}:y=${auraY}:format=auto[still_aura]`);
-    stillLabel = 'still_aura';
-  }
-
-  // 3. Rounded Cover Art Card (matching W×H + setsar=1 alphamerge + soft shadow + translucent accent rim)
+  // 2. Rounded Cover Art Card (single-frame overlays with eof_action=repeat — zero extra loops!)
   if (opts.hasCover && layout.coverBox && shadowIdx > 0 && maskIdx > 0 && rimIdx > 0) {
     const cb = layout.coverBox;
     const shadowPad = 28;
+    chains.push(`[${shadowIdx}:v]setsar=1,format=yuva420p[cov_sh]`);
     chains.push(
-      `[${shadowIdx}:v]setsar=1,format=rgba[cov_sh]`
-    );
-    chains.push(
-      `[${stillLabel}][cov_sh]overlay=x=${cb.x - shadowPad}:y=${cb.y - shadowPad}:format=auto[still_sh]`
+      `[${currentLabel}][cov_sh]overlay=x=${cb.x - shadowPad}:y=${cb.y - shadowPad}:eof_action=repeat:format=yuv420[v_sh]`
     );
     chains.push(
       `[cov_card_src]scale=${cb.width}:${cb.height}:force_original_aspect_ratio=increase,crop=${cb.width}:${cb.height},setsar=1,format=rgba[cov_sq]`
     );
     chains.push(`[${maskIdx}:v]scale=${cb.width}:${cb.height},setsar=1,format=gray[cov_mask]`);
-    chains.push(`[cov_sq][cov_mask]alphamerge[cov_round]`);
-    chains.push(`[still_sh][cov_round]overlay=x=${cb.x}:y=${cb.y}:format=auto[still_cov_inner]`);
-    chains.push(`[${rimIdx}:v]scale=${cb.width}:${cb.height},setsar=1,format=rgba[cov_rim]`);
-    chains.push(`[still_cov_inner][cov_rim]overlay=x=${cb.x}:y=${cb.y}:format=auto[still_cov]`);
-    stillLabel = 'still_cov';
+    chains.push(`[cov_sq][cov_mask]alphamerge,format=yuva420p[cov_round]`);
+    chains.push(
+      `[v_sh][cov_round]overlay=x=${cb.x}:y=${cb.y}:eof_action=repeat:format=yuv420[v_cov_inner]`
+    );
+    chains.push(`[${rimIdx}:v]scale=${cb.width}:${cb.height},setsar=1,format=yuva420p[cov_rim]`);
+    chains.push(
+      `[v_cov_inner][cov_rim]overlay=x=${cb.x}:y=${cb.y}:eof_action=repeat:format=yuv420[v_cov]`
+    );
+    currentLabel = 'v_cov';
   }
 
-  // 4. Frosted Dark Rounded Card Container for LIVE SPECTRUM (strictly inside layout.spectrumBox)
+  // 3. Frosted Dark Rounded Card Container for LIVE SPECTRUM (strictly inside layout.spectrumBox)
   if (opts.showWaveform && layout.spectrumBox && specCardIdx > 0) {
     const sb = layout.spectrumBox;
-    chains.push(`[${specCardIdx}:v]setsar=1,format=rgba[scard]`);
-    chains.push(`[${stillLabel}][scard]overlay=x=${sb.x}:y=${sb.y}:format=auto[still_scard]`);
-    stillLabel = 'still_scard';
+    chains.push(`[${specCardIdx}:v]setsar=1,format=yuva420p[scard]`);
+    chains.push(
+      `[${currentLabel}][scard]overlay=x=${sb.x}:y=${sb.y}:eof_action=repeat:format=yuv420[v_scard]`
+    );
+    currentLabel = 'v_scard';
   }
 
-  // Loop the finished static canvas at EXACT 1/fps timebase (zero 25fps PTS quantization!)
-  chains.push(
-    `[${stillLabel}]setsar=1,loop=loop=-1:size=1:start=0,settb=1/${fps},setpts=N,fps=${fps},trim=duration=${durStr},format=rgba[base_v]`
-  );
-
-  let currentLabel = 'base_v';
-
-  // 5. True-CFR Segmented LIVE SPECTRUM Vertical Bars strictly inside layout.spectrumBarsBox
+  // 4. True-CFR Segmented LIVE SPECTRUM Vertical Bars strictly inside layout.spectrumBarsBox
+  // Pass `r=${fps}` directly to showfreqs (which otherwise defaults to 25 fps!) and DO NOT
+  // insert `fps=...,settb=...` between showfreqs and overlay — FFmpeg 6.1.1 hits a framesync/vf_fps
+  // deadlock & multi-GB RAM leak when vf_fps sits upstream of overlay.
   if (opts.showWaveform && layout.spectrumBarsBox) {
     const bars = layout.spectrumBarsBox;
     const barStep = bars.width >= 400 ? 14 : bars.width >= 240 ? 11 : 9;
 
-    // win_size=2048 + overlap=0.75 => hop=512 samples => 48000/512 = 93.75 native FFT fps (> 60fps!)
     chains.push(
-      `[0:a]showfreqs=s=${bars.width}x${bars.height}:mode=bar:ascale=log:fscale=log:win_size=2048:overlap=0.75:averaging=2:cmode=combined:colors=${accentColor}|${accentColor},fps=${fps},settb=1/${fps},drawgrid=w=${barStep}:h=7:t=2:c=0x000000,colorkey=0x000000:0.06:0.04,setsar=1,format=rgba[spec]`
+      `[0:a]showfreqs=s=${bars.width}x${bars.height}:r=${fps}:mode=bar:ascale=log:fscale=log:win_size=2048:overlap=0.75:averaging=2:cmode=combined:colors=${accentColor}|${accentColor},drawgrid=w=${barStep}:h=7:t=2:c=0x000000,colorkey=0x000000:0.06:0.04,setsar=1,format=yuva420p[spec]`
     );
     chains.push(
-      `[${currentLabel}][spec]overlay=x=${bars.x}:y=${bars.y}:eval=frame:shortest=1:format=auto[v_spec]`
+      `[${currentLabel}][spec]overlay=x=${bars.x}:y=${bars.y}:eval=frame:shortest=1:format=yuv420[v_spec]`
     );
     currentLabel = 'v_spec';
   }
 
-  // 6. True-CFR Accent-Matched Progress Bar strictly isolated inside layout.progressBarBox
+  // 5. True-CFR Accent-Matched Progress Bar strictly isolated inside layout.progressBarBox
   const pb = layout.progressBarBox;
   chains.push(
     `color=c=0xFFFFFF@0.16:s=${pb.width}x${pb.height}:r=${fps}:d=${durStr},settb=1/${fps},setsar=1,format=rgba[ptrack]`
@@ -827,14 +918,14 @@ export function buildClipFiltergraphSpec(opts: {
     `color=c=${accentColor}@0.96:s=${pb.width}x${pb.height}:r=${fps}:d=${durStr},settb=1/${fps},setsar=1,format=rgba[pfill]`
   );
   chains.push(
-    `[ptrack][pfill]overlay=x='-w+w*min(1,t/${durStr})':y=0:eval=frame:shortest=1:format=auto[pbar]`
+    `[ptrack][pfill]overlay=x='-w+w*min(1,t/${durStr})':y=0:eval=frame:shortest=1:format=auto,format=yuva420p[pbar]`
   );
   chains.push(
-    `[${currentLabel}][pbar]overlay=x=${pb.x}:y=${pb.y}:eval=frame:shortest=1:format=auto[v_bar]`
+    `[${currentLabel}][pbar]overlay=x=${pb.x}:y=${pb.y}:eval=frame:shortest=1:format=yuv420[v_bar]`
   );
   currentLabel = 'v_bar';
 
-  // 7. Burned-in ASS Karaoke Subtitles, Smooth \move Transitions, Header & Metadata
+  // 6. Burned-in ASS Karaoke Subtitles, Smooth \move Transitions, Header & Metadata
   if (opts.hasAss) {
     const assFilter = opts.hasFontsDir
       ? `ass=filename='karaoke.ass':fontsdir='fonts'`
@@ -843,7 +934,7 @@ export function buildClipFiltergraphSpec(opts: {
     currentLabel = 'v_ass';
   }
 
-  // 8. Final Pixel Format / Exact CFR Frame Rate Normalization
+  // 7. Final Pixel Format / Exact CFR Frame Rate Normalization
   if (opts.useVaapiUpload) {
     chains.push(`[${currentLabel}]fps=${fps},settb=1/${fps},setsar=1,format=nv12,hwupload[vout]`);
   } else {
@@ -863,6 +954,8 @@ export function buildClipFiltergraph(opts: {
   durationSec: number;
   lineCount?: ClipVideoLineCount;
   hasCover: boolean;
+  layoutHasCover?: boolean;
+  animatedBackdrop?: boolean;
   showHeader: boolean;
   showWaveform: boolean;
   hasLyrics?: boolean;
@@ -1249,12 +1342,18 @@ export async function exportClipKaraokeVideo(
 
     const hasFontsDir = hasAss ? await stageOptionalFontFile(options.fontFilePath, tmpDir) : false;
 
+    const effectiveLayoutHasCover =
+      typeof options.layoutHasCover === 'boolean' ? options.layoutHasCover : hasCover;
+    const animatedBackdrop = options.animatedBackdrop !== false;
+
     const commonSpecOpts = {
       aspect,
       fps,
       durationSec,
       lineCount,
       hasCover,
+      layoutHasCover: effectiveLayoutHasCover,
+      animatedBackdrop,
       showHeader: options.showHeader,
       showWaveform: options.showWaveform,
       hasLyrics: options.hasLyrics ?? hasAss,
@@ -1271,7 +1370,22 @@ export async function exportClipKaraokeVideo(
 
     // Generate crisp zero-dependency PNG masks/plates matched pixel-for-pixel to layout geometry
     const assetWrites: Array<Promise<void>> = [];
-    if (previewSpec.layout.auraCenter) {
+    if (animatedBackdrop) {
+      const primaryAlpha = hasCover ? 0.16 : 0.34;
+      const secondaryAlpha = hasCover ? 0.18 : 0.28;
+      assetWrites.push(
+        fs.writeFile(
+          path.join(tmpDir, 'aura_primary.png'),
+          createRadialAuraPng(256, validatedAccentHex, primaryAlpha)
+        )
+      );
+      assetWrites.push(
+        fs.writeFile(
+          path.join(tmpDir, 'aura_secondary.png'),
+          createRadialAuraPng(256, validatedAccentHex, secondaryAlpha)
+        )
+      );
+    } else if (previewSpec.layout.auraCenter) {
       assetWrites.push(
         fs.writeFile(path.join(tmpDir, 'aura.png'), createRadialAuraPng(256, validatedAccentHex, 0.28))
       );
@@ -1319,31 +1433,47 @@ export async function exportClipKaraokeVideo(
     };
 
     if (tryVaapi) {
-      const vaapiSpec = buildClipFiltergraphSpec({
-        ...commonSpecOpts,
-        useVaapiUpload: true,
-      });
-      await fs.writeFile(filterScriptPath, vaapiSpec.filtergraph, 'utf8');
-      encodeResult = await runFfmpegEncodePass({
-        job,
-        jobId,
-        tmpDir,
-        filterScriptPath,
-        ffmpegMajor: caps.ffmpegMajorVersion,
-        fps,
-        extraInputFiles: vaapiSpec.extraInputFiles,
-        durationSec,
-        partPath,
-        useVaapi: true,
-        onProgress: options.onProgress,
-      });
+      const gpuLockToken = `video-export-${jobId}-${Date.now()}`;
+      if (tryAcquireGpuLock('video-export', gpuLockToken)) {
+        try {
+          const vaapiSpec = buildClipFiltergraphSpec({
+            ...commonSpecOpts,
+            useVaapiUpload: true,
+          });
+          await fs.writeFile(filterScriptPath, vaapiSpec.filtergraph, 'utf8');
+          encodeResult = await runFfmpegEncodePass({
+            job,
+            jobId,
+            tmpDir,
+            filterScriptPath,
+            ffmpegMajor: caps.ffmpegMajorVersion,
+            fps,
+            extraInputFiles: vaapiSpec.extraInputFiles,
+            durationSec,
+            partPath,
+            useVaapi: true,
+            onProgress: options.onProgress,
+          });
+        } finally {
+          releaseGpuLock('video-export', gpuLockToken);
+        }
 
-      if (!encodeResult.ok && !encodeResult.cancelled && caps.libx264Available) {
-        await fs.unlink(partPath).catch(() => {});
+        if (!encodeResult.ok && !encodeResult.cancelled && caps.libx264Available) {
+          await fs.unlink(partPath).catch(() => {});
+          usedEncoder = 'libx264';
+          options.onProgress?.({
+            jobId,
+            stage: 'VAAPI unavailable — switching to CPU libx264…',
+            pct: 5,
+            encoder: 'libx264',
+          });
+        }
+      } else {
         usedEncoder = 'libx264';
+        warnings.push('GPU busy with another task — encoded using CPU libx264.');
         options.onProgress?.({
           jobId,
-          stage: 'VAAPI unavailable — switching to CPU libx264…',
+          stage: 'GPU busy — encoding on CPU libx264…',
           pct: 5,
           encoder: 'libx264',
         });

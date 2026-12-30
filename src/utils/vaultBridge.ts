@@ -4,10 +4,14 @@ import type {
   BatchRenameRequestItem,
   BatchRenameResultItem,
   CachedStemsResult,
+  ClipCoverResolvePayload,
+  ClipCoverResolveResult,
   ClipVideoCapabilities,
   ClipVideoExportPayload,
   ClipVideoExportProgress,
   ClipVideoExportResult,
+  LyricSyncCacheEntry,
+  LyricSyncMode,
   MemoryStats,
   RadioMoodScanProgress,
   RadioMoodScanResult,
@@ -20,7 +24,10 @@ import type {
   StemZipExportPayload,
   StemZipExportResult,
   SweepResult,
+  WordSyncEnvironmentStatus,
+  WordSyncProgressEvent,
 } from '../types';
+import { DEFAULT_WORD_SYNC_MODEL_ID } from '../audio/lyricSyncTypes';
 import { extractLyricMoodFeatures, MOOD_CLASSIFIER_VERSION } from '../audio/radioMoodClassifier';
 import { searchLyricsContent, type LocalLyricSearchHit } from './lyricSearch';
 
@@ -243,8 +250,42 @@ export interface VaultBridgeApi {
     scanMoodIndex: (tracks: RadioMoodScanTrackInput[]) => Promise<RadioMoodScanResult>;
     onMoodScanProgress: (cb: (progress: RadioMoodScanProgress) => void) => () => void;
   };
+  lyricsSync: {
+    getEnvironment: () => Promise<WordSyncEnvironmentStatus>;
+    installEngine: (opts?: {
+      backend?: 'auto' | 'rocm' | 'cpu';
+      modelId?: string;
+    }) => Promise<{ ok: boolean; error?: string; canFallbackToCpu?: boolean }>;
+    downloadModel: (modelId: string) => Promise<{ ok: boolean; error?: string }>;
+    setActiveModel: (modelId: string) => Promise<{ ok: boolean }>;
+    deleteModel: (modelId: string) => Promise<{ ok: boolean; error?: string }>;
+    uninstallEngine: () => Promise<{ ok: boolean }>;
+    cancelJob: () => Promise<boolean>;
+    clearCache: () => Promise<{ cleared: number }>;
+    getCached: (trackId: string, lrcHash?: string) => Promise<LyricSyncCacheEntry | null>;
+    alignTrack: (payload: {
+      trackId: string;
+      mode?: LyricSyncMode;
+      priorityMs?: number;
+      force?: boolean;
+      isPreCache?: boolean;
+      idleVramUnloadSec?: 0 | 90 | 300;
+    }) => Promise<{
+      ok: boolean;
+      cancelled?: boolean;
+      yielded?: boolean;
+      fromCache?: boolean;
+      canUpgradeToDryVocals?: boolean;
+      entry?: LyricSyncCacheEntry;
+      error?: string;
+    }>;
+    cancelAlign: () => Promise<boolean>;
+    unloadWorker: () => Promise<boolean>;
+    onProgress: (cb: (event: WordSyncProgressEvent) => void) => () => void;
+  };
   clip: {
     getVideoCapabilities: () => Promise<ClipVideoCapabilities>;
+    resolveCover: (payload: ClipCoverResolvePayload) => Promise<ClipCoverResolveResult>;
     exportVideo: (payload: ClipVideoExportPayload) => Promise<ClipVideoExportResult>;
     cancelVideo: (jobId: string) => Promise<boolean>;
     onVideoProgress: (cb: (progress: ClipVideoExportProgress) => void) => () => void;
@@ -781,6 +822,57 @@ const browserFallbackApi: VaultBridgeApi = {
     },
     onMoodScanProgress: () => () => {},
   },
+  lyricsSync: {
+    getEnvironment: async (): Promise<WordSyncEnvironmentStatus> => ({
+      installed: false,
+      ready: false,
+      engineVersion: 1,
+      manifestVersion: null,
+      selfTestOk: false,
+      backend: 'cpu',
+      gpuActive: false,
+      gpuName: 'Browser Preview (Requires Linux Electron Desktop)',
+      runtimeLabel: 'Browser Preview',
+      pythonVersion: null,
+      ffmpegFound: false,
+      venvDir: '~/.config/999-vault-linux/word-sync-venv',
+      modelsDir: '~/.config/999-vault-linux/word-sync-models',
+      cacheDir: '~/.cache/999-vault/lyric-sync',
+      activeModelId: DEFAULT_WORD_SYNC_MODEL_ID,
+      activeModelReady: false,
+      models: [],
+      cacheTrackCount: 0,
+      cacheBytes: 0,
+      warmWorkerLoaded: false,
+      gpuLockOwner: null,
+      canFallbackToCpu: false,
+      aiStemsVenvDetected: false,
+      aiStemsPythonVersion: null,
+      aiStemsTorchVersion: null,
+      error: null,
+    }),
+    installEngine: async () => ({
+      ok: false,
+      error: 'Local AI Word-Sync engine requires the native Linux Electron desktop app.',
+    }),
+    downloadModel: async () => ({
+      ok: false,
+      error: 'Downloading MMS-300M model weights requires the native Linux Electron desktop app.',
+    }),
+    setActiveModel: async () => ({ ok: true }),
+    deleteModel: async () => ({ ok: false, error: 'Requires Linux desktop app.' }),
+    uninstallEngine: async () => ({ ok: true }),
+    cancelJob: async () => false,
+    clearCache: async () => ({ cleared: 0 }),
+    getCached: async () => null,
+    alignTrack: async () => ({
+      ok: false,
+      error: 'AI Word-Sync alignment requires the native Linux Electron desktop app.',
+    }),
+    cancelAlign: async () => false,
+    unloadWorker: async () => false,
+    onProgress: () => () => {},
+  },
   clip: {
     getVideoCapabilities: async () => ({
       ffmpegAvailable: false,
@@ -790,6 +882,12 @@ const browserFallbackApi: VaultBridgeApi = {
       assFilterAvailable: false,
       installedFonts: ['Inter', 'DejaVu Sans'],
       ffmpegMajorVersion: 0,
+    }),
+    resolveCover: async () => ({
+      loaded: false,
+      source: 'none',
+      palette: null,
+      warning: 'Cover resolution runs natively in the Linux Electron desktop app.',
     }),
     exportVideo: async () => ({
       ok: false,

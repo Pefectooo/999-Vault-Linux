@@ -27,6 +27,7 @@ import {
   Scissors,
   Subtitles,
   Headphones,
+  Wand2,
 } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
@@ -37,6 +38,7 @@ import { useSettingsStore } from '../stores/useSettingsStore';
 import { usePlaylistStore } from '../stores/usePlaylistStore';
 import { useRadioStore } from '../stores/useRadioStore';
 import { useKaraokeStore } from '../stores/useKaraokeStore';
+import { useLyricSyncStore } from '../stores/useLyricSyncStore';
 import { useStatsStore } from '../stores/useStatsStore';
 import { useXpStore } from '../stores/useXpStore';
 import { THEME_PRESETS, FONT_OPTIONS, LAYOUT_PRESETS } from '../constants/themes';
@@ -50,6 +52,7 @@ import { vaultApi } from '../utils/vaultBridge';
 import { KaraokeStudioControls } from './KaraokeStudioControls';
 import { VaultHealthPanel } from './VaultHealthPanel';
 import { AiStemsSettingsPanel } from './AiStemsSettingsPanel';
+import { AiWordSyncSettingsTab } from './AiWordSyncSettingsTab';
 import {
   formatBackupAge,
   inspectBackupBundle,
@@ -71,6 +74,7 @@ const TABS = [
   { id: 'karaoke', label: 'Karaoke Styles', icon: <Subtitles size={15} /> },
   { id: 'audio', label: 'Audio & Output', icon: <Volume2 size={15} /> },
   { id: 'ai-stems', label: 'AI Stems', icon: <Mic2 size={15} /> },
+  { id: 'ai-word-sync', label: 'AI Word-Sync', icon: <Wand2 size={15} /> },
   { id: 'integrations', label: 'Integrations', icon: <Plug size={15} /> },
   { id: 'memory', label: 'Performance & Memory', icon: <Cpu size={15} /> },
 ] as const;
@@ -118,6 +122,7 @@ export const SettingsView: React.FC = () => {
       useRadioStore.getState().hydrate(),
       useThemeStore.getState().hydrate(),
       useKaraokeStore.getState().hydrate(),
+      useLyricSyncStore.getState().hydrate(),
       useStatsStore.getState().hydrate(),
       useSettingsStore.getState().hydrate(),
       useEqStore.getState().hydrate(),
@@ -2268,6 +2273,7 @@ export const SettingsView: React.FC = () => {
 
         {/* TAB 5B: AI STEMS (ROFORMER VOCAL ISOLATOR) */}
         {settingsTab === 'ai-stems' && <AiStemsSettingsPanel />}
+        {settingsTab === 'ai-word-sync' && <AiWordSyncSettingsTab />}
 
         {/* TAB 6: INTEGRATIONS */}
         {settingsTab === 'integrations' && (

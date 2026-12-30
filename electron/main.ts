@@ -42,18 +42,28 @@ import {
 } from './stemZipExporter.js';
 import { LibraryFolderWatcher } from './folderWatcher.js';
 import { scanRadioMoodLyricIndex } from './radioMoodScanner.js';
+import { parseFile } from 'music-metadata';
 import {
   cancelClipVideoExport,
   exportClipKaraokeVideo,
   probeFfmpegCapabilities,
   stopAllClipVideoExports,
 } from './clipVideoExporter.js';
+import { lyricSyncInstaller } from './lyricSyncInstaller.js';
+import { lyricSyncService } from './lyricSyncService.js';
+import {
+  extractAdaptivePaletteFromPixels,
+  FALLBACK_ADAPTIVE_PALETTE,
+} from '../src/utils/paletteQuantizer.js';
+import type { LyricSyncMode } from '../src/audio/lyricSyncTypes.js';
 import type {
   AudioExportFormat,
   AudioTrack,
   ApiProxyRequest,
   BatchRenameRequestItem,
   BatchRenameResultItem,
+  ClipCoverResolvePayload,
+  ClipCoverResolveResult,
   ClipVideoExportPayload,
   ClipVideoExportResult,
   DiscordStatePayload,
@@ -1095,8 +1105,287 @@ function registerIpcHandlers(): void {
     }
   );
 
+  // AI Word-Sync (MMS-300M CTC Forced Aligner)
+  const forwardSyncProgress = (ev: unknown) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('lyricsSync:progress', ev);
+    }
+  };
+
+  ipcMain.handle('lyricsSync:getEnvironment', () =>
+    lyricSyncInstaller.getEnvironment({
+      warmWorkerLoaded: lyricSyncService.isWarmWorkerLoaded(),
+    })
+  );
+
+  ipcMain.handle(
+    'lyricsSync:installEngine',
+    (_e, opts?: { backend?: 'auto' | 'rocm' | 'cpu'; modelId?: string }) =>
+      lyricSyncInstaller.installEngine({
+        backend: opts?.backend,
+        modelId: opts?.modelId,
+        onProgress: forwardSyncProgress,
+      })
+  );
+
+  ipcMain.handle('lyricsSync:downloadModel', (_e, modelId: string) =>
+    lyricSyncInstaller.downloadModel(String(modelId || ''), forwardSyncProgress)
+  );
+
+  ipcMain.handle('lyricsSync:setActiveModel', (_e, modelId: string) => {
+    const ok = lyricSyncInstaller.setActiveModelId(String(modelId || ''));
+    return { ok };
+  });
+
+  ipcMain.handle('lyricsSync:deleteModel', (_e, modelId: string) =>
+    lyricSyncInstaller.deleteModel(String(modelId || ''))
+  );
+
+  ipcMain.handle('lyricsSync:uninstallEngine', () => {
+    lyricSyncService.unloadWorker();
+    return lyricSyncInstaller.uninstallEngine();
+  });
+
+  ipcMain.handle('lyricsSync:cancelJob', () => lyricSyncInstaller.cancelActiveJob());
+
+  ipcMain.handle('lyricsSync:clearCache', () => lyricSyncService.clearCache());
+
+  ipcMain.handle('lyricsSync:getCached', (_e, trackId: string, lrcHash?: string) =>
+    lyricSyncService.getCached(String(trackId || ''), typeof lrcHash === 'string' ? lrcHash : undefined)
+  );
+
+  ipcMain.handle(
+    'lyricsSync:alignTrack',
+    (
+      _e,
+      payload: {
+        trackId: string;
+        mode?: LyricSyncMode;
+        priorityMs?: number;
+        force?: boolean;
+        isPreCache?: boolean;
+        idleVramUnloadSec?: 0 | 90 | 300;
+      }
+    ) =>
+      lyricSyncService.alignTrack({
+        trackId: String(payload?.trackId || ''),
+        mode: payload?.mode,
+        priorityMs: payload?.priorityMs,
+        force: payload?.force,
+        isPreCache: payload?.isPreCache,
+        idleVramUnloadSec: payload?.idleVramUnloadSec,
+        onProgress: forwardSyncProgress,
+      })
+  );
+
+  ipcMain.handle('lyricsSync:cancelAlign', () => lyricSyncService.cancelAlign());
+
+  ipcMain.handle('lyricsSync:unloadWorker', () => lyricSyncService.unloadWorker());
+
+  // Clip Maker — shared main-process cover resolver & palette quantizer
+  async function resolveClipCoverAsset(payload: ClipCoverResolvePayload): Promise<ClipCoverResolveResult> {
+    let resolvedCoverPath: string | null = null;
+    let source: ClipCoverResolveResult['source'] = 'none';
+    let resolvedAudioPath: string | null = null;
+    let imageBuffer: Buffer | null = null;
+    const warnings: string[] = [];
+
+    if (
+      payload.trackFilePath &&
+      typeof payload.trackFilePath === 'string' &&
+      isPathAllowed(payload.trackFilePath)
+    ) {
+      resolvedAudioPath = payload.trackFilePath;
+    }
+
+    const tryResolveUrl = async (rawUrl: string): Promise<void> => {
+      if (resolvedCoverPath || !rawUrl) return;
+      const trimmed = rawUrl.trim();
+      if (!trimmed) return;
+      if (trimmed.startsWith('vault-media://art/') || trimmed.startsWith('vault-audio://art/')) {
+        try {
+          const parsed = new URL(trimmed);
+          const key = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+          if (key) {
+            const p = await resolveCoverFilePath(key);
+            if (p) {
+              resolvedCoverPath = p;
+              source = 'cacheKey';
+            }
+          }
+          const tp = parsed.searchParams.get('trackPath');
+          if (!resolvedAudioPath && tp && isPathAllowed(tp)) {
+            resolvedAudioPath = tp;
+          }
+        } catch {
+          // ignore malformed protocol URL
+        }
+      } else if (trimmed.startsWith('vault-media://proxy')) {
+        try {
+          const parsed = new URL(trimmed);
+          const remoteUrl = parsed.searchParams.get('url');
+          if (remoteUrl && remoteUrl.startsWith('https://')) {
+            const dl = await downloadRemoteCover(remoteUrl);
+            if (dl.filePath) {
+              resolvedCoverPath = dl.filePath;
+              source = 'remote';
+            }
+          }
+        } catch (err) {
+          warnings.push(err instanceof Error ? err.message : 'Remote proxy cover failed');
+        }
+      } else if (trimmed.startsWith('https://')) {
+        try {
+          const dl = await downloadRemoteCover(trimmed);
+          if (dl.filePath) {
+            resolvedCoverPath = dl.filePath;
+            source = 'remote';
+          }
+        } catch (err) {
+          warnings.push(err instanceof Error ? err.message : 'Remote cover download failed');
+        }
+      } else if (trimmed.startsWith('file://')) {
+        try {
+          const localPath = decodeURIComponent(new URL(trimmed).pathname);
+          if (localPath && isPathAllowed(localPath)) {
+            resolvedCoverPath = localPath;
+            source = 'local';
+          }
+        } catch {
+          // ignore malformed file URL
+        }
+      } else if (trimmed.startsWith('data:image/')) {
+        const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(trimmed);
+        if (m && m[2]) {
+          const buf = Buffer.from(m[2], 'base64');
+          if (buf.length > 0 && buf.length <= 24 * 1024 * 1024) {
+            const ext = m[1].includes('png') ? 'png' : m[1].includes('webp') ? 'webp' : 'jpg';
+            const cacheKey = await saveCoverBuffer(buf, ext, `clip_data_${Date.now()}`);
+            const p = await resolveCoverFilePath(cacheKey);
+            if (p) {
+              resolvedCoverPath = p;
+              imageBuffer = buf;
+              source = 'cacheKey';
+            }
+          }
+        }
+      }
+    };
+
+    if (payload.artCacheKey && typeof payload.artCacheKey === 'string') {
+      const p = await resolveCoverFilePath(payload.artCacheKey);
+      if (p) {
+        resolvedCoverPath = p;
+        source = 'cacheKey';
+      }
+    }
+
+    if (!resolvedCoverPath && payload.coverUrl) {
+      await tryResolveUrl(payload.coverUrl);
+    }
+
+    if (!resolvedCoverPath && Array.isArray(payload.coverUrls)) {
+      for (const candidate of payload.coverUrls) {
+        if (typeof candidate === 'string') {
+          await tryResolveUrl(candidate);
+          if (resolvedCoverPath) break;
+        }
+      }
+    }
+
+    if (
+      !resolvedCoverPath &&
+      payload.coverFilePath &&
+      typeof payload.coverFilePath === 'string' &&
+      isPathAllowed(payload.coverFilePath)
+    ) {
+      resolvedCoverPath = payload.coverFilePath;
+      source = 'local';
+    }
+
+    // Fallback: extract embedded cover directly from the audio file via music-metadata
+    if (!resolvedCoverPath && resolvedAudioPath) {
+      try {
+        const meta = await parseFile(resolvedAudioPath, { skipCovers: false });
+        const pic = meta.common.picture?.[0];
+        if (pic?.data && pic.data.length > 0) {
+          const fmt = (pic.format || '').toLowerCase();
+          const ext = fmt.includes('png') ? 'png' : fmt.includes('webp') ? 'webp' : 'jpg';
+          const buf = Buffer.from(pic.data);
+          const cacheKey = await saveCoverBuffer(buf, ext, `embedded_${Date.now()}`);
+          const p = await resolveCoverFilePath(cacheKey);
+          if (p) {
+            resolvedCoverPath = p;
+            imageBuffer = buf;
+            source = 'embedded';
+          }
+        }
+      } catch (err) {
+        warnings.push(err instanceof Error ? err.message : 'Embedded cover read failed');
+      }
+    }
+
+    if (!resolvedCoverPath) {
+      return {
+        loaded: false,
+        dataUrl: null,
+        filePath: null,
+        source: 'none',
+        palette: FALLBACK_ADAPTIVE_PALETTE,
+        warning: warnings[0] || 'No cover artwork found — using animated fallback backdrop.',
+      };
+    }
+
+    try {
+      const buf = imageBuffer ?? (await fs.readFile(resolvedCoverPath));
+      const img = nativeImage.createFromBuffer(buf);
+      if (img.isEmpty()) {
+        return {
+          loaded: false,
+          dataUrl: null,
+          filePath: null,
+          source: 'none',
+          palette: FALLBACK_ADAPTIVE_PALETTE,
+          warning: 'Cover artwork could not be decoded — using animated fallback backdrop.',
+        };
+      }
+      const thumb = img.resize({ width: 96, height: 96 });
+      const size = thumb.getSize();
+      const bitmap = thumb.toBitmap(); // BGRA on Linux x64 little-endian
+      const palette = extractAdaptivePaletteFromPixels(bitmap, size.width, size.height, true);
+      const previewImg = img.getSize().width > 1024 ? img.resize({ width: 1024 }) : img;
+      const dataUrl = `data:image/png;base64,${previewImg.toPNG().toString('base64')}`;
+      return {
+        loaded: true,
+        dataUrl,
+        filePath: resolvedCoverPath,
+        source,
+        palette,
+      };
+    } catch (err) {
+      return {
+        loaded: false,
+        dataUrl: null,
+        filePath: null,
+        source: 'none',
+        palette: FALLBACK_ADAPTIVE_PALETTE,
+        warning: err instanceof Error ? err.message : 'Failed reading cover artwork.',
+      };
+    }
+  }
+
   // Clip Maker — MP4 karaoke video exporter (ffmpeg + libass + VAAPI/libx264)
   ipcMain.handle('clip:getVideoCapabilities', () => probeFfmpegCapabilities());
+
+  ipcMain.handle(
+    'clip:resolveCover',
+    async (_e, payload: ClipCoverResolvePayload): Promise<ClipCoverResolveResult> => {
+      if (!payload || typeof payload !== 'object') {
+        return { loaded: false, source: 'none', palette: FALLBACK_ADAPTIVE_PALETTE, warning: 'Invalid cover request' };
+      }
+      return resolveClipCoverAsset(payload);
+    }
+  );
 
   ipcMain.handle(
     'clip:exportVideo',
@@ -1125,65 +1414,28 @@ function registerIpcHandlers(): void {
         ? dialogRes.filePath
         : `${dialogRes.filePath}.mp4`;
 
-      let resolvedCoverPath: string | null = null;
-      let resolvedSourceAudioPath: string | null = null;
+      const resolvedCover = await resolveClipCoverAsset({
+        artCacheKey: payload.artCacheKey,
+        coverUrl: payload.coverUrl,
+        coverFilePath: payload.coverFilePath,
+        trackFilePath: payload.trackFilePath,
+      });
 
-      if (payload.artCacheKey && typeof payload.artCacheKey === 'string') {
-        resolvedCoverPath = await resolveCoverFilePath(payload.artCacheKey);
-      }
-
-      if (!resolvedCoverPath && payload.coverUrl && typeof payload.coverUrl === 'string') {
-        const rawUrl = payload.coverUrl.trim();
-        if (rawUrl.startsWith('vault-media://art/') || rawUrl.startsWith('vault-audio://art/')) {
-          try {
-            const parsed = new URL(rawUrl);
-            const key = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
-            if (key) {
-              resolvedCoverPath = await resolveCoverFilePath(key);
-            }
-            const tp = parsed.searchParams.get('trackPath');
-            if (!resolvedSourceAudioPath && tp && isPathAllowed(tp)) {
-              resolvedSourceAudioPath = tp;
-            }
-          } catch {
-            // ignore malformed protocol URL
-          }
-        } else if (rawUrl.startsWith('file://')) {
-          try {
-            const localPath = decodeURIComponent(new URL(rawUrl).pathname);
-            if (localPath && isPathAllowed(localPath)) {
-              resolvedCoverPath = localPath;
-            }
-          } catch {
-            // ignore malformed file URL
-          }
-        }
-      }
-
-      if (
-        !resolvedCoverPath &&
-        payload.coverFilePath &&
-        typeof payload.coverFilePath === 'string' &&
-        isPathAllowed(payload.coverFilePath)
-      ) {
-        resolvedCoverPath = payload.coverFilePath;
-      }
-
-      if (
-        !resolvedSourceAudioPath &&
+      const resolvedSourceAudioPath =
         payload.trackFilePath &&
         typeof payload.trackFilePath === 'string' &&
         isPathAllowed(payload.trackFilePath)
-      ) {
-        resolvedSourceAudioPath = payload.trackFilePath;
-      }
+          ? payload.trackFilePath
+          : null;
 
       const safeCoverDataUrl =
         typeof payload.coverDataUrl === 'string' &&
         payload.coverDataUrl.startsWith('data:image/') &&
         payload.coverDataUrl.length <= 32 * 1024 * 1024
           ? payload.coverDataUrl
-          : null;
+          : resolvedCover.loaded && resolvedCover.dataUrl
+            ? resolvedCover.dataUrl
+            : null;
 
       const rawBytes =
         payload.wavBytes instanceof Uint8Array
@@ -1209,12 +1461,14 @@ function registerIpcHandlers(): void {
         hasAssEvents,
         hasLyrics: payload.hasLyrics,
         hasMetadata: payload.hasMetadata,
-        coverImagePath: resolvedCoverPath,
+        coverImagePath: resolvedCover.loaded ? resolvedCover.filePath ?? null : null,
         coverDataUrl: safeCoverDataUrl,
         sourceAudioPath: resolvedSourceAudioPath,
         showHeader: Boolean(payload.showHeader),
         showWaveform: Boolean(payload.showWaveform),
-        accentHex: payload.waveformAccentHex,
+        layoutHasCover: payload.layoutHasCover,
+        animatedBackdrop: payload.animatedBackdrop !== false,
+        accentHex: payload.waveformAccentHex || resolvedCover.palette?.vibrant,
         fontFilePath: typeof payload.fontFilePath === 'string' ? payload.fontFilePath : null,
         preferVaapi: payload.preferVaapi !== false,
         onProgress: (progress) => {
@@ -1277,6 +1531,28 @@ if (!gotLock) {
     });
   });
 
+  const teardownAllSubprocesses = () => {
+    folderWatcher.stop();
+    stopActiveExportProcesses();
+    stopAllClipVideoExports();
+    aiStemsManager.stopAllWorkers();
+    lyricSyncService.shutdownAll();
+    mprisService.stop();
+    discordRpc.disconnect();
+  };
+
+  process.once('SIGINT', () => {
+    isQuitting = true;
+    teardownAllSubprocesses();
+    process.exit(0);
+  });
+
+  process.once('SIGTERM', () => {
+    isQuitting = true;
+    teardownAllSubprocesses();
+    process.exit(0);
+  });
+
   app.on('before-quit', () => {
     isQuitting = true;
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1286,12 +1562,7 @@ if (!gotLock) {
         // ignore audio mute errors during teardown
       }
     }
-    folderWatcher.stop();
-    stopActiveExportProcesses();
-    stopAllClipVideoExports();
-    aiStemsManager.stopAllWorkers();
-    mprisService.stop();
-    discordRpc.disconnect();
+    teardownAllSubprocesses();
   });
 
   app.on('window-all-closed', () => {

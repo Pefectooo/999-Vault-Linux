@@ -75,7 +75,22 @@
 
 ---
 
-## Wave 4 — PLANNED (Not Started)
-- Optional Local AI Word-Sync Forced Alignment (WhisperX / wav2vec2) to upgrade line-level `.lrc` files into true word-level `<mm:ss.xx>` timestamps for both Fullscreen Karaoke and MP4 Karaoke exports.
+## Wave 3.2 Follow-Up Note
+- Real-world desktop exports (`Time Zones` `video_1.mp4`, `CachyOS` / `ffmpeg n9.1`) revealed 5 regressions that passed synthetic Wave 3.2 tests on `ffmpeg 4.4.2`: missing cover art & amber `#f59e0b` fallback, misplaced `LIVE SPECTRUM` orange bars above the title (`hasCover` mismatch), awkward wrapping / 2-word orphan stubs (`UH`, `A CHECK`, `OUR SET`, `A MESS`) & `5` lines persisting, static pitch-black backdrop (`loop=loop=-1` also hangs/leaks RAM on `ffmpeg 6.1.1+`), and lack of AI Word-Sync timing parity. All 5 are resolved in **Wave 4 (Part B)** below.
+
+---
+
+## Wave 4 — IMPLEMENTED (Local Verification Pending Final Gate / Live ROCm Pending)
+- **Scope**:
+  1. **Part A — Optional Local Offline Plug-and-Play AI Word-Sync (`MMS-300M` CTC)**:
+     - Added `Settings → AI Word-Sync` (`AiWordSyncSettingsTab.tsx`, `useLyricSyncStore.ts`) directly below `AI Stems` with one-click `Install & Download Model`, `Install CPU-Only`, `Retry on CPU`, persistent MB/%/speed/ETA/cancel/log drawer, 3 mode cards (`Fast`, `Balanced`, `High Precision`), `Default Sync Mode`, `Word Lead` (`-80..+80ms`, default `-30ms`), `Idle VRAM Unload` (`0|90|300s`), `Pre-cache next track` (`OFF`), and verified pinned model registry (`MahmoudAshraf/mms-300m-1130-forced-aligner`, `CC-BY-NC 4.0`, rev `49402e9577b1158620820667c218cd494cc44486`, SHA-256 verified).
+     - Pure TS modules (`lyricSyncTypes.ts`, `lyricAlignNormalize.ts`, `lyricSyncPostprocess.ts`), offline Python worker (`python/word_aligner.py`, `python/test_word_aligner.py`), CLI parity script (`scripts/setup-word-sync.sh`), neutral `electron/gpuLock.ts`, hardened downloader & sibling venv installer (`electron/lyricSyncInstaller.ts`), warm JSONL service (`electron/lyricSyncService.ts`), and `asarUnpack` packaging.
+     - Live UI integration across `KaraokeViewer.tsx` (`Sync: LRC | AI Word`, uninstalled popover, `Re-Sync w/ Dry Vocals`, `Word Lead`, `Force Re-Sync`, zero-jitter merge), `LyricsPanel.tsx` (`AI` badge + resting state), `LyricRetimeDrawer.tsx` (`AI` badge, amber warning dot, rigid `deltaMs` shifts), `karaokeTiming.ts`, `KaraokeLineRenderer.tsx`, and `src/index.css`.
+  2. **Part B — Clip Maker MP4 Fixes, Animated Backdrop & AI Word-Sync Parity**:
+     - Pure zero-DOM `src/utils/paletteQuantizer.ts` shared with Electron main `clip:resolveCover` (`music-metadata` + `nativeImage` + `downloadRemoteCover`), `layoutHasCover` lock eliminating misplaced spectrum bars, finite `loop=loop=${loopFrames}` replacing `loop=loop=-1`, `60 fps` animated blurred-cover Ken Burns + dual drifting radial aura PNGs + `vignette=PI/4` (plus animated no-cover fallback), `gpuLock('video-export')` around VAAPI pass, calibrated DP `wrapBalanced` with `\q2` on every `Dialogue:` event, `Visible Lines` reset to `3` on open, `Animated Backdrop` toggle (default `ON`), and AI Word-Sync MP4 timing parity (`S+R` single division, mid-line clamp, resting relax after `speechEndMs`).
+- **Verification Scope Disclosure**:
+  - Locally verified with **mock `127.0.0.1` HTTP servers**, **stub JSONL worker subprocesses**, **Python stdlib unit tests**, and **real headless `ffmpeg 6.1.1-3ubuntu5` / `ffprobe` MP4 renders**.
+  - **Not yet run on this VM** (no AMD GPU `/dev/kfd` or `AI Stems` venv present): live 1.26 GB HuggingFace download & live `ROCm gfx1200` neural inference inside `word-sync-venv`.
+- **Waves 1–3.2 & VelocityCut Compatibility Contract**: Preserved untouched (`AI Stems` venv never mutated, source `.lrc`/covers/`~/.cache/999-vault/stems/` read-only, `vault-db.json` top-level `version`, `updatedAt`, and `stores.library.tracks[]` unchanged, `294` trophies, Wave 2 `Clean Vocals` `AudioWorklet` + `Ambient Lab`, Wave 3 `Mood Radio`).
 
 

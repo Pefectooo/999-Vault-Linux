@@ -1695,9 +1695,28 @@ export interface ClipVideoExportPayload {
   showWaveform: boolean;
   hasLyrics?: boolean;
   hasMetadata?: boolean;
+  layoutHasCover?: boolean;
+  animatedBackdrop?: boolean;
   waveformAccentHex?: string;
   fontFilePath?: string | null;
   preferVaapi?: boolean;
+}
+
+export interface ClipCoverResolvePayload {
+  artCacheKey?: string | null;
+  coverUrl?: string | null;
+  coverUrls?: string[];
+  coverFilePath?: string | null;
+  trackFilePath?: string | null;
+}
+
+export interface ClipCoverResolveResult {
+  loaded: boolean;
+  dataUrl?: string | null;
+  filePath?: string | null;
+  source?: 'cacheKey' | 'local' | 'remote' | 'embedded' | 'none';
+  palette?: AdaptivePalette | null;
+  warning?: string;
 }
 
 export interface ClipVideoExportProgress {
@@ -1721,6 +1740,23 @@ export interface ClipVideoExportResult {
   warnings?: string[];
   error?: string;
 }
+
+export type {
+  AiWordSyncSettings,
+  AlignedLine,
+  AlignedLineSource,
+  AlignedLineWarning,
+  AlignedWord,
+  LyricAudioSource,
+  LyricSyncCacheEntry,
+  LyricSyncDefaultMode,
+  LyricSyncMode,
+  WordSyncEnvironmentStatus,
+  WordSyncModelStatus,
+  WordSyncProgressEvent,
+  WordSyncSetupStatus,
+} from '../audio/lyricSyncTypes';
+
 
 
 

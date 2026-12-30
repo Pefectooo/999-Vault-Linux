@@ -10,3 +10,6 @@ public/assets/aistudio/
 .env
 .env.local
 .env.*.local
+python/**/__pycache__/
+*.pyc
+

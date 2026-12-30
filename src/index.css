@@ -497,6 +497,17 @@ input[type='range'].vault-slider::-moz-range-thumb {
               border-color calc(220ms * var(--anim-mult)) ease;
 }
 
+.lyric-line-gpu[data-resting="1"],
+.karaoke-line[data-resting="1"] {
+  opacity: 0.88 !important;
+  filter: saturate(0.86);
+}
+
+.lyric-line-gpu[data-resting="1"] .karaoke-word,
+.karaoke-line[data-resting="1"] .karaoke-word {
+  text-shadow: none !important;
+}
+
 .karaoke-word {
   will-change: transform;
   transform: translate3d(0, 0, 0) scale(1);

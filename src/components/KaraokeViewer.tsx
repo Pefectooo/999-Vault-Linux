@@ -47,9 +47,12 @@ import { karaokeClock } from '../audio/KaraokeClock';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { useKaraokeStore } from '../stores/useKaraokeStore';
+import { useLyricSyncStore } from '../stores/useLyricSyncStore';
 import { useThemeStore } from '../stores/useThemeStore';
 import { useUIStore } from '../stores/useUIStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
+import { computeBaseLrcHash, type AlignedLine } from '../audio/lyricSyncTypes';
+import { mergeAlignedWindowsZeroJitter } from '../audio/lyricSyncPostprocess';
 import { getPlayerDockAppearance } from '../utils/dockStyles';
 import { useTrackEnrichment } from '../hooks/useTrackEnrichment';
 import { getEraAccent, resolveCanonicalEra } from '../constants/eras';
@@ -59,6 +62,7 @@ import { KaraokeCanvasBackground } from './KaraokeCanvasBackground';
 import { isSessionEditTrack, shouldShowKaraokeLyrics } from '../utils/sessionEdits';
 import {
   CriticallyDampedSpring,
+  applyAiWordSyncToTimeline,
   computeCenteredScrollTop,
   evaluateKaraokeFrame,
   prepareKaraokeTimeline,
@@ -157,10 +161,28 @@ export const KaraokeViewer: React.FC = () => {
   const { detail, genius: geniusData, geniusError, geniusNeedsToken, loadingJw, loadingGenius } = enrichment;
 
   const karaoke = useKaraokeStore();
+  const lyricSyncSettings = useLyricSyncStore((s) => s.settings);
+  const lyricSyncEnv = useLyricSyncStore((s) => s.env);
+  const aiCacheEntry = useLyricSyncStore((s) => (track ? s.cacheByTrack[track.id] : undefined));
+  const aiStreamingLines = useLyricSyncStore((s) => (track ? s.streamingLinesByTrack[track.id] : undefined));
+  const aiAlignProgress = useLyricSyncStore((s) => (track ? s.alignProgressByTrack[track.id] : undefined));
+  const canUpgradeDryVocals = useLyricSyncStore((s) => (track ? Boolean(s.canUpgradeDryByTrack[track.id]) : false));
+  const syncModeOverride = useLyricSyncStore((s) => (track ? s.trackSyncModeOverride[track.id] : undefined));
+  const retimeDeltas = useLyricSyncStore((s) => (track ? s.retimeDeltasByTrack[track.id] : undefined));
+  const loadCachedForTrack = useLyricSyncStore((s) => s.loadCachedForTrack);
+  const alignTrack = useLyricSyncStore((s) => s.alignTrack);
+  const setTrackSyncMode = useLyricSyncStore((s) => s.setTrackSyncMode);
+  const updateLyricSyncSettings = useLyricSyncStore((s) => s.updateSettings);
+  const installWordSyncEngine = useLyricSyncStore((s) => s.installEngine);
+  const setActiveView = useUIStore((s) => s.setActiveView);
+  const effectiveSyncMode = syncModeOverride ?? lyricSyncSettings.defaultSyncMode;
+
   const [rightTab, setRightTab] = useState<RightTab>('lyrics');
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [timingOpen, setTimingOpen] = useState(false);
+  const [aiInstallPopoverOpen, setAiInstallPopoverOpen] = useState(false);
   const [retimeOpen, setRetimeOpen] = useState(false);
+  const [mergedStreamLines, setMergedStreamLines] = useState<AlignedLine[]>([]);
   const [noteInput, setNoteInput] = useState('');
   const [chapterInput, setChapterInput] = useState('');
   const [userScrolled, setUserScrolled] = useState(false);
@@ -223,16 +245,80 @@ export const KaraokeViewer: React.FC = () => {
     });
   }, [tracks, queueIds, queueIndex, forwardIds, repeat]);
 
+  const baseLrcHash = useMemo(() => {
+    if (!currentLyrics?.synced || !currentLyrics.lines.length) return null;
+    return computeBaseLrcHash(currentLyrics.lines);
+  }, [currentLyrics]);
+
+  useEffect(() => {
+    setMergedStreamLines([]);
+  }, [track?.id, baseLrcHash]);
+
+  // Load cached AI Word-Sync for active track, and auto-align when AI mode is active + engine ready
+  useEffect(() => {
+    if (!karaokeOpen || !track || !baseLrcHash) return;
+    let cancelled = false;
+    void (async () => {
+      const hasMatchingCache = aiCacheEntry?.lrcHash === baseLrcHash;
+      const entry = hasMatchingCache ? aiCacheEntry : await loadCachedForTrack(track.id, baseLrcHash);
+      if (cancelled) return;
+      if (effectiveSyncMode === 'ai' && lyricSyncEnv?.ready && !entry) {
+        const snapMs = Math.max(0, Math.round(karaokeClock.getLastSmoothTimeSec() * 1000));
+        await alignTrack(track.id, { priorityMs: snapMs });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [karaokeOpen, track?.id, baseLrcHash, effectiveSyncMode, lyricSyncEnv?.ready, aiCacheEntry?.lrcHash, loadCachedForTrack, alignTrack]);
+
+  // Zero-jitter streaming merge while playing: only apply incoming future lines > currentTimeMs + 500
+  useEffect(() => {
+    if (!aiStreamingLines || aiStreamingLines.length === 0) return;
+    if (isPlaying) {
+      const curMs = karaokeClock.getLastSmoothTimeSec() * 1000;
+      setMergedStreamLines((prev) => mergeAlignedWindowsZeroJitter(prev, aiStreamingLines, curMs, 500));
+    } else {
+      setMergedStreamLines(aiStreamingLines);
+    }
+  }, [aiStreamingLines, isPlaying]);
+
+  const activeAiLines = useMemo(() => {
+    if (effectiveSyncMode !== 'ai') return null;
+    if (aiCacheEntry && (!baseLrcHash || aiCacheEntry.lrcHash === baseLrcHash)) {
+      return aiCacheEntry.lines;
+    }
+    if (mergedStreamLines.length > 0) return mergedStreamLines;
+    return null;
+  }, [effectiveSyncMode, aiCacheEntry, baseLrcHash, mergedStreamLines]);
+
   const timeline = useMemo(() => {
     if (!currentLyrics || currentLyrics.lines.length === 0) {
       return { lines: [], breaks: [] };
     }
-    return prepareKaraokeTimeline(currentLyrics.lines, {
+    const base = prepareKaraokeTimeline(currentLyrics.lines, {
       bpm: detail?.bpm ?? track?.bpm,
       vocalPacingMultiplier: karaoke.vocalPacingMultiplier,
       hideAdlibs: karaoke.hideAdlibs,
     });
-  }, [currentLyrics, detail?.bpm, track?.bpm, karaoke.vocalPacingMultiplier, karaoke.hideAdlibs]);
+    if (activeAiLines && activeAiLines.length > 0) {
+      return applyAiWordSyncToTimeline(base, activeAiLines, {
+        wordLeadMs: lyricSyncSettings.wordLeadMs,
+        retimeDeltasMs: retimeDeltas,
+        hideAdlibs: karaoke.hideAdlibs,
+      });
+    }
+    return base;
+  }, [
+    currentLyrics,
+    detail?.bpm,
+    track?.bpm,
+    karaoke.vocalPacingMultiplier,
+    karaoke.hideAdlibs,
+    activeAiLines,
+    lyricSyncSettings.wordLeadMs,
+    retimeDeltas,
+  ]);
 
   useEffect(() => {
     karaokeClock.setTrackSyncOffsetMs(track?.syncOffsetMs ?? 0);
@@ -775,6 +861,115 @@ export const KaraokeViewer: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
+          {track && currentLyrics?.synced && (
+            <div className="relative flex items-center">
+              <div className="flex items-center rounded-xl bg-white/[0.06] border border-white/10 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTrackSyncMode(track.id, 'standard');
+                    setAiInstallPopoverOpen(false);
+                  }}
+                  className={`px-2 py-1 rounded-lg text-[10.5px] font-semibold transition ${
+                    effectiveSyncMode === 'standard'
+                      ? 'bg-white text-black'
+                      : 'text-white/65 hover:text-white'
+                  }`}
+                >
+                  LRC
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!lyricSyncEnv?.ready) {
+                      setAiInstallPopoverOpen((v) => !v);
+                      setTimingOpen(false);
+                      setCustomizeOpen(false);
+                      return;
+                    }
+                    setTrackSyncMode(track.id, 'ai');
+                    setAiInstallPopoverOpen(false);
+                  }}
+                  className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-semibold transition ${
+                    effectiveSyncMode === 'ai'
+                      ? 'bg-violet-400 text-black'
+                      : 'text-white/65 hover:text-white'
+                  }`}
+                  title="Switch to local offline MMS-300M AI Word-Sync"
+                >
+                  <Wand2 size={10} />
+                  <span>
+                    {aiAlignProgress?.status === 'aligning'
+                      ? `${Math.round(aiAlignProgress.percent ?? 0)}%`
+                      : 'AI Word'}
+                  </span>
+                </button>
+              </div>
+              {aiInstallPopoverOpen && !lyricSyncEnv?.ready && (
+                <div className="vault-popover absolute right-0 top-10 w-72 p-3.5 z-30 space-y-2.5 animate-pop-in">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-white">AI Word-Sync Not Installed</span>
+                    <button
+                      type="button"
+                      onClick={() => setAiInstallPopoverOpen(false)}
+                      className="text-white/50 hover:text-white"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-white/60 leading-relaxed">
+                    Install the optional offline MMS-300M CTC forced aligner (~1.26 GB) in its own sibling Python venv.
+                  </p>
+                  <div className="flex flex-col gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAiInstallPopoverOpen(false);
+                        setKaraokeOpen(false);
+                        setActiveView('settings');
+                        setSettingsTab('ai-word-sync');
+                        void installWordSyncEngine({ backend: 'auto' });
+                      }}
+                      className="w-full py-1.5 rounded-lg text-xs font-bold transition"
+                      style={{ background: 'var(--accent)', color: '#0a0b0f' }}
+                    >
+                      Install &amp; Download Model
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAiInstallPopoverOpen(false);
+                        setKaraokeOpen(false);
+                        setActiveView('settings');
+                        setSettingsTab('ai-word-sync');
+                      }}
+                      className="w-full py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-xs font-medium text-white/85 transition"
+                    >
+                      Open Settings → AI Word-Sync
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {track && canUpgradeDryVocals && lyricSyncEnv?.ready && (
+            <button
+              type="button"
+              onClick={() =>
+                void alignTrack(track.id, {
+                  force: true,
+                  priorityMs: Math.max(0, Math.round(karaokeClock.getLastSmoothTimeSec() * 1000)),
+                })
+              }
+              className="hidden md:flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-[10.5px] font-semibold text-emerald-200 transition whitespace-nowrap"
+              title="Upgrade cached bandpass alignment using newly isolated dry vocals"
+            >
+              <Sparkles size={11} />
+              <span>Re-Sync w/ Dry Vocals</span>
+            </button>
+          )}
+
           <VocalIsolatorControl compact popoverAlign="right" popoverPlacement="down" />
           <SlowedReverbControl compact popoverAlign="right" popoverPlacement="down" />
 
@@ -899,6 +1094,45 @@ export const KaraokeViewer: React.FC = () => {
                     />
                     <span className="text-[10.5px] font-mono text-white/45">ms</span>
                   </div>
+                </div>
+
+                {/* Wave 4 AI Word-Sync Lead & Force Re-Sync */}
+                <div className="space-y-2 pt-2 border-t border-white/[0.08]">
+                  <div className="flex items-center justify-between text-[10.5px]">
+                    <span className="text-white/70 font-medium">AI Word Lead</span>
+                    <span className="font-mono text-white tabular-nums">
+                      {lyricSyncSettings.wordLeadMs > 0
+                        ? `+${lyricSyncSettings.wordLeadMs}`
+                        : lyricSyncSettings.wordLeadMs}ms
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-80}
+                    max={80}
+                    step={5}
+                    value={lyricSyncSettings.wordLeadMs}
+                    onChange={(e) =>
+                      void updateLyricSyncSettings({ wordLeadMs: parseInt(e.target.value, 10) })
+                    }
+                    className="vault-slider w-full"
+                  />
+                  {track && lyricSyncEnv?.ready && currentLyrics?.synced && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTrackSyncMode(track.id, 'ai');
+                        void alignTrack(track.id, {
+                          force: true,
+                          priorityMs: Math.max(0, Math.round(karaokeClock.getLastSmoothTimeSec() * 1000)),
+                        });
+                      }}
+                      className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/30 text-[11px] font-semibold text-violet-200 transition"
+                    >
+                      <RefreshCw size={11} />
+                      Force Re-Sync AI Words
+                    </button>
+                  )}
                 </div>
               </div>
             )}

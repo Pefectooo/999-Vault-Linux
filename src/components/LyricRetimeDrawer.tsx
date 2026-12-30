@@ -5,6 +5,7 @@ import { usePlayerStore } from '../stores/usePlayerStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { useUIStore } from '../stores/useUIStore';
+import { useLyricSyncStore } from '../stores/useLyricSyncStore';
 import { serializeLrc } from '../utils/lrcParser';
 import { vaultApi } from '../utils/vaultBridge';
 import { formatDuration } from '../utils/format';
@@ -19,6 +20,9 @@ interface LyricRetimeDrawerProps {
 
 interface EditableRow {
   id: string;
+  origIndex: number;
+  origStartMs: number;
+  origText: string;
   startMs: number;
   text: string;
 }
@@ -34,6 +38,9 @@ export const LyricRetimeDrawer: React.FC<LyricRetimeDrawerProps> = ({
   const writeSidecarLrc = useSettingsStore((s) => s.writeSidecarLrc);
   const pushHudToast = useUIStore((s) => s.pushHudToast);
   const pushToast = useUIStore((s) => s.pushToast);
+  const aiEntry = useLyricSyncStore((s) => (track ? s.cacheByTrack[track.id] : undefined));
+  const setLineRetimeDelta = useLyricSyncStore((s) => s.setLineRetimeDelta);
+  const clearRetimeDeltas = useLyricSyncStore((s) => s.clearRetimeDeltas);
 
   const [rows, setRows] = useState<EditableRow[]>([]);
   const [cursorIdx, setCursorIdx] = useState(0);
@@ -45,12 +52,15 @@ export const LyricRetimeDrawer: React.FC<LyricRetimeDrawerProps> = ({
       setRows(
         lyrics.lines.map((l, idx) => ({
           id: `row_${idx}_${l.startMs}`,
+          origIndex: idx,
+          origStartMs: Math.max(0, Math.round(l.startMs)),
+          origText: l.text,
           startMs: Math.max(0, Math.round(l.startMs)),
           text: l.text,
         }))
       );
     } else {
-      setRows([{ id: 'row_new_0', startMs: 0, text: '' }]);
+      setRows([{ id: 'row_new_0', origIndex: 0, origStartMs: 0, origText: '', startMs: 0, text: '' }]);
     }
     setCursorIdx(0);
   }, [open, lyrics, track?.id]);
@@ -59,13 +69,28 @@ export const LyricRetimeDrawer: React.FC<LyricRetimeDrawerProps> = ({
 
   const nudgeRow = (idx: number, deltaMs: number) => {
     setRows((prev) =>
-      prev.map((r, i) => (i === idx ? { ...r, startMs: Math.max(0, r.startMs + deltaMs) } : r))
+      prev.map((r, i) => {
+        if (i !== idx) return r;
+        const nextStart = Math.max(0, r.startMs + deltaMs);
+        if (r.text === r.origText && r.origIndex >= 0) {
+          setLineRetimeDelta(track.id, r.origIndex, nextStart - r.origStartMs);
+        }
+        return { ...r, startMs: nextStart };
+      })
     );
   };
 
   const stampNow = (idx: number) => {
     const nowMs = Math.max(0, Math.round(karaokeClock.getLastSmoothTimeSec() * 1000));
-    setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, startMs: nowMs } : r)));
+    setRows((prev) =>
+      prev.map((r, i) => {
+        if (i !== idx) return r;
+        if (r.text === r.origText && r.origIndex >= 0) {
+          setLineRetimeDelta(track.id, r.origIndex, nowMs - r.origStartMs);
+        }
+        return { ...r, startMs: nowMs };
+      })
+    );
     setCursorIdx(Math.min(rows.length - 1, idx + 1));
     pushHudToast('Stamped Line', `${formatDuration(nowMs / 1000)}`, 'info', 1000);
   };
@@ -74,6 +99,9 @@ export const LyricRetimeDrawer: React.FC<LyricRetimeDrawerProps> = ({
     const baseMs = (rows[idx]?.startMs ?? 0) + 2500;
     const nextRow: EditableRow = {
       id: `row_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      origIndex: -1,
+      origStartMs: baseMs,
+      origText: '',
       startMs: baseMs,
       text: '',
     };
@@ -103,6 +131,11 @@ export const LyricRetimeDrawer: React.FC<LyricRetimeDrawerProps> = ({
 
     setSaving(true);
     try {
+      const textUnchanged =
+        lyrics !== null &&
+        cleaned.length === lyrics.lines.length &&
+        cleaned.every((r, i) => r.origIndex === i && r.text === r.origText.trim());
+
       const lines: LyricLine[] = cleaned.map((r, i) => {
         const nextStart = cleaned[i + 1]?.startMs;
         return {
@@ -134,6 +167,15 @@ export const LyricRetimeDrawer: React.FC<LyricRetimeDrawerProps> = ({
       const savedPath = await vaultApi.lyrics.write(track.id, rawLrc, sidecarTarget);
       updateTrack(track.id, { hasSyncedLyrics: true, lrcPath: savedPath });
       setCurrentLyrics(nextParsed);
+      if (!textUnchanged) {
+        clearRetimeDeltas(track.id);
+      } else {
+        cleaned.forEach((r) => {
+          if (r.origIndex >= 0) {
+            setLineRetimeDelta(track.id, r.origIndex, r.startMs - r.origStartMs);
+          }
+        });
+      }
       pushHudToast('Lyrics Saved', `${lines.length} synced lines`, 'success', 1400);
       onClose();
     } catch (err) {
@@ -143,6 +185,8 @@ export const LyricRetimeDrawer: React.FC<LyricRetimeDrawerProps> = ({
     }
   };
 
+  const aiByLineIdx = new Map((aiEntry?.lines ?? []).map((ln) => [ln.lineIndex, ln]));
+
   return (
     <aside className="fixed inset-y-0 right-0 w-full max-w-md z-[80] flex flex-col border-l border-white/12 bg-[#0c0f17]/96 backdrop-blur-2xl shadow-2xl animate-slide-up">
       <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
@@ -150,6 +194,11 @@ export const LyricRetimeDrawer: React.FC<LyricRetimeDrawerProps> = ({
           <h2 className="text-sm font-bold text-white flex items-center gap-2">
             <Clock size={15} style={{ color: 'var(--karaoke-accent, var(--accent))' }} />
             <span>Edit &amp; Retime Lyrics</span>
+            {aiEntry && (
+              <span className="px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-400/35 text-[9.5px] font-mono font-bold text-violet-200">
+                AI
+              </span>
+            )}
           </h2>
           <p className="text-[11px] text-white/55 truncate mt-0.5">
             {track.title} · Fix typos, nudge ±0.1s, or stamp live playback time
@@ -167,6 +216,9 @@ export const LyricRetimeDrawer: React.FC<LyricRetimeDrawerProps> = ({
       <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-2">
         {rows.map((row, idx) => {
           const isCursor = idx === cursorIdx;
+          const aiLine = row.origIndex >= 0 ? aiByLineIdx.get(row.origIndex) : undefined;
+          const isAiAligned = aiLine?.source === 'aligned';
+          const warning = aiLine?.warning;
           return (
             <div
               key={row.id}
@@ -204,6 +256,20 @@ export const LyricRetimeDrawer: React.FC<LyricRetimeDrawerProps> = ({
                   >
                     <Plus size={11} />
                   </button>
+                  {isAiAligned && (
+                    <span
+                      className="px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-400/35 text-[9px] font-mono font-bold text-violet-200"
+                      title={`AI Word-Sync aligned (confidence ${Math.round((aiLine?.confidence ?? 0) * 100)}%)`}
+                    >
+                      AI
+                    </span>
+                  )}
+                  {warning && (
+                    <span
+                      className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+                      title={`AI alignment notice: ${warning.replace(/_/g, ' ')}`}
+                    />
+                  )}
                 </div>
 
                 <div className="flex items-center gap-1">

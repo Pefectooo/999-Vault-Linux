@@ -31,17 +31,24 @@
 │   ├── icon.svg                      # Web favicon referenced by index.html (./icon.svg) and copied into dist/
 │   └── worklets/
 │       └── clean-vocals-processor.js # Allocation-free AudioWorkletProcessor (hysteretic expander + split-band de-esser)
+├── python/                           # Optional offline AI Word-Sync worker (MMS-300M CTC forced aligner)
+│   ├── word_aligner.py               # Stdlib-safe CTC Viterbi aligner + --self-test / --serve JSONL loop
+│   └── test_word_aligner.py          # Python unit tests for normalizer, windows, Viterbi, EOF watchdog
 ├── scripts/
 │   ├── build-electron.mjs            # esbuild bundler for dist-electron/main.mjs & preload.cjs
-│   └── generate-icon.mjs             # Procedural PNG/SVG app icon generator
+│   ├── generate-icon.mjs             # Procedural PNG/SVG app icon generator
+│   └── setup-word-sync.sh            # CLI parity setup/check/dry-run/uninstall for sibling word-sync-venv
 ├── electron/                         # Electron main process, preload bridge & native Linux services
-│   ├── aiStems.ts                    # Local Python BS-RoFormer/Mel-Band RoFormer, CUDA/ROCm 7.2, De-Reverb & LUFS
+│   ├── aiStems.ts                    # Local Python BS-RoFormer/Mel-Band RoFormer, CUDA/ROCm 7.2, De-Reverb & LUFS (shares gpuLock)
 │   ├── apiProxy.ts                   # Rate-limited HTTPS proxy (juicewrld.io, Genius) + disk API/cover cache
-│   ├── clipVideoExporter.ts          # FFmpeg/ffprobe MP4 karaoke video exporter (VAAPI/libx264, libass, atomic write)
+│   ├── clipVideoExporter.ts          # FFmpeg/ffprobe 60fps MP4 exporter (animated backdrop, music-metadata cover, gpuLock, VAAPI/libx264)
 │   ├── discordRpc.ts                 # Direct Linux Unix IPC Discord Rich Presence client
 │   ├── diskCache.ts                  # Bounded disk caches (covers 200MB, api 50MB, waveforms 20MB)
 │   ├── folderWatcher.ts              # Incremental fs.watch library directory monitor
-│   ├── main.ts                       # Electron entry point, BrowserWindow/MiniWindow, IPC handlers & teardown
+│   ├── gpuLock.ts                    # Neutral GPU mutex shared by ai-stems, word-sync, and video-export
+│   ├── lyricSyncInstaller.ts         # Hardened resumable HuggingFace downloader, sibling venv installer & manifest verifier
+│   ├── lyricSyncService.ts           # Warm JSONL word_aligner.py orchestrator, cache writer & idle VRAM unload
+│   ├── main.ts                       # Electron entry point, BrowserWindow/MiniWindow, IPC handlers (incl. lyricsSync & clip:resolveCover) & teardown
 │   ├── memorySweeper.ts              # Main-process memory stats & cache/GC sweeper
 │   ├── mpris.ts                      # D-Bus MPRIS2 service (org.mpris.MediaPlayer2.vault999)
 │   ├── preload.ts                    # Sandboxed contextBridge exposing window.vaultApi
@@ -57,7 +64,9 @@
     ├── App.tsx                       # App shell, hydration, 18-view router, modals & ?mode=mini overlay
     ├── index.css                     # Tailwind v4 import, theme CSS variables & glass surface utilities
     ├── __tests__/
-    │   └── core.test.ts              # Vitest unit & integration suite covering core engines/utils/stores
+    │   ├── core.test.ts              # Vitest unit & integration suite covering Waves 1–3.2 core engines/utils/stores
+    │   ├── lyricSync.test.ts         # Wave 4 AI Word-Sync installer/HTTP/normalizer/postprocess/worker/store suite
+    │   └── clipVideoWave4.test.ts    # Wave 4 wrapBalanced, \q2, AI Word-Sync ASS & animated 60fps MP4 render suite
     ├── api/                          # juicewrld.io catalog/lyrics/covers, auto-tagger & Genius API
     ├── audio/                        # Web Audio engine, DSP, KaraokeClock, Mashup, Clip/WAV export, BPM/Key
     ├── components/                   # All UI views, 20 modals (incl. GameStatsModal), 3 drawers, controls & components/games/*

@@ -4,6 +4,8 @@ import type {
   AudioTrack,
   ApiProxyRequest,
   CachedStemsResult,
+  ClipCoverResolvePayload,
+  ClipCoverResolveResult,
   ClipVideoCapabilities,
   ClipVideoExportPayload,
   ClipVideoExportProgress,
@@ -23,6 +25,12 @@ import type {
   StemZipExportPayload,
   StemZipExportResult,
 } from './types.js';
+import type {
+  LyricSyncCacheEntry,
+  LyricSyncMode,
+  WordSyncEnvironmentStatus,
+  WordSyncProgressEvent,
+} from '../src/audio/lyricSyncTypes.js';
 
 const vaultApi = {
   isElectron: true,
@@ -309,9 +317,56 @@ const vaultApi = {
     },
   },
 
+  lyricsSync: {
+    getEnvironment: (): Promise<WordSyncEnvironmentStatus> =>
+      ipcRenderer.invoke('lyricsSync:getEnvironment'),
+    installEngine: (opts?: {
+      backend?: 'auto' | 'rocm' | 'cpu';
+      modelId?: string;
+    }): Promise<{ ok: boolean; error?: string; canFallbackToCpu?: boolean }> =>
+      ipcRenderer.invoke('lyricsSync:installEngine', opts),
+    downloadModel: (modelId: string): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke('lyricsSync:downloadModel', modelId),
+    setActiveModel: (modelId: string): Promise<{ ok: boolean }> =>
+      ipcRenderer.invoke('lyricsSync:setActiveModel', modelId),
+    deleteModel: (modelId: string): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke('lyricsSync:deleteModel', modelId),
+    uninstallEngine: (): Promise<{ ok: boolean }> =>
+      ipcRenderer.invoke('lyricsSync:uninstallEngine'),
+    cancelJob: (): Promise<boolean> => ipcRenderer.invoke('lyricsSync:cancelJob'),
+    clearCache: (): Promise<{ cleared: number }> => ipcRenderer.invoke('lyricsSync:clearCache'),
+    getCached: (trackId: string, lrcHash?: string): Promise<LyricSyncCacheEntry | null> =>
+      ipcRenderer.invoke('lyricsSync:getCached', trackId, lrcHash),
+    alignTrack: (payload: {
+      trackId: string;
+      mode?: LyricSyncMode;
+      priorityMs?: number;
+      force?: boolean;
+      isPreCache?: boolean;
+      idleVramUnloadSec?: 0 | 90 | 300;
+    }): Promise<{
+      ok: boolean;
+      cancelled?: boolean;
+      yielded?: boolean;
+      fromCache?: boolean;
+      canUpgradeToDryVocals?: boolean;
+      entry?: LyricSyncCacheEntry;
+      error?: string;
+    }> => ipcRenderer.invoke('lyricsSync:alignTrack', payload),
+    cancelAlign: (): Promise<boolean> => ipcRenderer.invoke('lyricsSync:cancelAlign'),
+    unloadWorker: (): Promise<boolean> => ipcRenderer.invoke('lyricsSync:unloadWorker'),
+    onProgress: (cb: (event: WordSyncProgressEvent) => void): (() => void) => {
+      const listener = (_e: unknown, event: WordSyncProgressEvent) => cb(event);
+      ipcRenderer.on('lyricsSync:progress', listener);
+      return () => ipcRenderer.removeListener('lyricsSync:progress', listener);
+    },
+  },
+
   clip: {
     getVideoCapabilities: (): Promise<ClipVideoCapabilities> =>
       ipcRenderer.invoke('clip:getVideoCapabilities'),
+    resolveCover: (payload: ClipCoverResolvePayload): Promise<ClipCoverResolveResult> =>
+      ipcRenderer.invoke('clip:resolveCover', payload),
     exportVideo: (payload: ClipVideoExportPayload): Promise<ClipVideoExportResult> =>
       ipcRenderer.invoke('clip:exportVideo', payload),
     cancelVideo: (jobId: string): Promise<boolean> =>

@@ -1,0 +1,363 @@
+/**
+ * Shared pure TypeScript types, defaults, validation, and synchronous SHA-256 helper
+ * for Wave 4 local offline AI Word-Sync (MMS-300M CTC forced alignment).
+ *
+ * Coordinate & Sign Contract:
+ * - Sidecar cache stores timestamps in **1.0x source-track time** with **0ms global offset**.
+ * - Negative `wordLeadMs` (default `-30`) highlights words **earlier** (`startMs + wordLeadMs`).
+ * - Source-clock live views (`KaraokeViewer`, `LyricsPanel`) apply `globalOffsetMs + wordLeadMs + retimeDeltaMs`
+ *   with NO `playbackRate` division.
+ * - Wall-clock exports (`Clip Maker MP4`) subtract `clipStartSourceMs`, apply offsets, and divide by
+ *   `playbackRate` **once**.
+ */
+
+export const LYRIC_SYNC_CACHE_VERSION = 1;
+export const WORD_SYNC_ENGINE_VERSION = 1;
+export const DEFAULT_WORD_SYNC_MODEL_ID = 'mms-300m-1130-forced-aligner';
+
+export type LyricSyncMode = 'fast' | 'balanced' | 'precision';
+export type LyricSyncDefaultMode = 'standard' | 'ai';
+export type LyricAudioSource = 'vocals_dry' | 'vocals' | 'bandpass_mix';
+export type AlignedLineSource = 'aligned' | 'fallback_linear' | 'skipped_nonvocal';
+export type AlignedLineWarning =
+  | 'low_confidence'
+  | 'compressed_words'
+  | 'adlib_tail'
+  | 'anchor_drift'
+  | 'token_overflow';
+
+export interface AlignedWord {
+  text: string;
+  startMs: number;
+  endMs: number;
+  confidence: number;
+  isAdlib?: boolean;
+  isPunctuation?: boolean;
+}
+
+export interface AlignedLine {
+  lineIndex: number;
+  lrcStartMs: number;
+  startMs: number;
+  endMs: number;
+  speechEndMs: number;
+  confidence: number;
+  source: AlignedLineSource;
+  words: AlignedWord[];
+  warning?: AlignedLineWarning;
+}
+
+/**
+ * Compact sidecar cache entry stored at:
+ * `${XDG_CACHE_HOME:-$HOME/.cache}/999-vault/lyric-sync/<safeTrackId>-<lrcHash12>.json`
+ *
+ * NOTE: `rmsDb[]` is NEVER persisted in this JSON structure.
+ */
+export interface LyricSyncCacheEntry {
+  version: number;
+  trackId: string;
+  lrcHash: string;
+  modelId: string;
+  mode: LyricSyncMode;
+  audioSource: LyricAudioSource;
+  createdAt: number;
+  durationMs: number;
+  lines: AlignedLine[];
+  avgConfidence: number;
+  alignedLineCount: number;
+  fallbackLineCount: number;
+  skippedLineCount: number;
+}
+
+export interface AiWordSyncSettings {
+  defaultSyncMode: LyricSyncDefaultMode;
+  alignmentMode: LyricSyncMode;
+  wordLeadMs: number;
+  idleVramUnloadSec: 0 | 90 | 300;
+  preCacheNextTrack: boolean;
+  activeModelId: string;
+}
+
+export const DEFAULT_AI_WORD_SYNC_SETTINGS: AiWordSyncSettings = {
+  defaultSyncMode: 'standard',
+  alignmentMode: 'balanced',
+  wordLeadMs: -30,
+  idleVramUnloadSec: 90,
+  preCacheNextTrack: false,
+  activeModelId: DEFAULT_WORD_SYNC_MODEL_ID,
+};
+
+export interface WordSyncModelFileSpec {
+  filename: string;
+  sizeBytes: number;
+  url: string;
+  sha256?: string;
+}
+
+export interface WordSyncModelSpec {
+  id: string;
+  name: string;
+  repoId: string;
+  revision: string;
+  license: string;
+  description: string;
+  recommended: boolean;
+  totalBytes: number;
+  files: WordSyncModelFileSpec[];
+}
+
+export interface WordSyncModelStatus {
+  id: string;
+  name: string;
+  repoId: string;
+  revision: string;
+  license: string;
+  description: string;
+  recommended: boolean;
+  totalBytes: number;
+  downloaded: boolean;
+  partialBytes: number;
+  isActive: boolean;
+}
+
+export type WordSyncSetupStatus =
+  | 'idle'
+  | 'installing'
+  | 'downloading'
+  | 'self_testing'
+  | 'ready'
+  | 'error'
+  | 'cancelled';
+
+export interface WordSyncEnvironmentStatus {
+  installed: boolean;
+  ready: boolean;
+  engineVersion: number;
+  manifestVersion: number | null;
+  selfTestOk: boolean;
+  backend: 'rocm' | 'cuda' | 'cpu' | null;
+  gpuActive: boolean;
+  gpuName: string | null;
+  runtimeLabel: string | null;
+  pythonVersion: string | null;
+  ffmpegFound: boolean;
+  venvDir: string;
+  modelsDir: string;
+  cacheDir: string;
+  activeModelId: string;
+  activeModelReady: boolean;
+  models: WordSyncModelStatus[];
+  cacheTrackCount: number;
+  cacheBytes: number;
+  warmWorkerLoaded: boolean;
+  gpuLockOwner: 'ai-stems' | 'word-sync' | 'video-export' | null;
+  canFallbackToCpu: boolean;
+  aiStemsVenvDetected: boolean;
+  aiStemsPythonVersion: string | null;
+  aiStemsTorchVersion: string | null;
+  error: string | null;
+}
+
+export interface WordSyncProgressEvent {
+  kind: 'setup' | 'download' | 'align';
+  status: WordSyncSetupStatus | 'aligning' | 'done';
+  jobId?: string;
+  trackId?: string;
+  modelId?: string;
+  stageIndex?: number;
+  stageTotal?: number;
+  stageLabel?: string;
+  percent: number;
+  downloadedBytes?: number;
+  totalBytes?: number;
+  speedBps?: number;
+  etaSec?: number | null;
+  logLine?: string;
+  error?: string | null;
+  canFallbackToCpu?: boolean;
+  windowIndex?: number;
+  totalWindows?: number;
+  windowLines?: AlignedLine[];
+  cacheEntry?: LyricSyncCacheEntry;
+  audioSource?: LyricAudioSource;
+}
+
+export function sanitizeAiWordSyncSettings(raw: unknown): AiWordSyncSettings {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_AI_WORD_SYNC_SETTINGS };
+  }
+  const obj = raw as Record<string, unknown>;
+  const defaultSyncMode: LyricSyncDefaultMode = obj.defaultSyncMode === 'ai' ? 'ai' : 'standard';
+  const alignmentMode: LyricSyncMode =
+    obj.alignmentMode === 'fast' || obj.alignmentMode === 'precision'
+      ? obj.alignmentMode
+      : 'balanced';
+  const rawLead = typeof obj.wordLeadMs === 'number' && Number.isFinite(obj.wordLeadMs)
+    ? Math.round(obj.wordLeadMs)
+    : DEFAULT_AI_WORD_SYNC_SETTINGS.wordLeadMs;
+  const wordLeadMs = Math.max(-80, Math.min(80, rawLead));
+  const idleVramUnloadSec: 0 | 90 | 300 =
+    obj.idleVramUnloadSec === 0 || obj.idleVramUnloadSec === 300
+      ? obj.idleVramUnloadSec
+      : 90;
+  const preCacheNextTrack = Boolean(obj.preCacheNextTrack);
+  const activeModelId =
+    typeof obj.activeModelId === 'string' && /^[a-z0-9][a-z0-9._-]{1,64}$/i.test(obj.activeModelId.trim())
+      ? obj.activeModelId.trim()
+      : DEFAULT_WORD_SYNC_MODEL_ID;
+
+  return {
+    defaultSyncMode,
+    alignmentMode,
+    wordLeadMs,
+    idleVramUnloadSec,
+    preCacheNextTrack,
+    activeModelId,
+  };
+}
+
+export function sanitizeSafeTrackId(trackId: string): string {
+  const cleaned = String(trackId || 'track')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return (cleaned || 'track').slice(0, 64);
+}
+
+// ---------------------------------------------------------------------------
+// Compact synchronous pure-JS SHA-256 (works identically in Browser & Node)
+// ---------------------------------------------------------------------------
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function rotr(x: number, n: number): number {
+  return (x >>> n) | (x << (32 - n));
+}
+
+function utf8EncodeBytes(input: string): Uint8Array {
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(input);
+  }
+  const out: number[] = [];
+  for (let i = 0; i < input.length; i++) {
+    let c = input.charCodeAt(i);
+    if (c < 0x80) {
+      out.push(c);
+    } else if (c < 0x800) {
+      out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+    } else if (c >= 0xd800 && c <= 0xdbff && i + 1 < input.length) {
+      const c2 = input.charCodeAt(++i);
+      const cp = 0x10000 + (((c & 0x3ff) << 10) | (c2 & 0x3ff));
+      out.push(
+        0xf0 | (cp >> 18),
+        0x80 | ((cp >> 12) & 0x3f),
+        0x80 | ((cp >> 6) & 0x3f),
+        0x80 | (cp & 0x3f)
+      );
+    } else {
+      out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+    }
+  }
+  return Uint8Array.from(out);
+}
+
+export function sha256HexSync(input: string): string {
+  const bytes = utf8EncodeBytes(input);
+  const bitLen = bytes.length * 8;
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+  const buf = new Uint8Array(paddedLen);
+  buf.set(bytes);
+  buf[bytes.length] = 0x80;
+  const view = new DataView(buf.buffer);
+  const hiBits = Math.floor(bitLen / 0x100000000);
+  const loBits = bitLen >>> 0;
+  view.setUint32(paddedLen - 8, hiBits, false);
+  view.setUint32(paddedLen - 4, loBits, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+
+  const w = new Uint32Array(64);
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i++) {
+      w[i] = view.getUint32(offset + i * 4, false);
+    }
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(w[i - 15]!, 7) ^ rotr(w[i - 15]!, 18) ^ (w[i - 15]! >>> 3);
+      const s1 = rotr(w[i - 2]!, 17) ^ rotr(w[i - 2]!, 19) ^ (w[i - 2]! >>> 10);
+      w[i] = (w[i - 16]! + s0 + w[i - 7]! + s1) >>> 0;
+    }
+
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + SHA256_K[i]! + w[i]!) >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
+  }
+
+  return [h0, h1, h2, h3, h4, h5, h6, h7]
+    .map((x) => x.toString(16).padStart(8, '0'))
+    .join('');
+}
+
+/**
+ * Stable 12-hex SHA-256 hash over expanded sorted parsed lyric lines' **base text** ONLY
+ * (deliberately excluding timestamps/deltaMs so `Edit / Retime` nudges preserve AI cache,
+ * while editing line text invalidates it).
+ */
+export function computeBaseLrcHash(lines: ReadonlyArray<{ text: string }>): string {
+  const payload = lines.map((line, idx) => `${idx}\t${String(line.text ?? '').trim()}`).join('\n');
+  return sha256HexSync(payload).slice(0, 12);
+}
+
+export function buildLyricSyncCacheFilename(trackId: string, lrcHash: string): string {
+  const safeId = sanitizeSafeTrackId(trackId);
+  const safeHash = String(lrcHash || '').replace(/[^a-f0-9]/gi, '').toLowerCase().slice(0, 12) || '000000000000';
+  return `${safeId}-${safeHash}.json`;
+}

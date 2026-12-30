@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { WebContents } from 'electron';
 import { encodeVaultAudioUrl } from './protocol.js';
+import { releaseGpuLock, tryAcquireGpuLock } from './gpuLock.js';
 import type {
   CachedStemsResult,
   CachedStemVariant,
@@ -3240,6 +3241,23 @@ class AiStemsManager {
     await fs.mkdir(tempDir, { recursive: true });
     this.activeTempDirs.add(tempDir);
 
+    const gpuLockToken = `stems-sep-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    if (!tryAcquireGpuLock('ai-stems', gpuLockToken)) {
+      this.activeTempDirs.delete(tempDir);
+      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      const busyState: StemsJobProgress = {
+        trackId: payload.trackId,
+        jobKind: 'separate',
+        status: 'error',
+        pct: 0,
+        stage: 'GPU busy',
+        performanceMode: activePerfMode,
+        error: 'Another GPU task (AI Word-Sync or MP4 export) is currently running. Retry once it finishes.',
+      };
+      this.emitJob(sender, busyState);
+      return busyState;
+    }
+
     try {
       const run = await this.executeSeparationWithFallback({
         sender,
@@ -3375,6 +3393,7 @@ class AiStemsManager {
       this.emitJob(sender, fail);
       return fail;
     } finally {
+      releaseGpuLock('ai-stems', gpuLockToken);
       this.activeTempDirs.delete(tempDir);
       await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
     }
@@ -3488,6 +3507,23 @@ class AiStemsManager {
     await fs.mkdir(paths.modelsDir, { recursive: true });
     await fs.mkdir(tempDir, { recursive: true });
     this.activeTempDirs.add(tempDir);
+
+    const gpuLockToken = `stems-dry-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    if (!tryAcquireGpuLock('ai-stems', gpuLockToken)) {
+      this.activeTempDirs.delete(tempDir);
+      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      const busyState: StemsJobProgress = {
+        trackId: payload.trackId,
+        jobKind: 'dereverb',
+        status: 'error',
+        pct: 0,
+        stage: 'GPU busy',
+        performanceMode: activePerfMode,
+        error: 'Another GPU task (AI Word-Sync or MP4 export) is currently running. Retry once it finishes.',
+      };
+      this.emitJob(sender, busyState);
+      return busyState;
+    }
 
     try {
       const run = await this.executeSeparationWithFallback({
@@ -3624,6 +3660,7 @@ class AiStemsManager {
       this.emitJob(sender, fail);
       return fail;
     } finally {
+      releaseGpuLock('ai-stems', gpuLockToken);
       this.activeTempDirs.delete(tempDir);
       await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
     }

@@ -1,4 +1,5 @@
-import type { LyricLine, LyricWord } from '../types';
+import type { AlignedLine, LyricLine, LyricWord } from '../types';
+import { resolveActiveWordTiming } from '../audio/lyricSyncPostprocess';
 
 export interface InstrumentalBreak {
   id: string;
@@ -16,6 +17,10 @@ export interface PreparedKaraokeLine {
   vocalEndMs: number;
   /** Unstripped vocal end timestamp (pre-hideAdlibs) used for instrumental break protection. */
   originalVocalEndMs: number;
+  /** True end of main vocal speech from AI Word-Sync (source-track time). */
+  speechEndMs?: number;
+  /** True when aligned by Wave 4 AI Word-Sync. */
+  aiAligned?: boolean;
   section?: string | null;
   nativeWordSynced: boolean;
   words: LyricWord[];
@@ -40,6 +45,8 @@ export interface KaraokeFrameEvaluation {
   dot3: number; // [0..1]
   nextLinePrewarm: number; // [0..1] during final 250ms before nextLine.startMs
   prewarmLineIndex: number;
+  /** True when an AI-aligned active line has finished singing (`speechEndMs`) and rests cleanly until next line. */
+  isRestingAfterSpeech: boolean;
 }
 
 export interface WordTimingWeight {
@@ -563,6 +570,7 @@ export function evaluateKaraokeFrame(
       dot3: 0,
       nextLinePrewarm: 0,
       prewarmLineIndex: -1,
+      isRestingAfterSpeech: false,
     };
   }
 
@@ -615,6 +623,7 @@ export function evaluateKaraokeFrame(
       dot3,
       nextLinePrewarm: prewarm,
       prewarmLineIndex: prewarm > 0 ? 0 : -1,
+      isRestingAfterSpeech: false,
     };
   }
 
@@ -685,6 +694,14 @@ export function evaluateKaraokeFrame(
     }
   }
 
+  const isRestingAfterSpeech = Boolean(
+    line.aiAligned &&
+      typeof line.speechEndMs === 'number' &&
+      currentTimeMs > line.speechEndMs &&
+      currentTimeMs < line.rawEndMs &&
+      !activeBreak
+  );
+
   return {
     activeLineIndex: activeIdx,
     lineProgress,
@@ -699,7 +716,118 @@ export function evaluateKaraokeFrame(
     dot3,
     nextLinePrewarm,
     prewarmLineIndex,
+    isRestingAfterSpeech,
   };
+}
+
+/**
+ * Overlays Wave 4 AI Word-Sync aligned lines onto a prepared karaoke timeline in
+ * 1.0x source-track time (NO playbackRate division). Short post-speech gaps keep
+ * the active line resting cleanly instead of triggering false 3-dot breaks.
+ */
+export function applyAiWordSyncToTimeline(
+  baseTimeline: PreparedKaraokeTimeline,
+  alignedLines: ReadonlyArray<AlignedLine>,
+  options: {
+    wordLeadMs?: number;
+    retimeDeltasMs?: Record<number, number> | null;
+    hideAdlibs?: boolean;
+  } = {}
+): PreparedKaraokeTimeline {
+  if (!baseTimeline.lines.length || !alignedLines.length) return baseTimeline;
+  const byIdx = new Map<number, AlignedLine>();
+  for (const ln of alignedLines) {
+    byIdx.set(ln.lineIndex, ln);
+  }
+  const wordLeadMs = options.wordLeadMs ?? 0;
+  const deltas = options.retimeDeltasMs ?? null;
+  const hideAdlibs = Boolean(options.hideAdlibs);
+
+  const nextLines: PreparedKaraokeLine[] = baseTimeline.lines.map((baseLine) => {
+    const al = byIdx.get(baseLine.index);
+    if (!al || al.source === 'skipped_nonvocal' || al.words.length === 0) {
+      return baseLine;
+    }
+    const retimeDeltaMs = deltas?.[baseLine.index] ?? 0;
+    const mapped = resolveActiveWordTiming(al, {
+      globalOffsetMs: 0,
+      wordLeadMs,
+      retimeDeltaMs,
+      isWallClock: false,
+    });
+    const visibleWords: LyricWord[] = mapped.words
+      .filter((w) => !hideAdlibs || !w.isAdlib)
+      .map((w) => ({
+        text: w.text,
+        startMs: w.startMs,
+        endMs: w.endMs,
+      }));
+    const finalWords = visibleWords.length > 0 ? visibleWords : mapped.words.map((w) => ({
+      text: w.text,
+      startMs: w.startMs,
+      endMs: w.endMs,
+    }));
+    const startMs = Math.min(mapped.startMs, finalWords[0]?.startMs ?? mapped.startMs);
+    const vocalEndMs = Math.max(startMs + 120, mapped.speechEndMs);
+    const rawEndMs = Math.max(baseLine.rawEndMs, mapped.endMs, vocalEndMs);
+
+    return {
+      ...baseLine,
+      startMs,
+      rawEndMs,
+      vocalEndMs,
+      originalVocalEndMs: Math.max(vocalEndMs, mapped.endMs),
+      speechEndMs: mapped.speechEndMs,
+      aiAligned: true,
+      nativeWordSynced: true,
+      words: finalWords,
+    };
+  });
+
+  // Ensure monotonic rawEndMs and keep short resting pauses (e.g. 1.84s/1.94s) free of 3-dot breaks
+  for (let i = 0; i < nextLines.length - 1; i++) {
+    const cur = nextLines[i]!;
+    const nxt = nextLines[i + 1]!;
+    if (nxt.startMs > cur.startMs) {
+      cur.rawEndMs = nxt.startMs;
+    }
+  }
+
+  const nextBreaks: InstrumentalBreak[] = [];
+  const first = nextLines[0];
+  if (first && first.startMs >= 4000) {
+    nextBreaks.push({
+      id: 'intro',
+      afterLineIndex: -1,
+      startMs: 0,
+      endMs: first.startMs,
+      fadeOutMs: Math.max(0, first.startMs - 220),
+    });
+  }
+  for (let i = 0; i < nextLines.length - 1; i++) {
+    const cur = nextLines[i]!;
+    const nxt = nextLines[i + 1]!;
+    const anchorEndMs = Math.max(cur.vocalEndMs, cur.originalVocalEndMs);
+    const rawGapMs = nxt.startMs - cur.startMs;
+    const silentMs = nxt.startMs - anchorEndMs;
+    const sameChorus = isSameChorusSection(cur.section, nxt.section);
+    const minSilentMs = sameChorus ? 8500 : 5000;
+    const minRawGapMs = sameChorus ? 10500 : 6200;
+    if (silentMs >= minSilentMs && rawGapMs >= minRawGapMs) {
+      const breakStartMs = anchorEndMs + BREATHING_TAIL_BUFFER_MS;
+      if (nxt.startMs - breakStartMs >= 4000) {
+        nextBreaks.push({
+          id: `gap-${i}`,
+          afterLineIndex: i,
+          startMs: breakStartMs,
+          endMs: nxt.startMs,
+          fadeOutMs: Math.max(breakStartMs + 200, nxt.startMs - 220),
+        });
+      }
+    }
+  }
+
+  return { lines: nextLines, breaks: nextBreaks };
 }
 
 /**
