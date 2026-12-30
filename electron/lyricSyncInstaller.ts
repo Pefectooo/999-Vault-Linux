@@ -6,6 +6,7 @@ import http from 'node:http';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_WORD_SYNC_MODEL_ID,
   WORD_SYNC_ENGINE_VERSION,
@@ -15,6 +16,8 @@ import {
   type WordSyncProgressEvent,
 } from '../src/audio/lyricSyncTypes.js';
 import { getGpuLockOwner } from './gpuLock.js';
+
+const INSTALLER_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 export const MMS_300M_REVISION = '49402e9577b1158620820667c218cd494cc44486';
 const MMS_300M_BASE_URL = `https://huggingface.co/MahmoudAshraf/mms-300m-1130-forced-aligner/resolve/${MMS_300M_REVISION}`;
@@ -178,28 +181,36 @@ export function resolveWordAlignerScriptPath(opts?: {
 }): string {
   const exists = opts?.existsSyncFn ?? ((p: string) => fs.existsSync(p));
   const candidates: string[] = [];
+  const runtimeResourcesPath =
+    opts?.resourcesPath ??
+    (opts?.appPath ? undefined : (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath);
 
   if (opts?.appPath) {
-    candidates.push(path.join(opts.appPath, 'python', 'word_aligner.py'));
-    if (opts.appPath.includes('app.asar')) {
-      candidates.push(
-        path.join(opts.appPath.replace(/app\.asar$/, 'app.asar.unpacked'), 'python', 'word_aligner.py')
-      );
+    if (opts.appPath.includes("app.asar") && !opts.appPath.includes("app.asar.unpacked")) {
+      const unpackedAppPath = opts.appPath.endsWith("app.asar")
+        ? `${opts.appPath}.unpacked`
+        : opts.appPath.replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
+      candidates.push(path.join(unpackedAppPath, "python", "word_aligner.py"));
     }
+    candidates.push(path.join(opts.appPath, "python", "word_aligner.py"));
   }
-  if (opts?.resourcesPath) {
-    candidates.push(path.join(opts.resourcesPath, 'app.asar.unpacked', 'python', 'word_aligner.py'));
-    candidates.push(path.join(opts.resourcesPath, 'python', 'word_aligner.py'));
+  if (runtimeResourcesPath) {
+    candidates.push(path.join(runtimeResourcesPath, "app.asar.unpacked", "python", "word_aligner.py"));
+    candidates.push(path.join(runtimeResourcesPath, "python", "word_aligner.py"));
   }
 
-  // Fallback relative to cwd / compiled dist-electron directory
-  candidates.push(path.resolve(process.cwd(), 'python', 'word_aligner.py'));
-  candidates.push(path.resolve(__dirname, '..', 'python', 'word_aligner.py'));
+  // Fallback relative to cwd / compiled dist-electron directory (prefer unpacked outside app.asar)
+  candidates.push(path.resolve(process.cwd(), "python", "word_aligner.py"));
+  const installerFallback = path.resolve(INSTALLER_DIR, "..", "python", "word_aligner.py");
+  if (installerFallback.includes(`${path.sep}app.asar${path.sep}`)) {
+    candidates.push(installerFallback.replace(`${path.sep}app.asar${path.sep}`, `${path.sep}app.asar.unpacked${path.sep}`));
+  }
+  candidates.push(installerFallback);
 
   for (const cand of candidates) {
     if (exists(cand)) return cand;
   }
-  return candidates[0] ?? path.resolve('python', 'word_aligner.py');
+  return candidates[0] ?? path.resolve("python", "word_aligner.py");
 }
 
 function isAllowedDefaultDownloadUrl(rawUrl: string): boolean {
