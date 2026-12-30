@@ -8,18 +8,70 @@ import {
   BookmarkPlus,
   Loader2,
   Sparkles,
+  Film,
+  Subtitles,
+  Cpu,
+  AlertTriangle,
+  Square,
 } from 'lucide-react';
 import { useUIStore } from '../stores/useUIStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useStemsStore } from '../stores/useStemsStore';
+import { useKaraokeStore } from '../stores/useKaraokeStore';
 import { vaultApi } from '../utils/vaultBridge';
 import { makeId } from '../utils/format';
 import { clampClipRange, formatPreciseTime, parsePreciseTime } from '../audio/mashupMath';
-import { extractWaveformPeaksFromBuffer, renderClipToWav } from '../audio/clipRenderer';
-import type { AudioExportFormat, CachedStemsResult } from '../types';
+import {
+  computeClipOutputDurationSec,
+  extractWaveformPeaksFromBuffer,
+  getEffectiveClipPlaybackRate,
+  renderClipToWav,
+} from '../audio/clipRenderer';
+import { compileClipAssSubtitles } from '../audio/clipAssCompiler';
+import type {
+  AudioExportFormat,
+  CachedStemsResult,
+  ClipExportFormat,
+  ClipVideoAspect,
+  ClipVideoCapabilities,
+  ClipVideoFps,
+  ClipVideoStylePreset,
+} from '../types';
 
 type ClipSourceKind = 'full' | 'vocals' | 'instrumental';
+
+interface ExportProgressState {
+  busy: boolean;
+  pct: number;
+  stage: string;
+  jobId: string | null;
+  fps?: number | null;
+  etaSec?: number | null;
+  encoder?: 'h264_vaapi' | 'libx264';
+}
+
+const FONT_PICK_ORDER = ['Inter', 'DejaVu Sans', 'Noto Sans', 'Liberation Sans', 'Ubuntu', 'Cantarell'];
+
+function pickInstalledKaraokeFont(preferred: string | undefined, installed: string[]): string {
+  const byLower = new Map<string, string>();
+  for (const f of installed) {
+    const key = f.toLowerCase();
+    if (!byLower.has(key)) byLower.set(key, f);
+  }
+  if (preferred) {
+    for (const part of preferred.split(',')) {
+      const clean = part.replace(/^['"]+|['"]+$/g, '').trim();
+      const hit = byLower.get(clean.toLowerCase());
+      if (hit) return hit;
+    }
+  }
+  for (const fb of FONT_PICK_ORDER) {
+    const hit = byLower.get(fb.toLowerCase());
+    if (hit) return hit;
+  }
+  return installed[0] ?? 'DejaVu Sans';
+}
 
 export const ClipMakerModal: React.FC = () => {
   const clipMaker = useUIStore((s) => s.clipMakerModal);
@@ -33,8 +85,10 @@ export const ClipMakerModal: React.FC = () => {
   const loopB = usePlayerStore((s) => s.loopB);
   const mainPlaying = usePlayerStore((s) => s.isPlaying);
   const toggleMainPlay = usePlayerStore((s) => s.togglePlayPause);
+  const slowedReverb = usePlayerStore((s) => s.slowedReverb);
   const vocalCleaner = useStemsStore((s) => s.vocalCleaner);
   const selectedModel = useStemsStore((s) => s.status?.selectedModel);
+  const karaokeConfig = useKaraokeStore();
 
   const [sourceKind, setSourceKind] = useState<ClipSourceKind>('full');
   const [cachedStems, setCachedStems] = useState<CachedStemsResult | null>(null);
@@ -48,28 +102,43 @@ export const ClipMakerModal: React.FC = () => {
   const [fadeInSec, setFadeInSec] = useState(0.2);
   const [fadeOutSec, setFadeOutSec] = useState(0.4);
   const [applyCleaner, setApplyCleaner] = useState(true);
-  const [exportFormat, setExportFormat] = useState<AudioExportFormat>('flac');
+  const [applySlowedReverb, setApplySlowedReverb] = useState(false);
+  const [exportFormat, setExportFormat] = useState<ClipExportFormat>('flac');
   const [clipTitle, setClipTitle] = useState('');
+
+  // Wave 3 MP4 Karaoke Video Settings
+  const [videoAspect, setVideoAspect] = useState<ClipVideoAspect>('9:16');
+  const [videoFps, setVideoFps] = useState<ClipVideoFps>(30);
+  const [videoStylePreset, setVideoStylePreset] = useState<ClipVideoStylePreset>('active');
+  const [includeLyrics, setIncludeLyrics] = useState(true);
+  const [showHeader, setShowHeader] = useState(true);
+  const [showWaveform, setShowWaveform] = useState(true);
+  const [rawLrc, setRawLrc] = useState<string | null>(null);
+  const [videoCaps, setVideoCaps] = useState<ClipVideoCapabilities | null>(null);
 
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewPos, setPreviewPos] = useState(0);
-  const [exportState, setExportState] = useState<{ busy: boolean; pct: number; stage: string }>({
+  const [exportState, setExportState] = useState<ExportProgressState>({
     busy: false,
     pct: 0,
     stage: '',
+    jobId: null,
   });
 
   const waveRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<'start' | 'end' | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const activeJobIdRef = useRef<string | null>(null);
 
   const totalDur = Math.max(1, track?.duration || 1);
 
-  // Initialize range & check cached stems on open
+  // Initialize range, cached stems, lyrics, and ffmpeg video capabilities on open
   useEffect(() => {
     if (!clipMaker.open || !track) return;
     setSourceKind('full');
     setClipTitle(`${track.title} (Clip)`);
+    setApplySlowedReverb(Boolean(slowedReverb.enabled));
+
     const initStart = clipMaker.initialStartSec ?? 0;
     const initEnd = clipMaker.initialEndSec ?? Math.min(totalDur, initStart + 30);
     const clamped = clampClipRange(initStart, initEnd, totalDur);
@@ -83,7 +152,46 @@ export const ClipMakerModal: React.FC = () => {
       .checkCached(track.filePath, track.fileSize, track.mtimeMs, selectedModel)
       .then((res) => setCachedStems(res))
       .catch(() => setCachedStems(null));
-  }, [clipMaker.open, clipMaker.trackId, clipMaker.initialStartSec, clipMaker.initialEndSec, track, totalDur, selectedModel]);
+
+    void vaultApi.lyrics
+      .read(track.id, track.lrcPath)
+      .then((res) => setRawLrc(res?.content ?? null))
+      .catch(() => setRawLrc(null));
+
+    void vaultApi.clip
+      .getVideoCapabilities()
+      .then((caps) => setVideoCaps(caps))
+      .catch(() => setVideoCaps(null));
+  }, [
+    clipMaker.open,
+    clipMaker.trackId,
+    clipMaker.initialStartSec,
+    clipMaker.initialEndSec,
+    track,
+    totalDur,
+    selectedModel,
+    slowedReverb.enabled,
+  ]);
+
+  // Subscribe to live MP4 video export progress
+  useEffect(() => {
+    if (!clipMaker.open) return;
+    const unsub = vaultApi.clip.onVideoProgress((prog) => {
+      if (!activeJobIdRef.current || prog.jobId !== activeJobIdRef.current) return;
+      // Map ffmpeg 0..100% into overall 25..100% (first 25% is WAV audio render)
+      const combinedPct = Math.max(25, Math.min(100, 25 + Math.round(prog.pct * 0.75)));
+      setExportState({
+        busy: true,
+        pct: combinedPct,
+        stage: prog.stage,
+        jobId: prog.jobId,
+        fps: prog.fps ?? null,
+        etaSec: prog.etaSec ?? null,
+        encoder: prog.encoder,
+      });
+    });
+    return () => unsub();
+  }, [clipMaker.open]);
 
   const activeAudioUrl = useMemo(() => {
     if (!track) return '';
@@ -128,7 +236,6 @@ export const ClipMakerModal: React.FC = () => {
     };
   }, [clipMaker.open, activeAudioUrl]);
 
-  // Stop preview when modal closes or source switches
   const stopPreview = () => {
     if (audioRef.current) {
       audioRef.current.pause();
@@ -143,7 +250,6 @@ export const ClipMakerModal: React.FC = () => {
     return () => stopPreview();
   }, [clipMaker.open, activeAudioUrl]);
 
-  // Loop guard for preview playback
   useEffect(() => {
     if (!previewPlaying) return;
     const id = window.setInterval(() => {
@@ -157,7 +263,6 @@ export const ClipMakerModal: React.FC = () => {
     return () => window.clearInterval(id);
   }, [previewPlaying, startSec, endSec]);
 
-  // Pointer drag for Start / End handles
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
       if (!dragRef.current || !waveRef.current) return;
@@ -185,12 +290,82 @@ export const ClipMakerModal: React.FC = () => {
     };
   }, [startSec, endSec, totalDur]);
 
+  const effectiveSlowedReverb = useMemo(
+    () => (applySlowedReverb && slowedReverb.enabled ? slowedReverb : null),
+    [applySlowedReverb, slowedReverb]
+  );
+
+  const effectiveRate = getEffectiveClipPlaybackRate(effectiveSlowedReverb);
+  const clipLength = Math.max(0.5, endSec - startSec);
+  const outputLengthSec = computeClipOutputDurationSec(startSec, endSec, effectiveSlowedReverb);
+
+  const resolvedFont = useMemo(
+    () => pickInstalledKaraokeFont(karaokeConfig.fontFamily, videoCaps?.installedFonts ?? []),
+    [karaokeConfig.fontFamily, videoCaps?.installedFonts]
+  );
+
+  const badgeText = useMemo(() => {
+    const parts: string[] = [];
+    if (sourceKind === 'vocals') parts.push(applyCleaner ? 'CLEAN VOCALS · STUDIO' : 'VOCALS');
+    else if (sourceKind === 'instrumental') parts.push('INSTRUMENTAL');
+    if (effectiveSlowedReverb) parts.push(`SLOWED ${effectiveRate.toFixed(2)}× + REVERB`);
+    return parts.length > 0 ? parts.join('  •  ') : null;
+  }, [sourceKind, applyCleaner, effectiveSlowedReverb, effectiveRate]);
+
+  const trackCoverKey = useMemo(() => {
+    if (!track) return null;
+    return (
+      track.customCoverKey ||
+      track.embeddedCoverKey ||
+      track.coverCandidates?.find((c) => Boolean(c.cacheKey))?.cacheKey ||
+      null
+    );
+  }, [track]);
+
+  // Live preview of .ass lyric cue count inside [startSec, endSec]
+  const compiledAssPreview = useMemo(() => {
+    if (!track || exportFormat !== 'mp4') return null;
+    return compileClipAssSubtitles({
+      rawLrc,
+      startSec,
+      endSec,
+      playbackRate: effectiveRate,
+      timingOffsetMs: karaokeConfig.timingOffsetMs,
+      aspect: videoAspect,
+      stylePreset: videoStylePreset,
+      activeKaraoke: karaokeConfig,
+      fontFamily: resolvedFont,
+      includeLyrics,
+      showHeader,
+      hasCover: Boolean(trackCoverKey),
+      trackTitle: track.title,
+      trackArtist: track.artist || 'Juice WRLD',
+      trackEra: track.eraName ?? track.eraCode ?? null,
+      badgeText,
+    });
+  }, [
+    track,
+    trackCoverKey,
+    exportFormat,
+    rawLrc,
+    startSec,
+    endSec,
+    effectiveRate,
+    karaokeConfig,
+    videoAspect,
+    videoStylePreset,
+    resolvedFont,
+    includeLyrics,
+    showHeader,
+    badgeText,
+  ]);
+
   if (!clipMaker.open || !track) return null;
 
   const startPct = (startSec / totalDur) * 100;
   const endPct = (endSec / totalDur) * 100;
   const previewPct = (previewPos / totalDur) * 100;
-  const clipLength = Math.max(0.5, endSec - startSec);
+  const isMp4 = exportFormat === 'mp4';
 
   const applyPresetLength = (lenSec: number) => {
     const clamped = clampClipRange(startSec, Math.min(totalDur, startSec + lenSec), totalDur);
@@ -210,6 +385,7 @@ export const ClipMakerModal: React.FC = () => {
     }
     const audio = new Audio(activeAudioUrl);
     audio.currentTime = startSec;
+    audio.playbackRate = effectiveRate;
     audioRef.current = audio;
     try {
       await audio.play();
@@ -219,9 +395,109 @@ export const ClipMakerModal: React.FC = () => {
     }
   };
 
+  const handleCancelExport = async () => {
+    const jobId = activeJobIdRef.current;
+    if (!jobId) return;
+    setExportState((prev) => ({ ...prev, stage: 'Cancelling export…' }));
+    await vaultApi.clip.cancelVideo(jobId).catch(() => {});
+  };
+
   const handleExport = async () => {
     stopPreview();
-    setExportState({ busy: true, pct: 5, stage: 'Starting...' });
+    const safeName =
+      clipTitle.trim() || `${track.title} (${formatPreciseTime(startSec)}-${formatPreciseTime(endSec)})`;
+
+    if (isMp4) {
+      if (outputLengthSec > 180) {
+        pushToast('Clip too long for MP4', 'Please keep MP4 karaoke clips under 3 minutes (180s).', 'warning');
+        return;
+      }
+      const jobId = makeId('clipvid');
+      activeJobIdRef.current = jobId;
+      setExportState({ busy: true, pct: 4, stage: 'Rendering clip audio…', jobId });
+
+      try {
+        const wav = await renderClipToWav({
+          audioUrl: activeAudioUrl,
+          startSec,
+          endSec,
+          fadeInSec,
+          fadeOutSec,
+          vocalCleaner: sourceKind === 'vocals' && applyCleaner ? { ...vocalCleaner, enabled: true } : null,
+          slowedReverb: effectiveSlowedReverb,
+          onProgress: (pct, stage) =>
+            setExportState({
+              busy: true,
+              pct: Math.max(4, Math.min(24, Math.round(pct * 0.24))),
+              stage,
+              jobId,
+            }),
+        });
+
+        const compiled = compileClipAssSubtitles({
+          rawLrc,
+          startSec,
+          endSec,
+          playbackRate: effectiveRate,
+          timingOffsetMs: karaokeConfig.timingOffsetMs,
+          aspect: videoAspect,
+          stylePreset: videoStylePreset,
+          activeKaraoke: karaokeConfig,
+          fontFamily: resolvedFont,
+          includeLyrics,
+          showHeader,
+          hasCover: Boolean(trackCoverKey),
+          trackTitle: track.title,
+          trackArtist: track.artist || 'Juice WRLD',
+          trackEra: track.eraName ?? track.eraCode ?? null,
+          badgeText,
+        });
+
+        setExportState({
+          busy: true,
+          pct: 25,
+          stage: 'Choose destination MP4…',
+          jobId,
+        });
+
+        const res = await vaultApi.clip.exportVideo({
+          jobId,
+          defaultName: safeName,
+          wavBytes: wav,
+          durationSec: compiled.outputDurationSec,
+          aspect: videoAspect,
+          fps: videoFps,
+          assContent: compiled.hasEvents ? compiled.assContent : null,
+          artCacheKey: trackCoverKey,
+          showHeader,
+          showWaveform,
+          waveformAccentHex: compiled.style.accentHex,
+          preferVaapi: true,
+        });
+
+        if (res.cancelled) {
+          pushToast('MP4 export cancelled', 'Temporary files cleaned up cleanly.', 'info');
+        } else if (!res.ok) {
+          pushToast('MP4 export failed', res.error || 'Video render failed.', 'error');
+        } else if (res.filePath) {
+          const encLabel = res.encoderUsed === 'h264_vaapi' ? 'VAAPI GPU' : 'libx264';
+          pushToast(
+            'Karaoke MP4 exported',
+            `${res.filePath} (${videoAspect} · ${videoFps}fps · ${encLabel})`,
+            'success'
+          );
+        }
+      } catch (err) {
+        pushToast('MP4 export failed', err instanceof Error ? err.message : String(err), 'error');
+      } finally {
+        activeJobIdRef.current = null;
+        setExportState({ busy: false, pct: 0, stage: '', jobId: null });
+      }
+      return;
+    }
+
+    // Standard Audio Export (FLAC / MP3 / WAV)
+    setExportState({ busy: true, pct: 5, stage: 'Starting...', jobId: null });
     try {
       const wav = await renderClipToWav({
         audioUrl: activeAudioUrl,
@@ -230,23 +506,23 @@ export const ClipMakerModal: React.FC = () => {
         fadeInSec,
         fadeOutSec,
         vocalCleaner: sourceKind === 'vocals' && applyCleaner ? { ...vocalCleaner, enabled: true } : null,
-        onProgress: (pct, stage) => setExportState({ busy: true, pct, stage }),
+        slowedReverb: effectiveSlowedReverb,
+        onProgress: (pct, stage) => setExportState({ busy: true, pct, stage, jobId: null }),
       });
-      const safeName = clipTitle.trim() || `${track.title} (${formatPreciseTime(startSec)}-${formatPreciseTime(endSec)})`;
-      const saved = await vaultApi.dialogs.saveAudioFile(safeName, wav, exportFormat);
+      const saved = await vaultApi.dialogs.saveAudioFile(safeName, wav, exportFormat as AudioExportFormat);
       if (saved) {
         pushToast('Audio clip exported', saved, 'success');
       }
     } catch (err) {
       pushToast('Clip export failed', err instanceof Error ? err.message : String(err), 'error');
     } finally {
-      setExportState({ busy: false, pct: 0, stage: '' });
+      setExportState({ busy: false, pct: 0, stage: '', jobId: null });
     }
   };
 
   const handleSaveAsSnippet = async () => {
     stopPreview();
-    setExportState({ busy: true, pct: 5, stage: 'Rendering snippet...' });
+    setExportState({ busy: true, pct: 5, stage: 'Rendering snippet...', jobId: null });
     try {
       const wav = await renderClipToWav({
         audioUrl: activeAudioUrl,
@@ -255,7 +531,8 @@ export const ClipMakerModal: React.FC = () => {
         fadeInSec,
         fadeOutSec,
         vocalCleaner: sourceKind === 'vocals' && applyCleaner ? { ...vocalCleaner, enabled: true } : null,
-        onProgress: (pct, stage) => setExportState({ busy: true, pct, stage }),
+        slowedReverb: effectiveSlowedReverb,
+        onProgress: (pct, stage) => setExportState({ busy: true, pct, stage, jobId: null }),
       });
       const safeName = clipTitle.trim() || `${track.title} Snippet`;
       const savedPath = await vaultApi.dialogs.saveAudioFile(safeName, wav, 'flac');
@@ -278,30 +555,35 @@ export const ClipMakerModal: React.FC = () => {
     } catch (err) {
       pushToast('Failed to save snippet', err instanceof Error ? err.message : String(err), 'error');
     } finally {
-      setExportState({ busy: false, pct: 0, stage: '' });
+      setExportState({ busy: false, pct: 0, stage: '', jobId: null });
     }
   };
 
   const hasVocalStem = Boolean(cachedStems?.cached && (cachedStems.dryVocalsPath || cachedStems.vocalsPath));
   const hasInstStem = Boolean(cachedStems?.cached && cachedStems.instrumentalPath);
+  const ffmpegMissing = Boolean(isMp4 && vaultApi.isElectron && videoCaps && !videoCaps.ffmpegAvailable);
 
   return (
     <div
       className="fixed inset-0 z-[100] flex items-center justify-center bg-black/72 backdrop-blur-md p-4"
-      onClick={() => closeClipMaker()}
+      onClick={() => {
+        if (!exportState.busy) closeClipMaker();
+      }}
     >
       <div
-        className="w-full max-w-2xl vault-modal p-6 space-y-5"
+        className="w-full max-w-2xl max-h-[92vh] overflow-y-auto vault-modal p-6 space-y-4"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-10 h-10 rounded-xl bg-white/[0.08] border border-white/[0.12] flex items-center justify-center text-[var(--accent)] shrink-0">
-              <Scissors size={18} />
+              {isMp4 ? <Film size={18} /> : <Scissors size={18} />}
             </div>
             <div className="min-w-0">
-              <h2 className="text-base font-bold text-white truncate">Clip Maker · Cut Audio Clip</h2>
+              <h2 className="text-base font-bold text-white truncate">
+                {isMp4 ? 'Clip Maker · MP4 Karaoke Video' : 'Clip Maker · Cut Audio Clip'}
+              </h2>
               <p className="text-xs text-[var(--text-secondary)] truncate">
                 {track.title} · {track.artist} · {formatPreciseTime(totalDur)}
               </p>
@@ -309,8 +591,9 @@ export const ClipMakerModal: React.FC = () => {
           </div>
           <button
             type="button"
+            disabled={exportState.busy}
             onClick={() => closeClipMaker()}
-            className="p-1.5 rounded-lg text-white/60 hover:text-white hover:bg-white/[0.08] transition"
+            className="p-1.5 rounded-lg text-white/60 hover:text-white hover:bg-white/[0.08] transition disabled:opacity-35"
             aria-label="Close Clip Maker"
           >
             <X size={18} />
@@ -386,7 +669,7 @@ export const ClipMakerModal: React.FC = () => {
         <div className="space-y-2">
           <div
             ref={waveRef}
-            className="relative h-28 w-full rounded-xl border border-white/[0.09] bg-black/45 overflow-hidden select-none px-1 flex items-center gap-[2px]"
+            className="relative h-24 w-full rounded-xl border border-white/[0.09] bg-black/45 overflow-hidden select-none px-1 flex items-center gap-[2px]"
           >
             {decoding ? (
               <div className="w-full flex items-center justify-center gap-2 text-xs text-white/60">
@@ -409,7 +692,6 @@ export const ClipMakerModal: React.FC = () => {
               })
             )}
 
-            {/* Selected range highlight */}
             <div
               className="pointer-events-none absolute inset-y-0 border-x-2 border-[var(--accent)]"
               style={{
@@ -419,7 +701,6 @@ export const ClipMakerModal: React.FC = () => {
               }}
             />
 
-            {/* Preview playhead */}
             {previewPlaying && (
               <div
                 className="pointer-events-none absolute inset-y-0 w-[2px] bg-white shadow-[0_0_8px_#fff] z-20"
@@ -427,7 +708,6 @@ export const ClipMakerModal: React.FC = () => {
               />
             )}
 
-            {/* Draggable Start Handle */}
             <div
               onPointerDown={() => {
                 dragRef.current = 'start';
@@ -440,7 +720,6 @@ export const ClipMakerModal: React.FC = () => {
               </span>
             </div>
 
-            {/* Draggable End Handle */}
             <div
               onPointerDown={() => {
                 dragRef.current = 'end';
@@ -454,7 +733,6 @@ export const ClipMakerModal: React.FC = () => {
             </div>
           </div>
 
-          {/* Exact Start / End Inputs & Duration */}
           <div className="grid grid-cols-3 gap-3 items-center">
             <div>
               <label className="block text-[10.5px] uppercase tracking-wider text-white/50 mb-1">Start</label>
@@ -473,9 +751,13 @@ export const ClipMakerModal: React.FC = () => {
             </div>
 
             <div className="text-center">
-              <div className="text-[10.5px] uppercase tracking-wider text-white/50 mb-1">Clip Length</div>
+              <div className="text-[10.5px] uppercase tracking-wider text-white/50 mb-1">
+                {effectiveSlowedReverb ? 'Output Length (S+R)' : 'Clip Length'}
+              </div>
               <div className="text-sm font-mono font-bold text-white tabular-nums">
-                {formatPreciseTime(clipLength)}
+                {effectiveSlowedReverb
+                  ? `${formatPreciseTime(clipLength)} → ${formatPreciseTime(outputLengthSec)}`
+                  : formatPreciseTime(clipLength)}
               </div>
             </div>
 
@@ -497,9 +779,9 @@ export const ClipMakerModal: React.FC = () => {
           </div>
         </div>
 
-        {/* Fade-In / Fade-Out & Title */}
+        {/* Fade-In / Fade-Out */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-white/[0.08]">
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <div className="flex items-center justify-between text-xs">
               <span className="text-[var(--text-secondary)]">Fade-In (smooth entry)</span>
               <span className="font-mono tabular-nums text-white">{fadeInSec.toFixed(1)}s</span>
@@ -515,7 +797,7 @@ export const ClipMakerModal: React.FC = () => {
             />
           </div>
 
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <div className="flex items-center justify-between text-xs">
               <span className="text-[var(--text-secondary)]">Fade-Out (smooth exit)</span>
               <span className="font-mono tabular-nums text-white">{fadeOutSec.toFixed(1)}s</span>
@@ -532,20 +814,38 @@ export const ClipMakerModal: React.FC = () => {
           </div>
         </div>
 
-        {sourceKind === 'vocals' && (
-          <label className="flex items-center gap-2 text-xs text-fuchsia-200 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={applyCleaner}
-              onChange={(e) => setApplyCleaner(e.target.checked)}
-              className="accent-fuchsia-400"
-            />
-            <Sparkles size={13} />
-            Apply Vocal Cleaner DSP (HPF + De-Esser + Limiter)
-          </label>
+        {/* Optional DSP Toggles */}
+        {(sourceKind === 'vocals' || slowedReverb.enabled) && (
+          <div className="flex flex-wrap items-center gap-4">
+            {sourceKind === 'vocals' && (
+              <label className="flex items-center gap-2 text-xs text-fuchsia-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={applyCleaner}
+                  onChange={(e) => setApplyCleaner(e.target.checked)}
+                  className="accent-fuchsia-400"
+                />
+                <Sparkles size={13} />
+                Apply Vocal Cleaner DSP (Studio Wave 2)
+              </label>
+            )}
+            {slowedReverb.enabled && (
+              <label className="flex items-center gap-2 text-xs text-violet-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={applySlowedReverb}
+                  onChange={(e) => setApplySlowedReverb(e.target.checked)}
+                  className="accent-violet-400"
+                />
+                <span>
+                  Bake Slowed + Reverb ({slowedReverb.speed.toFixed(2)}× · {Math.round(slowedReverb.wetMix * 100)}% wet)
+                </span>
+              </label>
+            )}
+          </div>
         )}
 
-        {/* Filename + Action Bar */}
+        {/* Filename + Format Selector */}
         <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-white/[0.08]">
           <input
             type="text"
@@ -557,26 +857,195 @@ export const ClipMakerModal: React.FC = () => {
 
           <select
             value={exportFormat}
-            onChange={(e) => setExportFormat(e.target.value as AudioExportFormat)}
+            onChange={(e) => setExportFormat(e.target.value as ClipExportFormat)}
             className="px-3 py-2 vault-input text-xs font-semibold"
           >
+            <option value="mp4">MP4 Karaoke (1080p)</option>
             <option value="flac">FLAC (Lossless)</option>
             <option value="mp3">MP3 (320 kbps)</option>
             <option value="wav">WAV (16-bit)</option>
           </select>
         </div>
 
+        {/* Wave 3 Compact MP4 Video Settings Panel */}
+        {isMp4 && (
+          <div className="rounded-xl border border-white/[0.1] bg-white/[0.03] p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                <Film size={14} className="text-[var(--accent)]" />
+                Karaoke Video Settings
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {compiledAssPreview && compiledAssPreview.cueCount > 0 ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/30 text-[10.5px] font-semibold text-emerald-300">
+                    <Subtitles size={11} />
+                    LRC Ready · {compiledAssPreview.cueCount} cue{compiledAssPreview.cueCount === 1 ? '' : 's'}
+                    {compiledAssPreview.wordSynced ? ' · Word-sync' : ''}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/12 border border-amber-400/25 text-[10.5px] font-medium text-amber-200/90">
+                    <Subtitles size={11} />
+                    {rawLrc ? '0 cues in range — cover video' : 'No lyrics — cover video only'}
+                  </span>
+                )}
+
+                {videoCaps && videoCaps.ffmpegAvailable && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/[0.06] border border-white/[0.1] text-[10.5px] font-mono text-white/75">
+                    <Cpu size={11} />
+                    {videoCaps.vaapiAvailable ? 'VAAPI GPU' : 'libx264 CPU'}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {ffmpegMissing && (
+              <div className="flex items-center gap-2 rounded-lg bg-rose-500/15 border border-rose-400/35 px-3 py-2 text-xs text-rose-200">
+                <AlertTriangle size={14} className="shrink-0" />
+                <span>ffmpeg was not detected in PATH. Install ffmpeg on your system to export MP4 karaoke videos.</span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {/* Aspect Ratio */}
+              <div>
+                <div className="text-[10px] uppercase tracking-wider text-white/50 mb-1">Aspect Ratio</div>
+                <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-black/35 border border-white/[0.08]">
+                  {(['9:16', '1:1', '16:9'] as ClipVideoAspect[]).map((asp) => (
+                    <button
+                      key={asp}
+                      type="button"
+                      onClick={() => setVideoAspect(asp)}
+                      className={`py-1 rounded-md text-[11px] font-mono font-semibold transition ${
+                        videoAspect === asp ? 'bg-white text-black' : 'text-white/65 hover:text-white'
+                      }`}
+                    >
+                      {asp}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* FPS */}
+              <div>
+                <div className="text-[10px] uppercase tracking-wider text-white/50 mb-1">Frame Rate</div>
+                <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-black/35 border border-white/[0.08]">
+                  {([30, 60] as ClipVideoFps[]).map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      onClick={() => setVideoFps(f)}
+                      className={`py-1 rounded-md text-[11px] font-mono font-semibold transition ${
+                        videoFps === f ? 'bg-white text-black' : 'text-white/65 hover:text-white'
+                      }`}
+                    >
+                      {f} fps
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Karaoke Style */}
+              <div>
+                <div className="text-[10px] uppercase tracking-wider text-white/50 mb-1">Karaoke Style</div>
+                <select
+                  value={videoStylePreset}
+                  onChange={(e) => setVideoStylePreset(e.target.value as ClipVideoStylePreset)}
+                  className="w-full px-2.5 py-1.5 vault-input text-[11px] font-semibold"
+                >
+                  <option value="active">Active Fullscreen Style</option>
+                  <option value="clean-minimal">Clean Minimal</option>
+                  <option value="warm-ember">Warm Ember</option>
+                  <option value="999-chrome">999 Chrome</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-4 pt-0.5 text-xs text-white/80">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeLyrics}
+                  onChange={(e) => setIncludeLyrics(e.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                Burn-in Karaoke Lyrics
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showHeader}
+                  onChange={(e) => setShowHeader(e.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                Track Header & Cover
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showWaveform}
+                  onChange={(e) => setShowWaveform(e.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                Subtle Waveform
+              </label>
+            </div>
+          </div>
+        )}
+
+        {/* Inline Export Progress Bar + Cancel */}
+        {exportState.busy && (
+          <div className="rounded-xl border border-white/[0.1] bg-black/40 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="text-white/90 font-medium truncate">
+                {exportState.stage || 'Exporting…'}
+              </span>
+              <div className="flex items-center gap-2 shrink-0 font-mono text-[11px] text-white/70 tabular-nums">
+                {typeof exportState.fps === 'number' && exportState.fps > 0 && (
+                  <span>{Math.round(exportState.fps)} fps</span>
+                )}
+                {typeof exportState.etaSec === 'number' && exportState.etaSec > 0 && (
+                  <span>ETA {exportState.etaSec}s</span>
+                )}
+                <span className="text-white font-bold">{exportState.pct}%</span>
+              </div>
+            </div>
+            <div className="h-2 w-full rounded-full bg-white/[0.08] overflow-hidden">
+              <div
+                className="h-full rounded-full transition-all duration-150"
+                style={{
+                  width: `${Math.max(3, Math.min(100, exportState.pct))}%`,
+                  background: 'var(--accent)',
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Action Bar */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
+            disabled={exportState.busy}
             onClick={() => void togglePreview()}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] text-xs font-semibold text-white transition whitespace-nowrap"
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] text-xs font-semibold text-white transition whitespace-nowrap disabled:opacity-45"
           >
             {previewPlaying ? <Pause size={14} fill="currentColor" /> : <Play size={14} fill="currentColor" />}
             {previewPlaying ? 'Stop Preview' : 'Loop Preview'}
           </button>
 
           <div className="flex items-center gap-2">
+            {exportState.busy && exportState.jobId && (
+              <button
+                type="button"
+                onClick={() => void handleCancelExport()}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-xs font-semibold text-rose-200 transition whitespace-nowrap"
+              >
+                <Square size={12} fill="currentColor" />
+                Cancel
+              </button>
+            )}
+
             <button
               type="button"
               disabled={exportState.busy}
@@ -589,15 +1058,17 @@ export const ClipMakerModal: React.FC = () => {
 
             <button
               type="button"
-              disabled={exportState.busy}
+              disabled={exportState.busy || ffmpegMissing}
               onClick={() => void handleExport()}
               className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition whitespace-nowrap disabled:opacity-45"
               style={{ background: 'var(--accent)', color: '#0a0b0f' }}
             >
-              {exportState.busy ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+              {exportState.busy ? <Loader2 size={14} className="animate-spin" /> : isMp4 ? <Film size={14} /> : <Download size={14} />}
               {exportState.busy
-                ? `${exportState.pct}% · ${exportState.stage}`
-                : `Export ${exportFormat.toUpperCase()}`}
+                ? `${exportState.pct}%`
+                : isMp4
+                  ? 'Export MP4 Video'
+                  : `Export ${exportFormat.toUpperCase()}`}
             </button>
           </div>
         </div>

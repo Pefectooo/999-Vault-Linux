@@ -1,4 +1,9 @@
 import type { AudioTrack, RadioStation } from '../types';
+import {
+  isSmartMoodStationId,
+  resolveSmartMoodStationEntries,
+  type ResolveSmartMoodOptions,
+} from '../audio/radioMoodClassifier';
 
 export const ERA_STATIONS: RadioStation[] = [
   {
@@ -358,7 +363,14 @@ export const MOOD_STATIONS: RadioStation[] = [
 
 export const ALL_PREDEFINED_STATIONS: RadioStation[] = [...ERA_STATIONS, ...MOOD_STATIONS];
 
-export function matchTracksForStation(tracks: AudioTrack[], station: RadioStation): AudioTrack[] {
+export function matchTracksForStation(
+  tracks: AudioTrack[],
+  station: RadioStation,
+  smartMoodOptions?: ResolveSmartMoodOptions
+): AudioTrack[] {
+  if (isSmartMoodStationId(station.id)) {
+    return resolveSmartMoodStationEntries(tracks, station, smartMoodOptions).map((e) => e.track);
+  }
   const { rules } = station;
   if (rules.includeAll) {
     return [...tracks].sort((a, b) => a.title.localeCompare(b.title));

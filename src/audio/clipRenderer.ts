@@ -1,5 +1,6 @@
-import type { VocalCleanerConfig } from '../types';
+import type { SlowedReverbConfig, VocalCleanerConfig } from '../types';
 import { getVocalCleanerParams } from './vocalCleanerDsp';
+import { getSyntheticImpulseResponse } from './ReverbSynthesizer';
 import { clampClipRange } from './mashupMath';
 import { encodeAudioBufferToWav } from './wavExporter';
 
@@ -10,7 +11,25 @@ export interface RenderClipOptions {
   fadeInSec?: number;
   fadeOutSec?: number;
   vocalCleaner?: VocalCleanerConfig | null;
+  slowedReverb?: SlowedReverbConfig | null;
   onProgress?: (pct: number, stage: string) => void;
+}
+
+export function getEffectiveClipPlaybackRate(slowedReverb?: SlowedReverbConfig | null): number {
+  if (!slowedReverb?.enabled) return 1.0;
+  const raw = slowedReverb.speed;
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 1.0;
+  return Math.max(0.5, Math.min(1.25, raw));
+}
+
+export function computeClipOutputDurationSec(
+  startSec: number,
+  endSec: number,
+  slowedReverb?: SlowedReverbConfig | null
+): number {
+  const sourceDur = Math.max(0.5, endSec - startSec);
+  const rate = getEffectiveClipPlaybackRate(slowedReverb);
+  return sourceDur / rate;
 }
 
 export function extractWaveformPeaksFromBuffer(audioBuffer: AudioBuffer, barCount = 128): number[] {
@@ -38,7 +57,8 @@ export function extractWaveformPeaksFromBuffer(audioBuffer: AudioBuffer, barCoun
 
 /**
  * Renders a trimmed audio clip [startSec..endSec] with optional Fade-In, Fade-Out,
- * and Studio Vocal Polish DSP via OfflineAudioContext into lossless 16-bit WAV bytes.
+ * Wave 2 Studio Vocal Polish DSP, and optional Slowed + Reverb parity via OfflineAudioContext
+ * into lossless 16-bit WAV bytes.
  */
 export async function renderClipToWav(options: RenderClipOptions): Promise<Uint8Array> {
   const {
@@ -48,6 +68,7 @@ export async function renderClipToWav(options: RenderClipOptions): Promise<Uint8
     fadeInSec = 0,
     fadeOutSec = 0,
     vocalCleaner,
+    slowedReverb,
     onProgress,
   } = options;
 
@@ -68,14 +89,16 @@ export async function renderClipToWav(options: RenderClipOptions): Promise<Uint8
   }
 
   const range = clampClipRange(startSec, endSec, decoded.duration, 0.5);
-  const clipDur = Math.max(0.5, range.endSec - range.startSec);
+  const playbackRate = getEffectiveClipPlaybackRate(slowedReverb);
+  const outputDur = computeClipOutputDurationSec(range.startSec, range.endSec, slowedReverb);
   const sampleRate = Math.min(48000, Math.max(44100, decoded.sampleRate || 44100));
-  const totalFrames = Math.max(1, Math.ceil(clipDur * sampleRate));
+  const totalFrames = Math.max(1, Math.ceil(outputDur * sampleRate));
 
   onProgress?.(52, 'Rendering clip (Fade & DSP)...');
   const offline = new OfflineAudioContext(2, totalFrames, sampleRate);
   const src = offline.createBufferSource();
   src.buffer = decoded;
+  src.playbackRate.value = playbackRate;
 
   let tail: AudioNode = src;
 
@@ -124,9 +147,34 @@ export async function renderClipToWav(options: RenderClipOptions): Promise<Uint8
     tail = makeup;
   }
 
+  // Optional Slowed + Reverb wet/dry plate hall stage (parity with live AudioEngine)
+  if (slowedReverb?.enabled && slowedReverb.wetMix > 0.01) {
+    const wet = Math.max(0, Math.min(1, slowedReverb.wetMix));
+    const dryGain = offline.createGain();
+    dryGain.gain.value = 1 - wet * 0.42;
+
+    const convolver = offline.createConvolver();
+    convolver.buffer = getSyntheticImpulseResponse(offline, slowedReverb.decay || 2.8);
+
+    const wetGain = offline.createGain();
+    wetGain.gain.value = wet * 0.85;
+
+    const srMerge = offline.createGain();
+    srMerge.gain.value = 1.0;
+
+    tail.connect(dryGain);
+    dryGain.connect(srMerge);
+
+    tail.connect(convolver);
+    convolver.connect(wetGain);
+    wetGain.connect(srMerge);
+
+    tail = srMerge;
+  }
+
   const fadeGain = offline.createGain();
-  const safeIn = Math.max(0, Math.min(clipDur * 0.45, fadeInSec));
-  const safeOut = Math.max(0, Math.min(clipDur * 0.45, fadeOutSec));
+  const safeIn = Math.max(0, Math.min(outputDur * 0.45, fadeInSec));
+  const safeOut = Math.max(0, Math.min(outputDur * 0.45, fadeOutSec));
 
   if (safeIn > 0.01) {
     fadeGain.gain.setValueAtTime(0.0001, 0);
@@ -136,9 +184,9 @@ export async function renderClipToWav(options: RenderClipOptions): Promise<Uint8
   }
 
   if (safeOut > 0.01) {
-    const outStart = Math.max(safeIn, clipDur - safeOut);
+    const outStart = Math.max(safeIn, outputDur - safeOut);
     fadeGain.gain.setValueAtTime(1.0, outStart);
-    fadeGain.gain.linearRampToValueAtTime(0.0001, clipDur);
+    fadeGain.gain.linearRampToValueAtTime(0.0001, outputDur);
   }
 
   const limiter = offline.createDynamicsCompressor();
@@ -152,7 +200,8 @@ export async function renderClipToWav(options: RenderClipOptions): Promise<Uint8
   fadeGain.connect(limiter);
   limiter.connect(offline.destination);
 
-  src.start(0, range.startSec, clipDur);
+  // Per Web Audio spec, start(when, offset, duration) duration is in rendered output time
+  src.start(0, range.startSec, outputDur);
 
   const rendered = await offline.startRendering();
   onProgress?.(88, 'Encoding audio...');

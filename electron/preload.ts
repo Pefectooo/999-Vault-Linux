@@ -4,10 +4,17 @@ import type {
   AudioTrack,
   ApiProxyRequest,
   CachedStemsResult,
+  ClipVideoCapabilities,
+  ClipVideoExportPayload,
+  ClipVideoExportProgress,
+  ClipVideoExportResult,
   DiscordStatePayload,
   FolderWatcherDelta,
   M3u8ExportInput,
   MprisStatePayload,
+  RadioMoodScanProgress,
+  RadioMoodScanResult,
+  RadioMoodScanTrackInput,
   ScanProgress,
   StemsCacheListItem,
   StemsEngineStatus,
@@ -289,6 +296,30 @@ const vaultApi = {
       const listener = (_e: unknown, progress: StemsJobProgress) => cb(progress);
       ipcRenderer.on('stems:jobProgress', listener);
       return () => ipcRenderer.removeListener('stems:jobProgress', listener);
+    },
+  },
+
+  radio: {
+    scanMoodIndex: (tracks: RadioMoodScanTrackInput[]): Promise<RadioMoodScanResult> =>
+      ipcRenderer.invoke('radio:scanMoodIndex', tracks),
+    onMoodScanProgress: (cb: (progress: RadioMoodScanProgress) => void): (() => void) => {
+      const listener = (_e: unknown, progress: RadioMoodScanProgress) => cb(progress);
+      ipcRenderer.on('radio:moodScanProgress', listener);
+      return () => ipcRenderer.removeListener('radio:moodScanProgress', listener);
+    },
+  },
+
+  clip: {
+    getVideoCapabilities: (): Promise<ClipVideoCapabilities> =>
+      ipcRenderer.invoke('clip:getVideoCapabilities'),
+    exportVideo: (payload: ClipVideoExportPayload): Promise<ClipVideoExportResult> =>
+      ipcRenderer.invoke('clip:exportVideo', payload),
+    cancelVideo: (jobId: string): Promise<boolean> =>
+      ipcRenderer.invoke('clip:cancelVideo', jobId),
+    onVideoProgress: (cb: (progress: ClipVideoExportProgress) => void): (() => void) => {
+      const listener = (_e: unknown, progress: ClipVideoExportProgress) => cb(progress);
+      ipcRenderer.on('clip:videoProgress', listener);
+      return () => ipcRenderer.removeListener('clip:videoProgress', listener);
     },
   },
 };

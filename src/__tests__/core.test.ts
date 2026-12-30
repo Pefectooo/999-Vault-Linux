@@ -6179,3 +6179,559 @@ describe('Wave 2 — Ambient Lab Calibrated Gain, 10 Channels/Presets & Leak-Pro
   });
 });
 
+describe('Wave 3 — Lyric-Driven Mood Radio Classifier & Disk Cache Scanner', () => {
+  it('preserves all 8 MOOD_STATIONS and 12 ERA_STATIONS IDs and routes Barbarian, Barry Bonds, Better Off Alone, and Blood On My Jeans out of Depressed / Dark Place', async () => {
+    const {
+      extractLyricMoodFeatures,
+      evaluateTrackMoods,
+      resolveSmartMoodStationEntries,
+      normalizeTrackBaseTitleForDedupe,
+      sanitizeRadioUserOverrides,
+    } = await import('../audio/radioMoodClassifier');
+
+    expect(MOOD_STATIONS.map((s) => s.id)).toEqual([
+      'mood-dark',
+      'mood-hype',
+      'mood-chill',
+      'mood-heartbreak',
+      'mood-released',
+      'mood-unreleased',
+      'mood-sessions',
+      'mood-surprise',
+    ]);
+    expect(ERA_STATIONS).toHaveLength(12);
+
+    const darkStation = MOOD_STATIONS.find((s) => s.id === 'mood-dark')!;
+    const hypeStation = MOOD_STATIONS.find((s) => s.id === 'mood-hype')!;
+    const chillStation = MOOD_STATIONS.find((s) => s.id === 'mood-chill')!;
+    const heartbreakStation = MOOD_STATIONS.find((s) => s.id === 'mood-heartbreak')!;
+
+    const darkPlace = makeTrack({
+      id: 'w3-dark-place',
+      title: 'Dark Place',
+      album: 'Unreleased',
+      bpm: 78,
+      musicalKey: 'Dm',
+      filePath: '/music/Dark Place.flac',
+    });
+    const darkPlaceLrc = [
+      '[00:02.00] [Chorus]',
+      '[00:04.00] Stuck in a dark place, drowning in pain every lonely night',
+      '[00:08.00] Anxiety eating me alive, numb inside, crying in silence',
+      '[00:12.00] Trapped in my head with depression and emptiness, no way out',
+      '[00:16.00] [Verse 1]',
+      '[00:20.00] Overdosing on the sorrow, hopeless and broken down in the dark',
+    ].join('\n');
+
+    const barbarian = makeTrack({
+      id: 'w3-barbarian',
+      title: 'Barbarian',
+      album: 'Fighting Demons',
+      bpm: 148,
+      musicalKey: 'F#m',
+      filePath: '/music/Fighting Demons/Barbarian.flac',
+    });
+    const barbarianLrc = [
+      '[00:02.00] [Chorus]',
+      '[00:04.00] Pull up in a foreign, big bank, diamonds dancing on my wrist',
+      '[00:08.00] Savage mode, run it up, choppa on me, flexing like a king',
+      '[00:12.00] Counting racks, iced out, pull up turning up the whole block',
+    ].join('\n');
+
+    const barryBonds = makeTrack({
+      id: 'w3-barry-bonds',
+      title: 'Barry Bonds (v1.3)',
+      album: 'Unreleased',
+      bpm: 152,
+      musicalKey: 'Gm',
+      filePath: '/music/Barry Bonds (v1.3).mp3',
+    });
+    const barryBondsLrc = [
+      '[00:02.00] [Chorus]',
+      '[00:04.00] Hit it out the park like Barry Bonds, racks on racks',
+      '[00:08.00] Kill a beat, count dead presidents, foreign coupe skrrt off',
+      '[00:12.00] VVS chains, boss talk, unbeatable flex every time I step in',
+    ].join('\n');
+
+    const betterOffAlone = makeTrack({
+      id: 'w3-better-off-alone',
+      title: 'Better Off Alone (v1.2)',
+      album: 'Unreleased',
+      bpm: 136,
+      musicalKey: 'Am',
+      filePath: '/music/Better Off Alone (v1.2).mp3',
+    });
+    const betterOffAloneLrc = [
+      '[00:02.00] [Chorus]',
+      '[00:04.00] I am better off alone, moving on, I do not need you back',
+      '[00:08.00] Done with your lies, walking away, leveling up on my own',
+      '[00:12.00] Heartbreak taught me lessons, better off without you now',
+    ].join('\n');
+
+    const bloodOnMyJeans = makeTrack({
+      id: 'w3-blood-on-my-jeans',
+      title: 'Blood On My Jeans',
+      album: 'Legends Never Die',
+      bpm: 144,
+      musicalKey: 'C',
+      filePath: '/music/Legends Never Die/Blood On My Jeans.flac',
+    });
+    const bloodOnMyJeansLrc = [
+      '[00:02.00] [Chorus]',
+      '[00:04.00] Blood on my jeans, designer drip, falling in love with your vibe',
+      '[00:08.00] Diamonds shine, ride or die romance, flexing with my baby tonight',
+      '[00:12.00] Legends never die, pull up fresh in designer denim',
+    ].join('\n');
+
+    const midnightDrive = makeTrack({
+      id: 'w3-midnight-drive',
+      title: 'Starlight Cruise',
+      album: 'Unreleased',
+      bpm: 98,
+      musicalKey: 'Eb',
+      filePath: '/music/Starlight Cruise.flac',
+    });
+    const midnightDriveLrc = [
+      '[00:02.00] [Chorus]',
+      '[00:04.00] Midnight highway cruising under moonlight and starry skies',
+      '[00:08.00] Floating slow in the clouds, peaceful breeze, dreamy late night vibe',
+    ].join('\n');
+
+    const lyricFeaturesByTrackId = {
+      [darkPlace.id]: extractLyricMoodFeatures(darkPlaceLrc),
+      [barbarian.id]: extractLyricMoodFeatures(barbarianLrc),
+      [barryBonds.id]: extractLyricMoodFeatures(barryBondsLrc),
+      [betterOffAlone.id]: extractLyricMoodFeatures(betterOffAloneLrc),
+      [bloodOnMyJeans.id]: extractLyricMoodFeatures(bloodOnMyJeansLrc),
+      [midnightDrive.id]: extractLyricMoodFeatures(midnightDriveLrc),
+    };
+
+    const allTracks = [darkPlace, barbarian, barryBonds, betterOffAlone, bloodOnMyJeans, midnightDrive];
+
+    // Depressed / Dark Place must include Dark Place and EXCLUDE all 4 previously misclassified tracks!
+    const darkEntries = resolveSmartMoodStationEntries(allTracks, darkStation, {
+      lyricFeaturesByTrackId,
+      sortMode: 'match',
+    });
+    const darkIds = darkEntries.map((e) => e.track.id);
+    expect(darkIds).toContain(darkPlace.id);
+    expect(darkIds).not.toContain(barbarian.id);
+    expect(darkIds).not.toContain(barryBonds.id);
+    expect(darkIds).not.toContain(betterOffAlone.id);
+    expect(darkIds).not.toContain(bloodOnMyJeans.id);
+    expect(darkEntries[0]?.assessment?.source).toBe('lyrics');
+    expect(darkEntries[0]?.assessment?.confidencePct).toBeGreaterThanOrEqual(70);
+
+    // Barbarian & Barry Bonds route cleanly into Hype / Rage
+    const hypeEntries = resolveSmartMoodStationEntries(allTracks, hypeStation, {
+      lyricFeaturesByTrackId,
+      sortMode: 'match',
+    });
+    const hypeIds = hypeEntries.map((e) => e.track.id);
+    expect(hypeIds).toContain(barbarian.id);
+    expect(hypeIds).toContain(barryBonds.id);
+    expect(hypeIds).not.toContain(darkPlace.id);
+
+    // Better Off Alone routes to Heartbreak, Starlight Cruise routes to Chill / Late Night
+    const heartbreakIds = resolveSmartMoodStationEntries(allTracks, heartbreakStation, {
+      lyricFeaturesByTrackId,
+    }).map((e) => e.track.id);
+    expect(heartbreakIds).toContain(betterOffAlone.id);
+
+    const chillIds = resolveSmartMoodStationEntries(allTracks, chillStation, {
+      lyricFeaturesByTrackId,
+    }).map((e) => e.track.id);
+    expect(chillIds).toContain(midnightDrive.id);
+
+    // matchTracksForStation delegates to the smart classifier too (and does not leak Legends Never Die -> dark)
+    const darkViaStation = matchTracksForStation(allTracks, darkStation, { lyricFeaturesByTrackId });
+    expect(darkViaStation.map((t) => t.id)).toEqual([darkPlace.id]);
+
+    // Metadata-only fallback (no lyrics): Blood On My Jeans on "Legends Never Die" still must NOT match mood-dark!
+    const bloodMetaOnly = evaluateTrackMoods(bloodOnMyJeans, null).assessments['mood-dark'];
+    expect(bloodMetaOnly.qualified).toBe(false);
+    expect(bloodMetaOnly.source).toBe('metadata');
+
+    // Hook/chorus 1.6x weighting & manual hide/pin overrides + version dedupe
+    const barryV2 = makeTrack({
+      id: 'w3-barry-bonds-v2',
+      title: 'Barry Bonds (v2)',
+      bpm: 152,
+      filePath: '/music/Barry Bonds (v2).mp3',
+    });
+    expect(normalizeTrackBaseTitleForDedupe('Barry Bonds (v1.3)')).toBe(
+      normalizeTrackBaseTitleForDedupe('Barry Bonds (v2)')
+    );
+
+    const dedupedHype = resolveSmartMoodStationEntries([...allTracks, barryV2], hypeStation, {
+      lyricFeaturesByTrackId: {
+        ...lyricFeaturesByTrackId,
+        [barryV2.id]: lyricFeaturesByTrackId[barryBonds.id]!,
+      },
+      dedupeVersions: true,
+    });
+    expect(dedupedHype.filter((e) => e.track.title.startsWith('Barry Bonds'))).toHaveLength(1);
+
+    const overrides = sanitizeRadioUserOverrides({
+      hiddenByStation: { 'mood-dark': [darkPlace.id] },
+      pinnedByStation: { 'mood-dark': [midnightDrive.id] },
+      sortByStation: { 'mood-dark': 'az' },
+      dedupeVersions: true,
+    });
+    const overriddenDark = resolveSmartMoodStationEntries(allTracks, darkStation, {
+      lyricFeaturesByTrackId,
+      overrides,
+    });
+    expect(overriddenDark.map((e) => e.track.id)).toEqual([midnightDrive.id]);
+    expect(overriddenDark[0]?.pinned).toBe(true);
+  });
+
+  it('scans .lrc files non-blockingly and reuses radio-mood-index.json cache across runs', async () => {
+    const { scanRadioMoodLyricIndex } = await import('../../electron/radioMoodScanner');
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), '999-vault-mood-scan-'));
+    try {
+      const lyricsDir = path.join(tmpRoot, 'lyrics');
+      const cachePath = path.join(tmpRoot, 'radio-mood-index.json');
+      await fs.mkdir(lyricsDir, { recursive: true });
+
+      const sidecarPath = path.join(tmpRoot, 'track-a.lrc');
+      await fs.writeFile(
+        sidecarPath,
+        '[00:05.00] Stuck in a dark place, crying in silence, anxiety and pain\n',
+        'utf8'
+      );
+      await fs.writeFile(
+        path.join(lyricsDir, 'track-b.lrc'),
+        '[00:05.00] Pull up in a foreign, big bank, diamonds dancing, flexing racks\n',
+        'utf8'
+      );
+
+      const tracks = [
+        { id: 'track-a', lrcPath: sidecarPath },
+        { id: 'track-b', lrcPath: null },
+        { id: 'track-c', lrcPath: null },
+      ];
+
+      const first = await scanRadioMoodLyricIndex({
+        tracks,
+        cachePath,
+        lyricsDir,
+        allowPathFn: () => true,
+      });
+      expect(first.lyricsFound).toBe(2);
+      expect(first.newlyAnalyzed).toBe(2);
+      expect(first.reusedFromCache).toBe(0);
+      expect(first.featuresByTrackId['track-a']?.despairDensity).toBeGreaterThan(0);
+      expect(first.featuresByTrackId['track-b']?.hypeFlexDensity).toBeGreaterThan(0);
+
+      // Second run with unchanged mtimes/sizes reuses 100% from cache
+      const second = await scanRadioMoodLyricIndex({
+        tracks,
+        cachePath,
+        lyricsDir,
+        allowPathFn: () => true,
+      });
+      expect(second.lyricsFound).toBe(2);
+      expect(second.reusedFromCache).toBe(2);
+      expect(second.newlyAnalyzed).toBe(0);
+
+      // Modifying track-a invalidates only track-a
+      await fs.writeFile(
+        sidecarPath,
+        '[00:05.00] Midnight highway cruising under starry moonlight, calm night breeze\n[00:10.00] Floating slow\n',
+        'utf8'
+      );
+      const third = await scanRadioMoodLyricIndex({
+        tracks,
+        cachePath,
+        lyricsDir,
+        allowPathFn: () => true,
+      });
+      expect(third.reusedFromCache).toBe(1);
+      expect(third.newlyAnalyzed).toBe(1);
+      expect(third.featuresByTrackId['track-a']?.dreamyNocturnalDensity).toBeGreaterThan(0);
+    } finally {
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Wave 3 — Clip Maker ASS Karaoke Compiler & Real Headless FFmpeg MP4 Export', () => {
+  it('compiles standard & word-synced LRC into valid ASS with start clamping, S+R scaling, safe escaping, Polish UTF-8, and non-white SecondaryColour', async () => {
+    const {
+      compileClipAssSubtitles,
+      cssColorToAssColor,
+      escapeAssText,
+    } = await import('../audio/clipAssCompiler');
+    const { computeClipOutputDurationSec } = await import('../audio/clipRenderer');
+
+    // ASS color conversion (&HAABBGGRR with inverted alpha)
+    expect(cssColorToAssColor('#A855F7', 1)).toBe('&H00F755A8');
+    expect(cssColorToAssColor('#FF0000', 0.5)).toBe('&H800000FF');
+
+    // Safe escaping neutralizes ASS override tags & \N breaks while preserving Polish UTF-8 diacritics
+    const escaped = escapeAssText('{\\an8}Zażółć gęślą jaźń \\N "999"');
+    expect(escaped).not.toContain('{');
+    expect(escaped).not.toContain('}');
+    expect(escaped).not.toContain('\\N');
+    expect(escaped).toContain('Zażółć gęślą jaźń');
+
+    // Overlapping start cue [10.0s..14.0s] inside clip [12.0s..20.0s] at Slowed 0.80x -> clamped to 0:00:00.00!
+    const enhancedLrc = [
+      '[00:10.00]<00:10.00>Before <00:12.50>overlap <00:13.20>zażółć',
+      '[00:14.00]<00:14.00>Second <00:15.00>line <00:16.00>{braces}',
+      '[00:25.00]Out of range line',
+    ].join('\n');
+
+    const slowedDur = computeClipOutputDurationSec(12, 20, {
+      enabled: true,
+      speed: 0.8,
+      tapePitchShift: true,
+      wetMix: 0.35,
+      decay: 2.8,
+    });
+    expect(slowedDur).toBeCloseTo(10.0, 3);
+
+    const compiled = compileClipAssSubtitles({
+      rawLrc: enhancedLrc,
+      startSec: 12,
+      endSec: 20,
+      playbackRate: 0.8,
+      aspect: '9:16',
+      stylePreset: 'active',
+      activeKaraoke: {
+        activeTextColor: '#FFFFFF',
+        wordHighlightColor: '#C084FC',
+        inactiveTextColor: '#FFFFFF',
+      },
+      fontFamily: 'DejaVu Sans',
+      includeLyrics: true,
+      showHeader: true,
+      hasCover: true,
+      trackTitle: 'Łódź "999" {Live}',
+      trackArtist: 'Juice WRLD',
+      trackEra: 'DRFL',
+      badgeText: 'CLEAN VOCALS · STUDIO',
+    });
+
+    expect(compiled.cueCount).toBe(2);
+    expect(compiled.wordSynced).toBe(true);
+    expect(compiled.outputDurationSec).toBeCloseTo(10.0, 3);
+    expect(compiled.assContent).toContain('PlayResX: 1080');
+    expect(compiled.assContent).toContain('PlayResY: 1920');
+    // Overlapping start line is clamped cleanly to 0:00:00.00 with zero negative timestamps
+    expect(compiled.assContent).toContain('Dialogue: 1,0:00:00.00,0:00:02.50,Karaoke');
+    // Second line [14s..18.5s -> clamped 20s] scaled by 1/0.8 -> starts at 2.50s
+    expect(compiled.assContent).toContain('Dialogue: 1,0:00:02.50,');
+    expect(compiled.assContent).not.toMatch(/^Dialogue:\s*\d+,-/m);
+    expect(compiled.assContent).not.toMatch(/^Dialogue:\s*\d+,[^,]+,-/m);
+    expect(compiled.assContent).toContain('{\\kf');
+    expect(compiled.assContent).toContain('zażółć');
+    expect(compiled.assContent).toContain('Łódź "999" [Live]');
+    expect(compiled.assContent).not.toContain('Out of range line');
+    // SecondaryColour must NEVER be harsh pure white (&H00FFFFFF)
+    expect(compiled.style.secondaryColor.toUpperCase()).not.toBe('&H00FFFFFF');
+
+    // Aspect 16:9 safe-zone layout differs cleanly from 9:16
+    const landscape = compileClipAssSubtitles({
+      rawLrc: enhancedLrc,
+      startSec: 12,
+      endSec: 20,
+      aspect: '16:9',
+      stylePreset: 'warm-ember',
+      fontFamily: 'DejaVu Sans',
+      includeLyrics: true,
+      showHeader: true,
+      trackTitle: 'Test',
+      trackArtist: 'Juice WRLD',
+    });
+    expect(landscape.assContent).toContain('PlayResX: 1920');
+    expect(landscape.assContent).toContain('PlayResY: 1080');
+    expect(landscape.style.marginV).toBeLessThan(compiled.style.marginV);
+  });
+
+  it('exports real MP4 karaoke video (9:16 with cover + Polish ASS, 16:9 no-cover fallback, and clean cancellation) verified by real ffprobe', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const { compileClipAssSubtitles } = await import('../audio/clipAssCompiler');
+    const {
+      probeFfmpegCapabilities,
+      resolveAvailableFont,
+      exportClipKaraokeVideo,
+      cancelClipVideoExport,
+    } = await import('../../electron/clipVideoExporter');
+
+    const caps = await probeFfmpegCapabilities(true);
+    expect(caps.ffmpegAvailable).toBe(true);
+    expect(caps.ffprobeAvailable).toBe(true);
+    expect(caps.libx264Available).toBe(true);
+    expect(caps.assFilterAvailable).toBe(true);
+    expect(caps.installedFonts.length).toBeGreaterThan(0);
+
+    const font = resolveAvailableFont('NonExistentFontXYZ', caps.installedFonts);
+    expect(font.length).toBeGreaterThan(0);
+
+    // Helper: synthesize 48 kHz stereo sine WAV
+    const makeTestWav = (durationSec: number): Uint8Array => {
+      const sr = 48000;
+      const frames = Math.round(sr * durationSec);
+      const left = new Float32Array(frames);
+      const right = new Float32Array(frames);
+      for (let i = 0; i < frames; i++) {
+        const t = i / sr;
+        left[i] = Math.sin(2 * Math.PI * 220 * t) * 0.25;
+        right[i] = Math.sin(2 * Math.PI * 330 * t) * 0.25;
+      }
+      return encodePcmChannelsToWav([left, right], sr);
+    };
+
+    const tmpOut = await fs.mkdtemp(path.join(os.tmpdir(), '999-vault-mp4-test-'));
+    try {
+      // Generate a real 64x64 cover PNG using ffmpeg
+      const coverPath = path.join(tmpOut, 'cover.png');
+      const coverGen = spawnSync('ffmpeg', [
+        '-y',
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=c=0x7C3AED:s=64x64:d=0.1',
+        '-frames:v',
+        '1',
+        coverPath,
+      ]);
+      expect(coverGen.status).toBe(0);
+
+      // 1) Full 9:16 Karaoke MP4 with cover + waveform + Polish/special-char ASS
+      const assCompiled = compileClipAssSubtitles({
+        rawLrc:
+          '[00:00.20]<00:00.20>Zażółć <00:00.90>gęślą <00:01.60>jaźń\n[00:02.00]Testing "quotes" & {braces}',
+        startSec: 0,
+        endSec: 3,
+        aspect: '9:16',
+        stylePreset: '999-chrome',
+        fontFamily: font,
+        includeLyrics: true,
+        showHeader: true,
+        hasCover: true,
+        trackTitle: 'Święto "999" {Clip}',
+        trackArtist: 'Juice WRLD',
+        trackEra: 'LND',
+      });
+
+      const out916 = path.join(tmpOut, 'karaoke-916.mp4');
+      const res916 = await exportClipKaraokeVideo({
+        jobId: 'test-job-916',
+        wavBytes: makeTestWav(3.0),
+        outputPath: out916,
+        durationSec: 3.0,
+        aspect: '9:16',
+        fps: 30,
+        assContent: assCompiled.assContent,
+        hasAssEvents: assCompiled.hasEvents,
+        coverImagePath: coverPath,
+        showHeader: true,
+        showWaveform: true,
+        accentHex: '#A855F7',
+        preferVaapi: true,
+      });
+
+      expect(res916.ok).toBe(true);
+      expect(res916.filePath).toBe(out916);
+      expect(res916.width).toBe(1080);
+      expect(res916.height).toBe(1920);
+      expect(res916.encoderUsed).toMatch(/^(libx264|h264_vaapi)$/);
+
+      // Independent ffprobe verification
+      const probeRes = spawnSync(
+        'ffprobe',
+        ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', out916],
+        { encoding: 'utf8' }
+      );
+      expect(probeRes.status).toBe(0);
+      const probed = JSON.parse(probeRes.stdout) as {
+        format: { duration: string };
+        streams: Array<{
+          codec_type: string;
+          codec_name: string;
+          pix_fmt?: string;
+          width?: number;
+          height?: number;
+          sample_rate?: string;
+          channels?: number;
+        }>;
+      };
+      const vStream = probed.streams.find((s) => s.codec_type === 'video');
+      const aStream = probed.streams.find((s) => s.codec_type === 'audio');
+      expect(vStream?.codec_name).toBe('h264');
+      expect(vStream?.pix_fmt).toBe('yuv420p');
+      expect(vStream?.width).toBe(1080);
+      expect(vStream?.height).toBe(1920);
+      expect(aStream?.codec_name).toBe('aac');
+      expect(aStream?.sample_rate).toBe('48000');
+      expect(aStream?.channels).toBe(2);
+      expect(Math.abs(Number(probed.format.duration) - 3.0)).toBeLessThanOrEqual(0.25);
+
+      // 2) No-cover + no-lyrics 16:9 dark gradient fallback
+      const outFallback = path.join(tmpOut, 'fallback-169.mp4');
+      const resFallback = await exportClipKaraokeVideo({
+        jobId: 'test-job-fallback',
+        wavBytes: makeTestWav(2.0),
+        outputPath: outFallback,
+        durationSec: 2.0,
+        aspect: '16:9',
+        fps: 30,
+        assContent: null,
+        hasAssEvents: false,
+        coverImagePath: null,
+        showHeader: false,
+        showWaveform: false,
+        preferVaapi: false,
+      });
+      expect(resFallback.ok).toBe(true);
+      expect(resFallback.width).toBe(1920);
+      expect(resFallback.height).toBe(1080);
+
+      // 3) Cancellation cleans up .part.mp4 and leaves no final file behind
+      const outCancelled = path.join(tmpOut, 'cancelled-clip.mp4');
+      const cancelPromise = exportClipKaraokeVideo({
+        jobId: 'test-job-cancel',
+        wavBytes: makeTestWav(18.0),
+        outputPath: outCancelled,
+        durationSec: 18.0,
+        aspect: '9:16',
+        fps: 60,
+        assContent: assCompiled.assContent,
+        hasAssEvents: true,
+        coverImagePath: coverPath,
+        showHeader: true,
+        showWaveform: true,
+        preferVaapi: false,
+        onProgress: (p) => {
+          if (p.pct >= 2) {
+            cancelClipVideoExport('test-job-cancel');
+          }
+        },
+      });
+      // Backup timer in case ffmpeg emits progress slowly
+      const backupCancel = setTimeout(() => {
+        cancelClipVideoExport('test-job-cancel');
+      }, 250);
+      const resCancel = await cancelPromise;
+      clearTimeout(backupCancel);
+
+      expect(resCancel.ok).toBe(false);
+      expect(resCancel.cancelled).toBe(true);
+
+      // Ensure zero .part.mp4 and no cancelled output file left in tmpOut
+      const remainingFiles = await fs.readdir(tmpOut);
+      expect(remainingFiles.some((f) => f.includes('.part.mp4'))).toBe(false);
+      expect(remainingFiles).not.toContain('cancelled-clip.mp4');
+    } finally {
+      await fs.rm(tmpOut, { recursive: true, force: true });
+    }
+  }, 45_000);
+});
+
+

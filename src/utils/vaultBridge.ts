@@ -4,7 +4,14 @@ import type {
   BatchRenameRequestItem,
   BatchRenameResultItem,
   CachedStemsResult,
+  ClipVideoCapabilities,
+  ClipVideoExportPayload,
+  ClipVideoExportProgress,
+  ClipVideoExportResult,
   MemoryStats,
+  RadioMoodScanProgress,
+  RadioMoodScanResult,
+  RadioMoodScanTrackInput,
   ScanProgress,
   StemsCacheListItem,
   StemsEngineStatus,
@@ -14,6 +21,7 @@ import type {
   StemZipExportResult,
   SweepResult,
 } from '../types';
+import { extractLyricMoodFeatures, MOOD_CLASSIFIER_VERSION } from '../audio/radioMoodClassifier';
 import { searchLyricsContent, type LocalLyricSearchHit } from './lyricSearch';
 
 interface ApiProxyRequest {
@@ -230,6 +238,16 @@ export interface VaultBridgeApi {
     exportZip: (payload: StemZipExportPayload) => Promise<StemZipExportResult>;
     onSetupProgress: (cb: (progress: StemsSetupProgress) => void) => () => void;
     onJobProgress: (cb: (progress: StemsJobProgress) => void) => () => void;
+  };
+  radio: {
+    scanMoodIndex: (tracks: RadioMoodScanTrackInput[]) => Promise<RadioMoodScanResult>;
+    onMoodScanProgress: (cb: (progress: RadioMoodScanProgress) => void) => () => void;
+  };
+  clip: {
+    getVideoCapabilities: () => Promise<ClipVideoCapabilities>;
+    exportVideo: (payload: ClipVideoExportPayload) => Promise<ClipVideoExportResult>;
+    cancelVideo: (jobId: string) => Promise<boolean>;
+    onVideoProgress: (cb: (progress: ClipVideoExportProgress) => void) => () => void;
   };
 }
 
@@ -741,6 +759,44 @@ const browserFallbackApi: VaultBridgeApi = {
     }),
     onSetupProgress: () => () => {},
     onJobProgress: () => () => {},
+  },
+  radio: {
+    scanMoodIndex: async (tracks) => {
+      const featuresByTrackId: RadioMoodScanResult['featuresByTrackId'] = {};
+      let lyricsFound = 0;
+      for (const t of tracks) {
+        const raw = memStore.get(`lrc:${t.id}`) ?? localStorage.getItem(`v999:lrc:${t.id}`);
+        if (raw && raw.trim().length > 0) {
+          featuresByTrackId[t.id] = extractLyricMoodFeatures(raw);
+          lyricsFound += 1;
+        }
+      }
+      return {
+        classifierVersion: MOOD_CLASSIFIER_VERSION,
+        featuresByTrackId,
+        lyricsFound,
+        reusedFromCache: 0,
+        newlyAnalyzed: lyricsFound,
+      };
+    },
+    onMoodScanProgress: () => () => {},
+  },
+  clip: {
+    getVideoCapabilities: async () => ({
+      ffmpegAvailable: false,
+      ffprobeAvailable: false,
+      libx264Available: false,
+      vaapiAvailable: false,
+      assFilterAvailable: false,
+      installedFonts: ['Inter', 'DejaVu Sans'],
+      ffmpegMajorVersion: 0,
+    }),
+    exportVideo: async () => ({
+      ok: false,
+      error: 'MP4 karaoke video export requires the native Linux Electron desktop app with ffmpeg.',
+    }),
+    cancelVideo: async () => false,
+    onVideoProgress: () => () => {},
   },
 };
 

@@ -41,15 +41,26 @@ import {
   validateStemFileInRoot,
 } from './stemZipExporter.js';
 import { LibraryFolderWatcher } from './folderWatcher.js';
+import { scanRadioMoodLyricIndex } from './radioMoodScanner.js';
+import {
+  cancelClipVideoExport,
+  exportClipKaraokeVideo,
+  probeFfmpegCapabilities,
+  stopAllClipVideoExports,
+} from './clipVideoExporter.js';
 import type {
   AudioExportFormat,
   AudioTrack,
   ApiProxyRequest,
   BatchRenameRequestItem,
   BatchRenameResultItem,
+  ClipVideoExportPayload,
+  ClipVideoExportResult,
   DiscordStatePayload,
   M3u8ExportInput,
   MprisStatePayload,
+  RadioMoodScanResult,
+  RadioMoodScanTrackInput,
   StemZipExportPayload,
   StemZipExportResult,
 } from './types.js';
@@ -1065,6 +1076,104 @@ function registerIpcHandlers(): void {
       };
     }
   );
+
+  // Mood Radio — async read-only lyric feature scanner & disk cache
+  ipcMain.handle(
+    'radio:scanMoodIndex',
+    async (event, tracks: RadioMoodScanTrackInput[]): Promise<RadioMoodScanResult> => {
+      const safeTracks = Array.isArray(tracks) ? tracks : [];
+      return scanRadioMoodLyricIndex({
+        tracks: safeTracks,
+        lyricsDir: getLyricsDir(),
+        allowPathFn: isPathAllowed,
+        onProgress: (progress) => {
+          if (!event.sender.isDestroyed()) {
+            event.sender.send('radio:moodScanProgress', progress);
+          }
+        },
+      });
+    }
+  );
+
+  // Clip Maker — MP4 karaoke video exporter (ffmpeg + libass + VAAPI/libx264)
+  ipcMain.handle('clip:getVideoCapabilities', () => probeFfmpegCapabilities());
+
+  ipcMain.handle(
+    'clip:exportVideo',
+    async (event, payload: ClipVideoExportPayload): Promise<ClipVideoExportResult> => {
+      if (!payload || typeof payload !== 'object') {
+        return { ok: false, error: 'Invalid clip video export payload.' };
+      }
+
+      const safeBase =
+        String(payload.defaultName || '999-vault-clip')
+          .replace(/[/\\?%*:|"<>]/g, '_')
+          .replace(/\.mp4$/i, '')
+          .trim() || '999-vault-clip';
+
+      const dialogRes = await dialog.showSaveDialog({
+        title: 'Export Karaoke Clip Video (.mp4)',
+        defaultPath: `${safeBase}.mp4`,
+        filters: [{ name: 'MP4 Video (H.264 / AAC)', extensions: ['mp4'] }],
+      });
+
+      if (dialogRes.canceled || !dialogRes.filePath) {
+        return { ok: false, cancelled: true };
+      }
+
+      const outputPath = dialogRes.filePath.toLowerCase().endsWith('.mp4')
+        ? dialogRes.filePath
+        : `${dialogRes.filePath}.mp4`;
+
+      let resolvedCoverPath: string | null = null;
+      if (payload.artCacheKey && typeof payload.artCacheKey === 'string') {
+        resolvedCoverPath = await resolveCoverFilePath(payload.artCacheKey);
+      } else if (
+        payload.coverFilePath &&
+        typeof payload.coverFilePath === 'string' &&
+        isPathAllowed(payload.coverFilePath)
+      ) {
+        resolvedCoverPath = payload.coverFilePath;
+      }
+
+      const rawBytes =
+        payload.wavBytes instanceof Uint8Array
+          ? payload.wavBytes
+          : new Uint8Array(payload.wavBytes as ArrayBufferLike);
+
+      const hasAssEvents = Boolean(
+        payload.assContent &&
+        typeof payload.assContent === 'string' &&
+        payload.assContent.includes('Dialogue:')
+      );
+
+      return exportClipKaraokeVideo({
+        jobId: payload.jobId,
+        wavBytes: rawBytes,
+        outputPath,
+        durationSec: payload.durationSec,
+        aspect: payload.aspect,
+        fps: payload.fps,
+        assContent: payload.assContent,
+        hasAssEvents,
+        coverImagePath: resolvedCoverPath,
+        showHeader: Boolean(payload.showHeader),
+        showWaveform: Boolean(payload.showWaveform),
+        accentHex: payload.waveformAccentHex,
+        preferVaapi: payload.preferVaapi !== false,
+        onProgress: (progress) => {
+          if (!event.sender.isDestroyed()) {
+            event.sender.send('clip:videoProgress', progress);
+          }
+        },
+      });
+    }
+  );
+
+  ipcMain.handle('clip:cancelVideo', (_e, jobId: string) => {
+    if (typeof jobId !== 'string' || !jobId) return false;
+    return cancelClipVideoExport(jobId);
+  });
 }
 
 // Single-instance lock
@@ -1123,6 +1232,7 @@ if (!gotLock) {
     }
     folderWatcher.stop();
     stopActiveExportProcesses();
+    stopAllClipVideoExports();
     aiStemsManager.stopAllWorkers();
     mprisService.stop();
     discordRpc.disconnect();

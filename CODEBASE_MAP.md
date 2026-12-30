@@ -37,6 +37,7 @@
 ├── electron/                         # Electron main process, preload bridge & native Linux services
 │   ├── aiStems.ts                    # Local Python BS-RoFormer/Mel-Band RoFormer, CUDA/ROCm 7.2, De-Reverb & LUFS
 │   ├── apiProxy.ts                   # Rate-limited HTTPS proxy (juicewrld.io, Genius) + disk API/cover cache
+│   ├── clipVideoExporter.ts          # FFmpeg/ffprobe MP4 karaoke video exporter (VAAPI/libx264, libass, atomic write)
 │   ├── discordRpc.ts                 # Direct Linux Unix IPC Discord Rich Presence client
 │   ├── diskCache.ts                  # Bounded disk caches (covers 200MB, api 50MB, waveforms 20MB)
 │   ├── folderWatcher.ts              # Incremental fs.watch library directory monitor
@@ -45,6 +46,7 @@
 │   ├── mpris.ts                      # D-Bus MPRIS2 service (org.mpris.MediaPlayer2.vault999)
 │   ├── preload.ts                    # Sandboxed contextBridge exposing window.vaultApi
 │   ├── protocol.ts                   # vault-audio:// & vault-media:// custom protocols + path allowlist
+│   ├── radioMoodScanner.ts           # Non-blocking read-only .lrc mood feature scanner & disk cache (~/.cache/999-vault/radio-mood-index.json)
 │   ├── scanner.ts                    # Recursive audio metadata scanner (music-metadata) + sidecar .lrc
 │   ├── stemZipExporter.ts            # Pure-Node streaming STORE+CRC32 atomic .zip pack exporter (read-only cache)
 │   ├── storage.ts                    # Atomic vault-db.json persistence, backup/restore & local .lrc search
@@ -74,8 +76,10 @@
 ## 2. File-by-File Module Index
 
 ### Core Shell, Electron Main & IPC
-- `electron/main.ts` — Electron entry point; creates sandboxed `BrowserWindow` (`webviewTag: true` retained for `SnippetsVault` / `SnippetPlayer` embeds, guarded by `will-attach-webview`) + floating mini-player (`?mode=mini`), registers protocols & all `ipcMain` handlers (including `stems:exportZip` and tracked transient `ffmpeg` export processes), hydrates allowed roots/watcher, and runs `before-quit` teardown (`stopActiveExportProcesses`, `aiStemsManager.stopAllWorkers`, `folderWatcher`, MPRIS2, Discord RPC).
-- `electron/preload.ts` — Sandboxed `contextBridge.exposeInMainWorld('vaultApi', ...)` exposing typed renderer API namespaces (`dialogs`, `audio`, `storage`, `backup`, `notifications`, `library`, `lyrics`, `shell`, `api`, `waveform`, `mpris`, `discord`, `memory`, `mini`, `stems` incl. `exportZip`).
+- `electron/main.ts` — Electron entry point; creates sandboxed `BrowserWindow` (`webviewTag: true` retained for `SnippetsVault` / `SnippetPlayer` embeds, guarded by `will-attach-webview`) + floating mini-player (`?mode=mini`), registers protocols & all `ipcMain` handlers (including `stems:exportZip`, `radio:scanMoodIndex`, `clip:getVideoCapabilities`, `clip:exportVideo`, `clip:cancelVideo`, and tracked transient `ffmpeg` export processes), hydrates allowed roots/watcher, and runs `before-quit` teardown (`stopActiveExportProcesses`, `stopAllClipVideoExports`, `aiStemsManager.stopAllWorkers`, `folderWatcher`, MPRIS2, Discord RPC).
+- `electron/preload.ts` — Sandboxed `contextBridge.exposeInMainWorld('vaultApi', ...)` exposing typed renderer API namespaces (`dialogs`, `audio`, `storage`, `backup`, `notifications`, `library`, `lyrics`, `shell`, `api`, `waveform`, `mpris`, `discord`, `memory`, `mini`, `stems` incl. `exportZip`, `radio`, `clip`).
+- `electron/clipVideoExporter.ts` — `probeInstalledFonts`, `resolveAvailableFont`, `probeFfmpegCapabilities`, `buildClipFiltergraph`, `exportClipKaraokeVideo`, `cancelClipVideoExport`, `stopAllClipVideoExports`; pure-Node `ffmpeg`/`ffprobe` MP4 karaoke exporter with blurred cover backdrop, optional cover card & waveform, cross-version progress bar, burned-in `libass`, `h264_vaapi` → `libx264` fallback, atomic `.part.mp4` verification, and process cancellation.
+- `electron/radioMoodScanner.ts` — `getRadioMoodIndexCachePath`, `scanRadioMoodLyricIndex`; non-blocking batched read-only `.lrc` scanner persisting compact derived mood feature vectors to `~/.cache/999-vault/radio-mood-index.json`.
 - `electron/stemZipExporter.ts` — `crc32Buffer`, `computeFileCrc32AndSize`, `sanitizeZipSegment`, `sanitizeZipEntryPath`, `writeStoreZipAtomic`, `validateStemFileInRoot`, `resolveValidatedLrcPath`, `exportStemZipPack`; zero-dependency pure-Node streaming STORE-mode (`method 0`) + IEEE CRC-32 + UTF-8 (`0x0800`) atomic `.zip` pack writer with canonical `realpath` validation and Zip-Slip protection (read-only against stems & lyrics caches).
 - `electron/protocol.ts` — `registerVaultScheme`, `registerVaultProtocolHandlers`, `setAllowedLibraryRoots`, `allowExtraAudioFile`, `isPathAllowed`, `encodeVaultAudioUrl`, `extractVaultAudioPath`, `getAudioMimeType`; streams local audio via `fs.createReadStream` with HTTP Range (`206`) support (`vault-audio://`), serves cached cover art & allowlisted remote media (`vault-media://`).
 - `electron/storage.ts` — `setStorageRootDir`, `getAppConfigDir`, `getVaultDbPath`, `getLyricsDir`, `getCacheDir`, `ensureAppDirs`, `readJsonStore`, `writeJsonStore`, `exportFullBackup`, `restoreFullBackup`, `readLyricsFile`, `writeLyricsFile`, `deleteLyricsFile`, `listLyricsEntries`, `searchLocalLyricsFiles`; atomic lock-serialized `vault-db.json` persistence and sidecar/vault `.lrc` storage.
@@ -113,9 +117,10 @@
 ### Mashup Studio, Clip Maker & 999 Tape Deck
 - `src/audio/MashupEngine.ts` — `MashupEngine`, `DEFAULT_MASHUP_PARAMS`; dual-deck real-time vocal + instrumental Web Audio mixer with pitch/BPM sync, offset alignment, crossfader, and offline rendering.
 - `src/audio/mashupMath.ts` — `computeBpmMatchRate`, `semitonesToPlaybackRate`, `evaluateMashupKeyCompatibility`, `clampClipRange`, `formatPreciseTime`, `parsePreciseTime`; half-time/double-time BPM matching, Camelot key compatibility, and clip range math.
-- `src/audio/clipRenderer.ts` — `extractWaveformPeaksFromBuffer`, `renderClipToWav`; trims audio ranges with fade-in/fade-out for Clip Maker exports & Snippets Vault.
+- `src/audio/clipRenderer.ts` — `getEffectiveClipPlaybackRate`, `computeClipOutputDurationSec`, `extractWaveformPeaksFromBuffer`, `renderClipToWav`; trims audio ranges with fade-in/fade-out, Wave 2 Clean Vocals Studio DSP, and optional Slowed + Reverb parity for Clip Maker audio/MP4 exports & Snippets Vault.
+- `src/audio/clipAssCompiler.ts` — `getClipVideoDimensions`, `cssColorToAssColor`, `escapeAssText`, `formatAssTimestamp`, `wrapLyricLine`, `resolveClipKaraokeStyle`, `compileClipAssSubtitles`; pure TypeScript `.lrc` → UTF-8 `.ass` subtitle compiler for Clip Maker MP4 karaoke exports (slicing, start clamping, `S+R` rate scaling, `\kf` word sweep, Fullscreen Karaoke style inheritance, Polish UTF-8, aspect safe zones).
 - `src/components/MashupStudioView.tsx` — `MashupStudioView`; dual-deck vocal + beat studio UI with auto-stem loading, harmonic compatibility indicators, live preview, and FLAC/MP3/WAV export.
-- `src/components/ClipMakerModal.tsx` — `ClipMakerModal`; zoomed waveform trimmer, A–B loop import, `15s`/`30s`/`60s` presets, fade controls, audio export, and Save-as-Snippet flow.
+- `src/components/ClipMakerModal.tsx` — `ClipMakerModal`; zoomed waveform trimmer, A–B loop import, `15s`/`30s`/`60s` presets, fade/DSP/S+R controls, FLAC/MP3/WAV & **MP4 Karaoke (1080p)** video export with LRC cue detection, live progress/Cancel, and Save-as-Snippet flow.
 - `src/components/StudioFxModal.tsx` — `StudioFxModal`; real-time Studio FX rack (8D Spatial Orbit, Nightcore, Vinyl/Cassette Lo-Fi) and offline active-mix/stem renderer.
 - `src/utils/mixtapeCanvas.ts` — `MIXTAPE_TEMPLATES` (5: `Obsidian Vinyl`, `Editorial 999`, `Collage Grid`, `Gradient Grain`, `Cassette J-Card`), `MIXTAPE_ACCENT_PRESETS`, `renderMixtapeCoverDataUrl`, `renderMixtapeTracklistPosterDataUrl`, `downloadDataUrlPng`, `reorderMixtapeTracks`; 1200×1200 cover & tracklist poster PNG renderers and Side A/B-preserving reorder helper.
 - `src/utils/trackVersions.ts` — `TrackVersionBadge`, `extractTrackVersionTags`; extracts exact version (`v1`, `v1.1`, `v1.2`, `v1.5`, `v2`, `v5`) and variant (`Session Edit`, `Stem`, `OG`, `Alt`, `Demo`, `Studio Session`) badges for Tape Deck sequencer & picker rows without altering `track.title`.
@@ -145,8 +150,9 @@
 - `src/audio/AmbientSoundscapeEngine.ts` — `AmbientEventScheduler`, `ambientSoundscapeEngine`; calibrated procedural 10-channel stereo Web Audio soundscape synthesizer (`midnight-rain`, `vinyl-crackle`, `highway-cabin`, `tape-hiss`, `fireplace`, `city-hum`, `distant-thunder`, `night-waves`, `wind-trees`, `cassette-flutter`) with evolving micro-events, `ConvolverNode` stereo Space reverb, `Mix Pocket` EQ, `+6 dB` boost, soft bus limiter (`<= -1 dBFS`), and live RMS/pulse metering.
 - `src/stores/useAmbientStore.ts` — `AMBIENT_CHANNEL_META`, `AMBIENT_PRESETS`, `useAmbientStore`; persisted (`settings.ambientLab`) 10-channel levels, mute/solo, `Activity`/`Space`/`Mix Pocket`/`+6 dB` boost, `Play while paused`, curated + custom preset CRUD, and Thunder `Crack` trigger.
 - `src/components/AmbientLabModal.tsx` — `AmbientLabModal`; full 10-channel stereo mixer with live bus RMS meter, curated + custom preset save/delete, Solo/Mute/pan badges, live event pulse bars, and Thunder `Crack` audition.
-- `src/stores/useRadioStore.ts` — `useRadioStore`; custom user radio stations persisted to `radios` store.
-- `src/components/RadioView.tsx` — `RadioView`; Era & Mood smart radio stations launcher and custom station manager.
+- `src/audio/radioMoodClassifier.ts` — `MOOD_CLASSIFIER_VERSION`, `extractLyricMoodFeatures`, `evaluateTrackMoods`, `resolveSmartMoodStationEntries`, `normalizeTrackBaseTitleForDedupe`, `sanitizeRadioUserOverrides`; deterministic phrase-aware lyric + tempo/key + negative-veto classifier and version deduplicator powering smart Mood Radio stations.
+- `src/stores/useRadioStore.ts` — `useRadioStore`; custom user radio stations (`radios` store), lyric mood feature cache hydration (`vaultApi.radio.scanMoodIndex`), and per-station hide/pin/sort/dedupe overrides (`settings.radioOverrides`).
+- `src/components/RadioView.tsx` — `RadioView`; Era & Mood smart radio stations launcher with live lyric indexing status, `Best Match` / `A–Z` sorting, `Dedupe versions`, explainable confidence/`Why?` popovers, `Not this vibe` hide/undo/reset controls, and custom station manager.
 - `src/components/CustomRadioModal.tsx` — `CustomRadioModal`; custom Era/Mood/BPM/Tag radio builder.
 - `src/components/CinemaVisualizer.tsx` — `CinemaVisualizer`; fullscreen 60fps canvas visualizer (Spinning Vinyl, Retro Cassette Deck, Live Frequency Spectrum + synced lyrics).
 - `src/components/AudioReactiveBackground.tsx` — `AudioReactiveBackground`; subtle audio-band reactive ambient layer.
@@ -347,10 +353,10 @@
 ### Test Mapping
 - **Covered by `src/__tests__/core.test.ts`**:
   - **Core Utilities & Stores**: `LRUCache`, `fuzzyMatch`, `electron/protocol.ts` URL codec, `electron/storage.ts` (`readJsonStore`, `writeJsonStore`, `exportFullBackup`, `restoreFullBackup` allowlist & `xp-profile`), `src/utils/format.ts` (`classifyTrackQuality`, `getTrackCoverCandidates`), `vaultHealth`, `filenameFormatter`, `vaultBackup` (nested & legacy `theme`/`karaoke` + `xp-profile` merge), `versionGrouping`, `memoryManager` (`runRendererMemorySweep` GC skip guard), `useUndoStore`, `usePinsStore`, `useShortcutsStore`.
-  - **Audio, DSP & Queue**: `PlaySessionTracker`, `KaraokeClock`, `SilenceTrimStateMachine`, `audioPipelineUtils` (ReplayGain sanitization, bypass-safe preamp/headroom, unity-gain soft-knee ceiling curve, PipeWire sink routing dedupe/fallback), `vocalCleanerDsp`, `mashupMath`, `clipRenderer`, `bpmKeyAnalyzer`, `deviceProfiles`, `harmonicMix`, `smartShuffle`, `queueHelpers`, `playlistSort`, `sessionResume`, `usePlayerStore` (`playOrToggleTrack`).
+  - **Audio, DSP & Queue**: `PlaySessionTracker`, `KaraokeClock`, `SilenceTrimStateMachine`, `audioPipelineUtils` (ReplayGain sanitization, bypass-safe preamp/headroom, unity-gain soft-knee ceiling curve, PipeWire sink routing dedupe/fallback), `vocalCleanerDsp`, `ambientPresets`, `AmbientEventScheduler`, `mashupMath`, `clipRenderer`, `clipAssCompiler`, `electron/clipVideoExporter.ts` (real headless `ffmpeg` + `ffprobe` MP4 export & cancellation), `bpmKeyAnalyzer`, `deviceProfiles`, `harmonicMix`, `smartShuffle`, `queueHelpers`, `playlistSort`, `sessionResume`, `usePlayerStore` (`playOrToggleTrack`).
   - **Lyrics & Karaoke**: `lrcParser` (verbatim preservation, word timing synthesis, `isCorruptedJuiceWrldCachedLrc`), `karaokeTiming` (`CriticallyDampedSpring`, frame evaluation), `sessionEdits`, `lyricSearch`, `KARAOKE_PRESETS`.
   - **UI Themes & Layout**: `THEME_PRESETS`, `LAYOUT_PRESETS`, `gridLayout`, `libraryFilters`.
-  - **Archive, Games, XP & Integrations**: `ERA_STATIONS`/`MOOD_STATIONS`, `juicewrldApi` date filters & alternate-title matching, `electron/discordRpc.ts` validation & activity builder, `vaultleEngine`, `vaultArenaEngine`, `grailBracketEngine`, `vaultBingoEngine`, `xpEngine`, `useXpStore` reset, `achievements`, `statsHelpers`, `historyAnalytics`, `statsExport`, `mixtapeCanvas` (`reorderMixtapeTracks`), `vaultConstellation` (`buildVaultConstellationGraph`).
+  - **Archive, Games, XP & Integrations**: `ERA_STATIONS`/`MOOD_STATIONS`, `radioMoodClassifier`, `electron/radioMoodScanner.ts` (disk cache reuse), `juicewrldApi` date filters & alternate-title matching, `electron/discordRpc.ts` validation & activity builder, `vaultleEngine`, `vaultArenaEngine`, `grailBracketEngine`, `vaultBingoEngine`, `xpEngine`, `useXpStore` reset, `achievements` (`294`), `statsHelpers`, `historyAnalytics`, `statsExport`, `mixtapeCanvas` (`reorderMixtapeTracks`), `vaultConstellation` (`buildVaultConstellationGraph`).
 - **Not Directly Tested / Runtime-Only**:
   - React UI component rendering & DOM hooks (`src/components/*`, `src/hooks/*`), live Web Audio API node graphs (`AudioEngine`, `MashupEngine`, `AmbientSoundscapeEngine`), `waveformWorker.ts`, Electron main/IPC/window lifecycle (`electron/main.ts`, `preload.ts`, `scanner.ts`, `folderWatcher.ts`, `diskCache.ts`, `apiProxy.ts`, `mpris.ts`, `memorySweeper.ts`), and live Python/CUDA/ROCm `aiStems.ts` execution.
 
@@ -364,7 +370,7 @@
 | AI Vocal Isolator, ROCm/CUDA setup, or AI De-Reverb | `electron/aiStems.ts`, `src/stores/useStemsStore.ts`, `src/components/AiStemsSettingsPanel.tsx` |
 | Stems Vault manager or Player Bar stem fader | `src/components/StemsVaultView.tsx`, `src/components/VocalIsolatorControl.tsx`, `src/audio/vocalCleanerDsp.ts` |
 | Mashup Studio dual-deck mixer | `src/audio/MashupEngine.ts`, `src/audio/mashupMath.ts`, `src/components/MashupStudioView.tsx` |
-| Clip Maker trimming & offline FLAC/MP3/WAV export | `src/audio/clipRenderer.ts`, `src/audio/wavExporter.ts`, `src/components/ClipMakerModal.tsx` |
+| Clip Maker trimming, audio & MP4 karaoke video export | `src/audio/clipRenderer.ts`, `src/audio/clipAssCompiler.ts`, `electron/clipVideoExporter.ts`, `src/components/ClipMakerModal.tsx` |
 | 999 Tape Deck sequencer, Side A/B, or Cover/Poster PNG | `src/components/MixtapeBuilderView.tsx`, `src/utils/mixtapeCanvas.ts` |
 | Fullscreen Karaoke stage & DOM line rendering | `src/components/KaraokeViewer.tsx`, `src/components/KaraokeLineRenderer.tsx`, `src/audio/KaraokeClock.ts` |
 | `.lrc` parsing, timing math, or LRC Creator | `src/utils/lrcParser.ts`, `src/utils/karaokeTiming.ts`, `src/components/LrcCreatorModal.tsx` |
@@ -380,7 +386,7 @@
 | A/B Version Comparator & version grouping | `src/components/AbComparatorModal.tsx`, `src/utils/versionGrouping.ts`, `src/components/VersionSwitcher.tsx` |
 | Playlists, Smart Playlists, or `.M3U8` import/export | `src/stores/usePlaylistStore.ts`, `src/components/PlaylistView.tsx`, `src/components/SmartPlaylistModal.tsx` |
 | Snippets Vault & snippet preview playback | `src/components/SnippetsVault.tsx`, `src/components/SnippetPlayer.tsx`, `src/audio/PreviewAudioController.ts` |
-| Smart Era/Mood Radio & custom stations | `src/components/RadioView.tsx`, `src/stores/useRadioStore.ts`, `src/constants/eras.ts` |
+| Smart Era/Mood Radio, lyric classifier & custom stations | `src/audio/radioMoodClassifier.ts`, `electron/radioMoodScanner.ts`, `src/components/RadioView.tsx`, `src/stores/useRadioStore.ts` |
 | Interactive Vault Constellation Map & Era/Producer explorer | `src/components/VaultMapView.tsx`, `src/utils/vaultConstellation.ts`, `src/utils/vaultExplorer.ts` |
 | `juicewrld.io` catalog & Auto-Tagger API layer | `electron/apiProxy.ts`, `src/api/juicewrldApi.ts`, `src/api/autoTagger.ts` |
 | Chronological Tracker & Genius annotations | `src/components/TrackerView.tsx`, `src/api/geniusApi.ts`, `src/components/GeniusDrawer.tsx` |

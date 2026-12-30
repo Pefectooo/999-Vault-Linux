@@ -450,3 +450,100 @@ export interface StemZipExportResult {
   includedDryVocals: boolean;
   includedLyrics: boolean;
 }
+
+export interface LyricMoodFeatureVector {
+  tokenCount: number;
+  hookLineCount: number;
+  despairDensity: number;
+  hypeFlexDensity: number;
+  independenceDensity: number;
+  heartbreakDensity: number;
+  romanceDripDensity: number;
+  dreamyNocturnalDensity: number;
+  substanceDensity: number;
+  topDespair: string[];
+  topHypeFlex: string[];
+  topIndependence: string[];
+  topHeartbreak: string[];
+  topRomanceDrip: string[];
+  topDreamy: string[];
+  hasHookBoost: boolean;
+}
+
+export interface RadioMoodScanTrackInput {
+  id: string;
+  lrcPath?: string | null;
+}
+
+export interface RadioMoodIndexEntry {
+  trackId: string;
+  mtimeMs: number;
+  sizeBytes: number;
+  classifierVersion: number;
+  features: LyricMoodFeatureVector;
+}
+
+export interface RadioMoodScanProgress {
+  phase: 'scanning' | 'done' | 'error';
+  scanned: number;
+  total: number;
+  lyricsFound: number;
+}
+
+export interface RadioMoodScanResult {
+  classifierVersion: number;
+  featuresByTrackId: Record<string, LyricMoodFeatureVector>;
+  lyricsFound: number;
+  reusedFromCache: number;
+  newlyAnalyzed: number;
+}
+
+export type ClipVideoAspect = '9:16' | '1:1' | '16:9';
+export type ClipVideoFps = 30 | 60;
+
+export interface ClipVideoCapabilities {
+  ffmpegAvailable: boolean;
+  ffprobeAvailable: boolean;
+  libx264Available: boolean;
+  vaapiAvailable: boolean;
+  assFilterAvailable: boolean;
+  installedFonts: string[];
+  ffmpegMajorVersion: number;
+}
+
+export interface ClipVideoExportPayload {
+  jobId: string;
+  defaultName: string;
+  wavBytes: Uint8Array;
+  durationSec: number;
+  aspect: ClipVideoAspect;
+  fps: ClipVideoFps;
+  assContent: string | null;
+  artCacheKey?: string | null;
+  coverFilePath?: string | null;
+  showHeader: boolean;
+  showWaveform: boolean;
+  waveformAccentHex?: string;
+  preferVaapi?: boolean;
+}
+
+export interface ClipVideoExportProgress {
+  jobId: string;
+  pct: number;
+  stage: string;
+  fps?: number | null;
+  etaSec?: number | null;
+  encoder?: 'h264_vaapi' | 'libx264';
+}
+
+export interface ClipVideoExportResult {
+  ok: boolean;
+  cancelled?: boolean;
+  filePath?: string | null;
+  encoderUsed?: 'h264_vaapi' | 'libx264';
+  durationSec?: number;
+  width?: number;
+  height?: number;
+  error?: string;
+}
+
