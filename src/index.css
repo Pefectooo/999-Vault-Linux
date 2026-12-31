@@ -503,7 +503,6 @@ input[type='range'].vault-slider::-moz-range-thumb {
 .lyric-line-gpu {
   --karaoke-rate-scale: 1;
   --prewarm: 0;
-  backface-visibility: hidden;
   opacity: min(1, calc(var(--base-op, 0.34) + var(--prewarm, 0)));
   transition: transform calc(260ms * var(--anim-mult) * var(--karaoke-rate-scale, 1)) cubic-bezier(0.22, 1, 0.36, 1),
               opacity calc(220ms * var(--anim-mult) * var(--karaoke-rate-scale, 1)) ease;
@@ -512,6 +511,7 @@ input[type='range'].vault-slider::-moz-range-thumb {
 .lyric-line-gpu[data-active="1"],
 .lyric-line-gpu[data-near="1"] {
   will-change: transform, opacity;
+  backface-visibility: hidden;
 }
 
 .lyric-line-gpu[data-resting="1"],
@@ -525,8 +525,7 @@ input[type='range'].vault-slider::-moz-range-thumb {
 }
 
 .karaoke-word {
-  will-change: transform;
-  transform: translate3d(0, 0, 0) scale(1);
+  transform: translateY(0) scale(1);
   transition: transform calc(140ms * var(--karaoke-rate-scale, 1)) cubic-bezier(0.22, 1, 0.36, 1),
               color calc(110ms * var(--karaoke-rate-scale, 1)) ease;
   color: var(--kw-pending, var(--text-muted));
@@ -569,8 +568,17 @@ input[type='range'].vault-slider::-moz-range-thumb {
   background-clip: text;
   color: transparent;
   clip-path: inset(0 calc((1 - var(--p, 0)) * 100%) 0 0);
-  will-change: clip-path, opacity;
   transition: opacity calc(65ms * var(--karaoke-rate-scale, 1)) ease;
+}
+
+.lyric-line-gpu[data-active="1"] .karaoke-word,
+.karaoke-word[data-w-state="active"] {
+  will-change: transform;
+}
+
+.lyric-line-gpu[data-active="1"] .karaoke-word-wipe,
+.karaoke-word[data-w-state="active"] .karaoke-word-wipe {
+  will-change: clip-path, opacity;
 }
 
 .karaoke-word[data-w-state="active"] .karaoke-word-wipe {
@@ -585,8 +593,12 @@ input[type='range'].vault-slider::-moz-range-thumb {
   transform-origin: left center;
   transform: scaleX(var(--p, 0));
   opacity: 0;
-  will-change: transform, opacity;
   transition: opacity calc(100ms * var(--karaoke-rate-scale, 1)) ease;
+}
+
+.lyric-line-gpu[data-active="1"] .karaoke-word-underline,
+.karaoke-word[data-w-state="active"] .karaoke-word-underline {
+  will-change: transform, opacity;
 }
 
 .karaoke-word[data-w-state="active"] .karaoke-word-underline {
