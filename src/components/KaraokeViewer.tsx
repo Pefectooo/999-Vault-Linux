@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   Play,
@@ -41,6 +41,11 @@ import {
   Wand2,
   EyeOff,
   Infinity as InfinityIcon,
+  Loader2,
+  Square,
+  AlertTriangle,
+  PauseCircle,
+  Check,
 } from 'lucide-react';
 import { audioEngine } from '../audio/AudioEngine';
 import { karaokeClock } from '../audio/KaraokeClock';
@@ -51,7 +56,12 @@ import { useLyricSyncStore } from '../stores/useLyricSyncStore';
 import { useThemeStore } from '../stores/useThemeStore';
 import { useUIStore } from '../stores/useUIStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
-import { computeBaseLrcHash, type AlignedLine } from '../audio/lyricSyncTypes';
+import {
+  computeBaseLrcHash,
+  formatGpuOwnerLabel,
+  resolveKaraokeSyncDisplayStatus,
+  type AlignedLine,
+} from '../audio/lyricSyncTypes';
 import { mergeAlignedWindowsZeroJitter } from '../audio/lyricSyncPostprocess';
 import { getPlayerDockAppearance } from '../utils/dockStyles';
 import { useTrackEnrichment } from '../hooks/useTrackEnrichment';
@@ -63,9 +73,9 @@ import { isSessionEditTrack, shouldShowKaraokeLyrics } from '../utils/sessionEdi
 import {
   CriticallyDampedSpring,
   applyAiWordSyncToTimeline,
-  computeCenteredScrollTop,
   evaluateKaraokeFrame,
   prepareKaraokeTimeline,
+  type PreparedKaraokeLine,
 } from '../utils/karaokeTiming';
 import { formatDuration, getEffectiveCoverUrl } from '../utils/format';
 import { vaultApi } from '../utils/vaultBridge';
@@ -86,7 +96,7 @@ import {
 } from './KaraokeLineRenderer';
 import { InstrumentalDots, applyInstrumentalDotsFrame } from './InstrumentalDots';
 import { LyricRetimeDrawer } from './LyricRetimeDrawer';
-import type { KaraokeVisualMode } from '../types';
+import type { GeniusAnnotation, GeniusSongData, KaraokeConfig, KaraokeVisualMode } from '../types';
 
 type RightTab = 'up-next' | 'lyrics' | 'notes' | 'credits';
 
@@ -99,6 +109,256 @@ const VISUAL_MODES: Array<{ id: KaraokeVisualMode; label: string }> = [
   { id: 'spotlight', label: 'Spotlight' },
   { id: 'bounce', label: 'Bounce' },
 ];
+
+/**
+ * Isolated 1-line edge progress subscriber so KaraokeViewer never subscribes
+ * to high-frequency `currentTime` updates from usePlayerStore.
+ */
+const KaraokeEdgeProgressBar: React.FC = React.memo(() => {
+  const currentTime = usePlayerStore((s) => s.currentTime);
+  const duration = usePlayerStore((s) => s.duration);
+  const edgePct = duration > 0 ? Math.max(0, Math.min(100, (currentTime / duration) * 100)) : 0;
+  return (
+    <div className="pointer-events-none absolute -top-[1px] inset-x-0 h-[2.5px] bg-white/[0.06] overflow-hidden">
+      <div
+        className="h-full"
+        style={{
+          width: `${edgePct}%`,
+          background: 'linear-gradient(90deg, var(--accent), var(--accent-secondary))',
+          boxShadow: '0 0 10px var(--accent-glow)',
+        }}
+      />
+    </div>
+  );
+});
+KaraokeEdgeProgressBar.displayName = 'KaraokeEdgeProgressBar';
+
+/** Isolated 1Hz time label for the note composer so lyrics never re-render every second. */
+const KaraokeNoteTimeLabel: React.FC = React.memo(() => {
+  const sec = usePlayerStore((s) => Math.floor(s.currentTime));
+  return <>Pin a personal note at {formatDuration(sec)}</>;
+});
+KaraokeNoteTimeLabel.displayName = 'KaraokeNoteTimeLabel';
+
+interface KaraokeLineRowProps {
+  line: PreparedKaraokeLine;
+  idx: number;
+  isActive: boolean;
+  isPast: boolean;
+  distance: number;
+  baseOpacity: number;
+  blurPx: number;
+  scaleVal: number;
+  translateYOffset: number;
+  showSection: boolean;
+  annotation: GeniusAnnotation | null;
+  geniusData: GeniusSongData | null;
+  align: 'left' | 'center' | 'right';
+  justifyContent: string;
+  transformOrigin: string;
+  linePadX: number;
+  clampedFontSize: string;
+  transitionDurationMs: number;
+  motionEasing: string;
+  karaoke: KaraokeConfig;
+  activeColor: string;
+  wordColor: string;
+  endStop: string;
+  pillFill: string;
+  inactiveColor: string;
+  onSeek: (sec: number) => void;
+  onOpenGenius: (data: GeniusSongData, annotationId: number) => void;
+  registerLineEl: (idx: number, el: HTMLButtonElement | null) => void;
+}
+
+const KaraokeLineRow = React.memo<KaraokeLineRowProps>(
+  ({
+    line,
+    idx,
+    isActive,
+    baseOpacity,
+    blurPx,
+    scaleVal,
+    translateYOffset,
+    showSection,
+    annotation,
+    geniusData,
+    align,
+    justifyContent,
+    transformOrigin,
+    linePadX,
+    clampedFontSize,
+    transitionDurationMs,
+    motionEasing,
+    karaoke,
+    activeColor,
+    wordColor,
+    endStop,
+    pillFill,
+    inactiveColor,
+    onSeek,
+    onOpenGenius,
+    registerLineEl,
+  }) => {
+    const buttonRef = useCallback(
+      (el: HTMLButtonElement | null) => {
+        registerLineEl(idx, el);
+      },
+      [idx, registerLineEl]
+    );
+
+    return (
+      <>
+        {showSection && (
+          <div
+            className={`w-full text-[10px] font-bold uppercase tracking-[0.22em] text-white/40 pt-3 ${
+              align === 'left' ? 'text-left' : align === 'right' ? 'text-right' : 'text-center'
+            }`}
+          >
+            {line.section}
+          </div>
+        )}
+        <div className="group relative flex items-center gap-3 w-full" style={{ justifyContent }}>
+          <button
+            ref={buttonRef}
+            type="button"
+            onClick={() => onSeek(line.startMs / 1000)}
+            className={`relative w-fit max-w-full lyric-line-gpu lyric-balance cursor-pointer py-2 ${
+              align === 'left' ? 'text-left' : align === 'right' ? 'text-right' : 'text-center'
+            }`}
+            style={
+              {
+                textAlign: align,
+                paddingLeft: `${linePadX}px`,
+                paddingRight: `${linePadX}px`,
+                fontSize: clampedFontSize,
+                lineHeight: karaoke.lineSpacing,
+                letterSpacing: `${karaoke.letterSpacingEm}em`,
+                textTransform: karaoke.textTransform,
+                fontWeight: karaoke.fontWeight,
+                '--base-op': baseOpacity.toFixed(3),
+                pointerEvents: baseOpacity <= 0.01 ? 'none' : 'auto',
+                filter: blurPx > 0.2 ? `blur(${blurPx.toFixed(1)}px)` : 'none',
+                transform: `translate3d(0, ${translateYOffset}px, 0) scale(${scaleVal.toFixed(3)})`,
+                transformOrigin,
+                // Compositor-only transitions (never animate CSS filter per frame)
+                transitionProperty: 'transform, opacity',
+                transitionDuration: `${transitionDurationMs}ms`,
+                transitionTimingFunction: motionEasing,
+                borderRadius: `${karaoke.pillRadiusPx}px`,
+                ...getActiveCardStyles(karaoke, isActive, activeColor, pillFill),
+                color: isActive ? activeColor : inactiveColor,
+                WebkitTextStroke:
+                  karaoke.outlineStrokePx > 0 && isActive
+                    ? `${karaoke.outlineStrokePx}px ${karaoke.strokeColor}`
+                    : undefined,
+                textShadow: isActive
+                  ? [
+                      karaoke.activeGlowPx > 0
+                        ? `0 0 ${karaoke.activeGlowPx}px var(--karaoke-glow)`
+                        : '',
+                      karaoke.dropShadowPx > 0
+                        ? `0 ${karaoke.shadowOffsetY ?? Math.round(karaoke.dropShadowPx * 0.4)}px ${karaoke.dropShadowPx}px ${karaoke.shadowColor || 'rgba(0,0,0,0.75)'}`
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join(', ') || 'none'
+                  : 'none',
+              } as React.CSSProperties
+            }
+          >
+            {!isActive && baseOpacity > 0.05 && karaoke.showHoverTimestamps !== false && (
+              <span className="pointer-events-none absolute -left-2 -translate-x-full top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 transition px-2 py-0.5 rounded-md bg-black/75 border border-white/12 text-[10px] font-mono text-white/85 whitespace-nowrap">
+                {formatDuration(line.startMs / 1000)}
+              </span>
+            )}
+            {isActive && karaoke.activeBadge === 'glow-bar' && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute left-2 top-2 bottom-2 w-1 rounded-full"
+                style={{ background: wordColor, boxShadow: '0 0 14px var(--karaoke-glow)' }}
+              />
+            )}
+            {isActive && karaoke.activeBadge === 'flame' && (
+              <Flame
+                aria-hidden="true"
+                size={Math.max(16, Math.round(karaoke.fontSizePx * 0.5))}
+                className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-orange-400"
+                fill="currentColor"
+              />
+            )}
+            {isActive && karaoke.activeBadge === 'dot' && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full"
+                style={{ background: wordColor, boxShadow: '0 0 12px var(--karaoke-glow)' }}
+              />
+            )}
+            {isActive && karaoke.activeBadge === 'eq-bars' && (
+              <BarChart2
+                aria-hidden="true"
+                size={Math.max(16, Math.round(karaoke.fontSizePx * 0.48))}
+                className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2"
+                style={{ color: wordColor }}
+              />
+            )}
+            {isActive && karaoke.activeBadge === 'sparkle' && (
+              <Sparkles
+                aria-hidden="true"
+                size={Math.max(15, Math.round(karaoke.fontSizePx * 0.46))}
+                className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2"
+                style={{ color: wordColor }}
+              />
+            )}
+            <span
+              className={`inline-flex items-center gap-2.5 max-w-full ${
+                align === 'left'
+                  ? 'justify-start text-left'
+                  : align === 'right'
+                    ? 'justify-end text-right'
+                    : 'justify-center text-center'
+              }`}
+            >
+              <span
+                className={`lyric-balance min-w-0 ${
+                  align === 'left' ? 'text-left' : align === 'right' ? 'text-right' : 'text-center'
+                }`}
+              >
+                <KaraokeLineContent
+                  rawText={line.text}
+                  lineIdx={idx}
+                  words={line.words}
+                  isActive={isActive}
+                  karaoke={karaoke}
+                  activeColor={activeColor}
+                  wordColor={wordColor}
+                  endStop={endStop}
+                />
+              </span>
+              {karaoke.showTimestamps && (
+                <span className="text-[11px] font-mono text-white/35 font-normal ml-2 shrink-0">
+                  {formatDuration(line.startMs / 1000)}
+                </span>
+              )}
+            </span>
+          </button>
+
+          {annotation && geniusData && baseOpacity > 0.1 && (
+            <button
+              type="button"
+              onClick={() => onOpenGenius(geniusData, annotation.id)}
+              className="absolute right-1 top-1/2 -translate-y-1/2 opacity-40 group-hover:opacity-100 p-1.5 rounded-lg bg-[#ffff64]/15 text-[#ffff64] hover:bg-[#ffff64]/25 transition shrink-0"
+              title="View Genius lyric annotation"
+            >
+              <BookOpen size={14} />
+            </button>
+          )}
+        </div>
+      </>
+    );
+  }
+);
+KaraokeLineRow.displayName = 'KaraokeLineRow';
 
 export const KaraokeViewer: React.FC = () => {
   const karaokeOpen = useUIStore((s) => s.karaokeOpen);
@@ -114,8 +374,6 @@ export const KaraokeViewer: React.FC = () => {
   const pushHudToast = useUIStore((s) => s.pushHudToast);
 
   const currentTrackId = usePlayerStore((s) => s.currentTrackId);
-  const currentTime = usePlayerStore((s) => s.currentTime);
-  const duration = usePlayerStore((s) => s.duration);
   const queueIds = usePlayerStore((s) => s.queueIds);
   const queueIndex = usePlayerStore((s) => s.queueIndex);
   const forwardIds = usePlayerStore((s) => s.forwardIds);
@@ -165,17 +423,23 @@ export const KaraokeViewer: React.FC = () => {
   const lyricSyncEnv = useLyricSyncStore((s) => s.env);
   const aiCacheEntry = useLyricSyncStore((s) => (track ? s.cacheByTrack[track.id] : undefined));
   const aiStreamingLines = useLyricSyncStore((s) => (track ? s.streamingLinesByTrack[track.id] : undefined));
-  const aiAlignProgress = useLyricSyncStore((s) => (track ? s.alignProgressByTrack[track.id] : undefined));
+  const aiTrackState = useLyricSyncStore((s) => (track ? s.trackStateByTrack[track.id] : undefined));
+  const batchState = useLyricSyncStore((s) => s.batchState);
   const canUpgradeDryVocals = useLyricSyncStore((s) => (track ? Boolean(s.canUpgradeDryByTrack[track.id]) : false));
   const syncModeOverride = useLyricSyncStore((s) => (track ? s.trackSyncModeOverride[track.id] : undefined));
   const retimeDeltas = useLyricSyncStore((s) => (track ? s.retimeDeltasByTrack[track.id] : undefined));
   const loadCachedForTrack = useLyricSyncStore((s) => s.loadCachedForTrack);
   const alignTrack = useLyricSyncStore((s) => s.alignTrack);
-  const setTrackSyncMode = useLyricSyncStore((s) => s.setTrackSyncMode);
+  const ensureTrackAligned = useLyricSyncStore((s) => s.ensureTrackAligned);
+  const switchTrackSyncMode = useLyricSyncStore((s) => s.switchTrackSyncMode);
+  const enqueueBatchAlignment = useLyricSyncStore((s) => s.enqueueBatchAlignment);
+  const cancelBatchAlignment = useLyricSyncStore((s) => s.cancelBatchAlignment);
+  const clearCompletedBatch = useLyricSyncStore((s) => s.clearCompletedBatch);
   const updateLyricSyncSettings = useLyricSyncStore((s) => s.updateSettings);
   const installWordSyncEngine = useLyricSyncStore((s) => s.installEngine);
   const setActiveView = useUIStore((s) => s.setActiveView);
   const effectiveSyncMode = syncModeOverride ?? lyricSyncSettings.defaultSyncMode;
+  const activeModelId = lyricSyncEnv?.activeModelId || lyricSyncSettings.activeModelId;
 
   const [rightTab, setRightTab] = useState<RightTab>('lyrics');
   const [customizeOpen, setCustomizeOpen] = useState(false);
@@ -194,7 +458,6 @@ export const KaraokeViewer: React.FC = () => {
     lineIndex: -1,
     breakId: null,
   });
-  const [timeDisplay, setTimeDisplay] = useState(0);
 
   const effectiveCoverUrl = track ? getEffectiveCoverUrl(track) : null;
   const [crossfadeCover, setCrossfadeCover] = useState<{
@@ -224,14 +487,32 @@ export const KaraokeViewer: React.FC = () => {
   const viewerRootRef = useRef<HTMLDivElement | null>(null);
   const artworkRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const lyricsTrackRef = useRef<HTMLDivElement | null>(null);
   const lineRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const dotRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const userScrolledRef = useRef(false);
   const focusRef = useRef<{ lineIndex: number; breakId: string | null }>({ lineIndex: -1, breakId: null });
   const prewarmIdxRef = useRef(-1);
   const springRef = useRef(new CriticallyDampedSpring());
-  const lastSecDisplayedRef = useRef(-1);
+  const lastTrackYRef = useRef(0);
+  const lastAppliedRateRef = useRef('');
+  const lastArtworkTransformRef = useRef('');
+  const layoutMetricsRef = useRef<{
+    containerH: number;
+    maxOffset: number;
+    lineCenters: number[];
+    breakCenters: Record<string, number>;
+  }>({
+    containerH: 0,
+    maxOffset: 0,
+    lineCenters: [],
+    breakCenters: {},
+  });
   const idleTimerRef = useRef<number | null>(null);
+
+  const registerLineEl = useCallback((idx: number, el: HTMLButtonElement | null) => {
+    lineRefs.current[idx] = el;
+  }, []);
 
   const upNextItems = useMemo(() => {
     const byId = new Map(tracks.map((t) => [t.id, t]));
@@ -254,23 +535,43 @@ export const KaraokeViewer: React.FC = () => {
     setMergedStreamLines([]);
   }, [track?.id, baseLrcHash]);
 
-  // Load cached AI Word-Sync for active track, and auto-align when AI mode is active + engine ready
+  // Idempotent first-load AI Word-Sync trigger (no stale closures, no missed first click)
   useEffect(() => {
     if (!karaokeOpen || !track || !baseLrcHash) return;
-    let cancelled = false;
-    void (async () => {
-      const hasMatchingCache = aiCacheEntry?.lrcHash === baseLrcHash;
-      const entry = hasMatchingCache ? aiCacheEntry : await loadCachedForTrack(track.id, baseLrcHash);
-      if (cancelled) return;
-      if (effectiveSyncMode === 'ai' && lyricSyncEnv?.ready && !entry) {
-        const snapMs = Math.max(0, Math.round(karaokeClock.getLastSmoothTimeSec() * 1000));
-        await alignTrack(track.id, { priorityMs: snapMs });
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [karaokeOpen, track?.id, baseLrcHash, effectiveSyncMode, lyricSyncEnv?.ready, aiCacheEntry?.lrcHash, loadCachedForTrack, alignTrack]);
+    const cacheMatches =
+      aiCacheEntry?.lrcHash === baseLrcHash &&
+      aiCacheEntry.modelId === activeModelId &&
+      aiCacheEntry.mode === lyricSyncSettings.alignmentMode;
+
+    if (effectiveSyncMode === 'ai') {
+      if (cacheMatches) return;
+      const snapMs = Math.max(0, Math.round(karaokeClock.getLastSmoothTimeSec() * 1000));
+      void ensureTrackAligned(track.id, {
+        lrcHash: baseLrcHash,
+        hasSyncedLyrics: Boolean(currentLyrics?.synced),
+        priorityMs: snapMs,
+      });
+    } else if (!cacheMatches) {
+      void loadCachedForTrack(track.id, baseLrcHash, {
+        modelId: activeModelId,
+        mode: lyricSyncSettings.alignmentMode,
+      });
+    }
+  }, [
+    karaokeOpen,
+    track?.id,
+    baseLrcHash,
+    effectiveSyncMode,
+    activeModelId,
+    lyricSyncSettings.alignmentMode,
+    lyricSyncEnv?.ready,
+    aiCacheEntry?.lrcHash,
+    aiCacheEntry?.modelId,
+    aiCacheEntry?.mode,
+    currentLyrics?.synced,
+    loadCachedForTrack,
+    ensureTrackAligned,
+  ]);
 
   // Zero-jitter streaming merge while playing: only apply incoming future lines > currentTimeMs + 500
   useEffect(() => {
@@ -283,14 +584,51 @@ export const KaraokeViewer: React.FC = () => {
     }
   }, [aiStreamingLines, isPlaying]);
 
+  const matchingAiCache = useMemo(() => {
+    if (!aiCacheEntry) return null;
+    if (baseLrcHash && aiCacheEntry.lrcHash !== baseLrcHash) return null;
+    if (aiCacheEntry.modelId !== activeModelId || aiCacheEntry.mode !== lyricSyncSettings.alignmentMode) {
+      return null;
+    }
+    return aiCacheEntry;
+  }, [aiCacheEntry, baseLrcHash, activeModelId, lyricSyncSettings.alignmentMode]);
+
   const activeAiLines = useMemo(() => {
     if (effectiveSyncMode !== 'ai') return null;
-    if (aiCacheEntry && (!baseLrcHash || aiCacheEntry.lrcHash === baseLrcHash)) {
-      return aiCacheEntry.lines;
-    }
+    if (matchingAiCache) return matchingAiCache.lines;
     if (mergedStreamLines.length > 0) return mergedStreamLines;
     return null;
-  }, [effectiveSyncMode, aiCacheEntry, baseLrcHash, mergedStreamLines]);
+  }, [effectiveSyncMode, matchingAiCache, mergedStreamLines]);
+
+  const syncDisplay = useMemo(() => {
+    const batchItem = track
+      ? batchState.items.find((i) => i.trackId === track.id) ?? null
+      : null;
+    return resolveKaraokeSyncDisplayStatus({
+      trackId: track?.id ?? null,
+      effectiveSyncMode,
+      hasLyrics: Boolean(currentLyrics && currentLyrics.lines.length > 0),
+      hasSyncedLyrics: Boolean(currentLyrics?.synced && currentLyrics.lines.length > 0),
+      hasNativeWordSync: Boolean(currentLyrics?.wordSynced),
+      engineReady: Boolean(lyricSyncEnv?.ready),
+      aiActive: Boolean(activeAiLines && activeAiLines.length > 0),
+      aiFromCache: Boolean(matchingAiCache && (aiTrackState?.fromCache ?? true)),
+      cacheEntry: matchingAiCache,
+      trackState: aiTrackState ?? null,
+      batchItem,
+      batchPausedForGpu: batchState.pausedForGpu,
+      batchGpuOwner: batchState.gpuOwner,
+    });
+  }, [
+    track?.id,
+    effectiveSyncMode,
+    currentLyrics,
+    lyricSyncEnv?.ready,
+    activeAiLines,
+    matchingAiCache,
+    aiTrackState,
+    batchState,
+  ]);
 
   const timeline = useMemo(() => {
     if (!currentLyrics || currentLyrics.lines.length === 0) {
@@ -350,6 +688,73 @@ export const KaraokeViewer: React.FC = () => {
 
   const lastTimelineRef = useRef(timeline);
 
+  // Measure line & break vertical centers ONCE on layout/font/resize changes
+  // so the 144Hz-240Hz RAF loop NEVER calls getBoundingClientRect() or writes scrollTop.
+  const measureLyricsLayout = useCallback(() => {
+    const container = scrollContainerRef.current;
+    const trackEl = lyricsTrackRef.current;
+    if (!container || !trackEl) return;
+    const containerRect = container.getBoundingClientRect();
+    const containerH = container.clientHeight;
+    const scrollTop = container.scrollTop;
+    const transformY = lastTrackYRef.current;
+
+    const lineCenters: number[] = new Array(timeline.lines.length);
+    for (let i = 0; i < timeline.lines.length; i++) {
+      const el = lineRefs.current[i];
+      if (!el) {
+        lineCenters[i] = 0;
+        continue;
+      }
+      const rect = el.getBoundingClientRect();
+      lineCenters[i] = rect.top - containerRect.top + scrollTop + transformY + rect.height * 0.5;
+    }
+
+    const breakCenters: Record<string, number> = {};
+    for (let i = 0; i < timeline.breaks.length; i++) {
+      const br = timeline.breaks[i]!;
+      const el = dotRefs.current[br.id];
+      if (!el) continue;
+      const rect = el.getBoundingClientRect();
+      breakCenters[br.id] = rect.top - containerRect.top + scrollTop + transformY + rect.height * 0.5;
+    }
+
+    const maxOffset = Math.max(0, container.scrollHeight - containerH);
+    layoutMetricsRef.current = {
+      containerH,
+      maxOffset,
+      lineCenters,
+      breakCenters,
+    };
+  }, [timeline]);
+
+  useLayoutEffect(() => {
+    if (!karaokeOpen || rightTab !== 'lyrics' || timeline.lines.length === 0) return;
+    measureLyricsLayout();
+    const container = scrollContainerRef.current;
+    const trackEl = lyricsTrackRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      measureLyricsLayout();
+    });
+    ro.observe(container);
+    if (trackEl) ro.observe(trackEl);
+    return () => ro.disconnect();
+  }, [
+    karaokeOpen,
+    rightTab,
+    timeline,
+    karaoke.fontSizePx,
+    karaoke.lineGapPx,
+    karaoke.lineSpacing,
+    karaoke.visibleLinesMode,
+    karaoke.maxLineWidthPct,
+    karaoke.alignment,
+    karaoke.showSectionTags,
+    customizeOpen,
+    measureLyricsLayout,
+  ]);
+
   // Synchronous pre-paint priming: applies active line DOM states BEFORE browser paint
   // whenever focus, timeline, or visual mode/effect changes so zero 1-3 frame white flash can occur.
   useLayoutEffect(() => {
@@ -382,7 +787,7 @@ export const KaraokeViewer: React.FC = () => {
     currentLyrics?.offsetMs,
   ]);
 
-  // Zero-rerender ultra-precision KaraokeClock RAF subscriber
+  // Zero-rerender ultra-precision 144Hz-240Hz KaraokeClock RAF subscriber (zero layout reads/writes!)
   useEffect(() => {
     if (!karaokeOpen) return;
     if (lastTimelineRef.current !== timeline) {
@@ -390,18 +795,24 @@ export const KaraokeViewer: React.FC = () => {
       focusRef.current = { lineIndex: -1, breakId: null };
       prewarmIdxRef.current = -1;
       springRef.current.reset();
+      lastTrackYRef.current = 0;
+      if (lyricsTrackRef.current) {
+        lyricsTrackRef.current.style.transform = 'translate3d(0, 0px, 0)';
+      }
     }
     const centerRatio = (karaoke.verticalFocusPct ?? 46) / 100;
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     const unsub = karaokeClock.subscribe((clockFrame) => {
-      const wholeSec = Math.floor(clockFrame.rawAudioTimeSec);
-      if (wholeSec !== lastSecDisplayedRef.current) {
-        lastSecDisplayedRef.current = wholeSec;
-        setTimeDisplay(wholeSec);
+      // Only write CSS var when playbackRate actually changed
+      const rateStr = clockFrame.rateScale.toFixed(3);
+      if (lastAppliedRateRef.current !== rateStr) {
+        lastAppliedRateRef.current = rateStr;
+        viewerRootRef.current?.style.setProperty('--karaoke-rate-scale', rateStr);
       }
-
-      // Scale CSS transitions by 1 / playbackRate so Slowed + Reverb (0.80x) locks effortlessly
-      viewerRootRef.current?.style.setProperty('--karaoke-rate-scale', clockFrame.rateScale.toFixed(3));
 
       const bands =
         karaoke.motionCurve === 'heartbeat' || timeline.breaks.length > 0
@@ -409,10 +820,14 @@ export const KaraokeViewer: React.FC = () => {
           : { bass: 0, mid: 0, high: 0, energy: 0 };
 
       if (artworkRef.current) {
-        artworkRef.current.style.transform =
-          karaoke.motionCurve === 'heartbeat' && bands.bass > 0
-            ? `scale(${(1 + bands.bass * 0.032).toFixed(3)})`
-            : 'scale(1)';
+        const nextArtTransform =
+          !reducedMotion && karaoke.motionCurve === 'heartbeat' && bands.bass > 0
+            ? `translate3d(0, 0, 0) scale(${(1 + bands.bass * 0.032).toFixed(3)})`
+            : 'translate3d(0, 0, 0) scale(1)';
+        if (lastArtworkTransformRef.current !== nextArtTransform) {
+          lastArtworkTransformRef.current = nextArtTransform;
+          artworkRef.current.style.transform = nextArtTransform;
+        }
       }
 
       if (timeline.lines.length === 0) return;
@@ -429,11 +844,20 @@ export const KaraokeViewer: React.FC = () => {
         if (prevLine >= 0 && (prevLine !== evalFrame.activeLineIndex || effectiveBreakId !== null)) {
           resetKaraokeLineDom(lineRefs.current[prevLine]);
         }
-        // If user scrubbed or clicked a line while paused, re-sync scroll to the newly selected line
+        // If user scrubbed or clicked a line while paused, re-sync GPU transform to the newly selected line
         if (!clockFrame.isPlaying && evalFrame.activeLineIndex !== prevLine && userScrolledRef.current) {
           userScrolledRef.current = false;
           setUserScrolled(false);
-          if (scrollContainerRef.current) springRef.current.snap(scrollContainerRef.current.scrollTop);
+          const container = scrollContainerRef.current;
+          if (container && container.scrollTop > 0) {
+            const startY = container.scrollTop;
+            container.scrollTop = 0;
+            springRef.current.snap(startY);
+            lastTrackYRef.current = startY;
+            if (lyricsTrackRef.current) {
+              lyricsTrackRef.current.style.transform = `translate3d(0, ${(-startY).toFixed(2)}px, 0)`;
+            }
+          }
         }
         focusRef.current = {
           lineIndex: evalFrame.activeLineIndex,
@@ -455,7 +879,7 @@ export const KaraokeViewer: React.FC = () => {
           karaoke.visualMode,
           clockFrame.rateScale
         );
-        if (activeEl && karaoke.motionCurve === 'heartbeat') {
+        if (activeEl && !reducedMotion && karaoke.motionCurve === 'heartbeat') {
           const boost = karaoke.activeScale + bands.bass * 0.05;
           activeEl.style.transform = `translate3d(0, ${karaoke.highlightEffect === 'bold-lift' ? -4 : 0}px, 0) scale(${boost.toFixed(3)})`;
         }
@@ -484,29 +908,53 @@ export const KaraokeViewer: React.FC = () => {
         }
       }
 
-      // Playback-locked critically-damped spring scroll (manual scroll only when paused/stopped)
+      // GPU-composited translate3d critically-damped spring drift (ZERO layout reads/writes in RAF!)
       const container = scrollContainerRef.current;
-      if (rightTab === 'lyrics' && container) {
+      const trackEl = lyricsTrackRef.current;
+      if (rightTab === 'lyrics' && container && trackEl) {
         if (clockFrame.isPlaying && userScrolledRef.current) {
           userScrolledRef.current = false;
           setUserScrolled(false);
-          springRef.current.snap(container.scrollTop);
+          if (container.scrollTop > 0) {
+            const startY = container.scrollTop;
+            container.scrollTop = 0;
+            springRef.current.snap(startY);
+            lastTrackYRef.current = startY;
+          }
         }
         if (clockFrame.isPlaying || !userScrolledRef.current) {
-          const targetEl =
-            karaoke.showInstrumentalDots !== false && evalFrame.activeBreakId && dotRefs.current[evalFrame.activeBreakId]
-              ? dotRefs.current[evalFrame.activeBreakId]
-              : evalFrame.activeLineIndex >= 0
-                ? lineRefs.current[evalFrame.activeLineIndex]
-                : null;
-          if (targetEl) {
-            const desiredTop = computeCenteredScrollTop(container, targetEl, centerRatio);
-            container.scrollTop = springRef.current.step(
-              desiredTop,
-              clockFrame.dtSec,
-              karaoke.scrollSpringStiffness ?? 0.14,
-              clockFrame.playbackRate
-            );
+          const metrics = layoutMetricsRef.current;
+          if (metrics.containerH > 0) {
+            const targetCenter =
+              karaoke.showInstrumentalDots !== false &&
+              evalFrame.activeBreakId &&
+              typeof metrics.breakCenters[evalFrame.activeBreakId] === 'number'
+                ? metrics.breakCenters[evalFrame.activeBreakId]!
+                : evalFrame.activeLineIndex >= 0
+                  ? metrics.lineCenters[evalFrame.activeLineIndex]
+                  : undefined;
+
+            if (typeof targetCenter === 'number' && targetCenter > 0) {
+              const desiredY = Math.max(
+                0,
+                Math.min(metrics.maxOffset, targetCenter - metrics.containerH * centerRatio)
+              );
+              const nextY = reducedMotion
+                ? desiredY
+                : springRef.current.step(
+                    desiredY,
+                    clockFrame.dtSec,
+                    karaoke.scrollSpringStiffness ?? 0.14,
+                    clockFrame.playbackRate
+                  );
+              if (reducedMotion) {
+                springRef.current.snap(desiredY);
+              }
+              if (Math.abs(nextY - lastTrackYRef.current) > 0.05) {
+                lastTrackYRef.current = nextY;
+                trackEl.style.transform = `translate3d(0, ${(-nextY).toFixed(2)}px, 0)`;
+              }
+            }
           }
         }
       }
@@ -601,6 +1049,16 @@ export const KaraokeViewer: React.FC = () => {
 
   const handleManualScroll = () => {
     if (isPlaying) return;
+    if (!userScrolledRef.current) {
+      const container = scrollContainerRef.current;
+      const trackEl = lyricsTrackRef.current;
+      if (container && trackEl && lastTrackYRef.current > 0) {
+        const handoffY = lastTrackYRef.current;
+        lastTrackYRef.current = 0;
+        trackEl.style.transform = 'translate3d(0, 0px, 0)';
+        container.scrollTop = handoffY;
+      }
+    }
     userScrolledRef.current = true;
     setUserScrolled(true);
   };
@@ -608,32 +1066,35 @@ export const KaraokeViewer: React.FC = () => {
   const handleRecenter = () => {
     userScrolledRef.current = false;
     setUserScrolled(false);
-    const activeEl =
-      focus.breakId && dotRefs.current[focus.breakId]
-        ? dotRefs.current[focus.breakId]
-        : lineRefs.current[focus.lineIndex];
     const container = scrollContainerRef.current;
-    if (activeEl && container) {
-      const centerRatio = (karaoke.verticalFocusPct ?? 46) / 100;
-      const targetTop = computeCenteredScrollTop(container, activeEl, centerRatio);
-      springRef.current.snap(container.scrollTop);
-      container.scrollTo({ top: targetTop, behavior: 'smooth' });
+    const trackEl = lyricsTrackRef.current;
+    if (container && trackEl) {
+      const startY = container.scrollTop;
+      if (startY > 0) {
+        container.scrollTop = 0;
+        springRef.current.snap(startY);
+        lastTrackYRef.current = startY;
+        trackEl.style.transform = `translate3d(0, ${(-startY).toFixed(2)}px, 0)`;
+      }
+      measureLyricsLayout();
     }
   };
 
   const handleAddNote = (e: React.FormEvent) => {
     e.preventDefault();
     if (!track || !noteInput.trim()) return;
-    addTimestampNote(track.id, timeDisplay, noteInput);
+    const sec = Math.max(0, Math.floor(karaokeClock.getLastSmoothTimeSec()));
+    addTimestampNote(track.id, sec, noteInput);
     setNoteInput('');
-    pushToast('Note pinned', `Saved at ${formatDuration(timeDisplay)}`, 'success');
+    pushToast('Note pinned', `Saved at ${formatDuration(sec)}`, 'success');
   };
 
   const handleAddChapter = (e: React.FormEvent) => {
     e.preventDefault();
     if (!track || !chapterInput.trim()) return;
-    addChapter(track.id, timeDisplay, chapterInput);
-    pushHudToast('Chapter Added', `${chapterInput.trim()} · ${formatDuration(timeDisplay)}`, 'success');
+    const sec = Math.max(0, Math.floor(karaokeClock.getLastSmoothTimeSec()));
+    addChapter(track.id, sec, chapterInput);
+    pushHudToast('Chapter Added', `${chapterInput.trim()} · ${formatDuration(sec)}`, 'success');
     setChapterInput('');
   };
 
@@ -694,11 +1155,22 @@ export const KaraokeViewer: React.FC = () => {
     if (out) pushToast('Exported .LRC', out, 'success');
   };
 
-  const findAnnotationForLine = (lineText: string) => {
-    if (!geniusData || lineText.trim().length < 8) return null;
-    const needle = lineText.toLowerCase().trim().slice(0, 26);
-    return geniusData.annotations.find((a) => a.fragment.toLowerCase().includes(needle)) ?? null;
-  };
+  const annotationsByLineIdx = useMemo(() => {
+    const result: Array<GeniusAnnotation | null> = new Array(timeline.lines.length).fill(null);
+    if (!geniusData || geniusData.annotations.length === 0) return result;
+    const lowered = geniusData.annotations.map((a) => ({
+      ann: a,
+      frag: a.fragment.toLowerCase(),
+    }));
+    for (let i = 0; i < timeline.lines.length; i++) {
+      const lineText = timeline.lines[i]!.text.trim();
+      if (lineText.length < 8) continue;
+      const needle = lineText.toLowerCase().slice(0, 26);
+      const hit = lowered.find((entry) => entry.frag.includes(needle));
+      if (hit) result[i] = hit.ann;
+    }
+    return result;
+  }, [timeline.lines, geniusData]);
 
   const align = karaoke.alignment ?? 'center';
   const alignClass =
@@ -757,7 +1229,7 @@ export const KaraokeViewer: React.FC = () => {
           {crossfadeCover.previous && (
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-0 scale-125 transition-opacity duration-[650ms] ease-out"
+              className="karaoke-backdrop-layer pointer-events-none absolute inset-0 transition-opacity duration-[650ms] ease-out"
               style={{
                 opacity: crossfadeCover.fading
                   ? bgStyle === 'vinyl-spotlight'
@@ -774,7 +1246,7 @@ export const KaraokeViewer: React.FC = () => {
           {coverUrl && (
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-0 scale-125 transition-opacity duration-[650ms] ease-out"
+              className="karaoke-backdrop-layer pointer-events-none absolute inset-0 transition-opacity duration-[650ms] ease-out"
               style={{
                 opacity: crossfadeCover.fading
                   ? 0
@@ -851,26 +1323,37 @@ export const KaraokeViewer: React.FC = () => {
             Fullscreen Karaoke
           </span>
           <span className="hidden sm:inline text-white/25">·</span>
-          <span className="hidden sm:inline text-[11px] font-medium text-white/55 truncate">
-            {currentLyrics?.wordSynced
-              ? 'Native Word-Sync'
-              : currentLyrics?.synced
-                ? 'Syllable-Paced Clock'
-                : 'Lyrics Ready'}
+          <span
+            className={`hidden sm:inline text-[11px] font-semibold truncate ${
+              syncDisplay.headerLabel === 'AI Word-Sync'
+                ? 'text-emerald-300'
+                : 'text-white/65'
+            }`}
+            title={syncDisplay.tooltip}
+          >
+            {syncDisplay.headerLabel}
           </span>
+          {syncDisplay.headerDetail && (
+            <span
+              className="hidden xl:inline text-[10.5px] font-mono text-white/45 truncate"
+              title={syncDisplay.tooltip}
+            >
+              ({syncDisplay.headerDetail})
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
           {track && currentLyrics?.synced && (
-            <div className="relative flex items-center">
+            <div className="relative flex items-center gap-1.5">
               <div className="flex items-center rounded-xl bg-white/[0.06] border border-white/10 p-0.5">
                 <button
                   type="button"
                   onClick={() => {
-                    setTrackSyncMode(track.id, 'standard');
                     setAiInstallPopoverOpen(false);
+                    void switchTrackSyncMode(track.id, 'standard');
                   }}
-                  className={`px-2 py-1 rounded-lg text-[10.5px] font-semibold transition ${
+                  className={`px-2 py-1 rounded-lg text-[10.5px] font-semibold transition cursor-pointer ${
                     effectiveSyncMode === 'standard'
                       ? 'bg-white text-black'
                       : 'text-white/65 hover:text-white'
@@ -880,17 +1363,23 @@ export const KaraokeViewer: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (!lyricSyncEnv?.ready) {
-                      setAiInstallPopoverOpen((v) => !v);
-                      setTimingOpen(false);
-                      setCustomizeOpen(false);
-                      return;
+                  onClick={async () => {
+                    setTimingOpen(false);
+                    setCustomizeOpen(false);
+                    const snapMs = Math.max(0, Math.round(karaokeClock.getLastSmoothTimeSec() * 1000));
+                    const res = await switchTrackSyncMode(track.id, 'ai', {
+                      lrcHash: baseLrcHash,
+                      hasSyncedLyrics: Boolean(currentLyrics?.synced),
+                      priorityMs: snapMs,
+                      force: aiTrackState?.status === 'error',
+                    });
+                    if (res && res.notInstalled) {
+                      setAiInstallPopoverOpen(true);
+                    } else {
+                      setAiInstallPopoverOpen(false);
                     }
-                    setTrackSyncMode(track.id, 'ai');
-                    setAiInstallPopoverOpen(false);
                   }}
-                  className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-semibold transition ${
+                  className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-semibold transition cursor-pointer ${
                     effectiveSyncMode === 'ai'
                       ? 'bg-violet-400 text-black'
                       : 'text-white/65 hover:text-white'
@@ -898,13 +1387,55 @@ export const KaraokeViewer: React.FC = () => {
                   title="Switch to local offline MMS-300M AI Word-Sync"
                 >
                   <Wand2 size={10} />
-                  <span>
-                    {aiAlignProgress?.status === 'aligning'
-                      ? `${Math.round(aiAlignProgress.percent ?? 0)}%`
-                      : 'AI Word'}
-                  </span>
+                  <span>AI Word</span>
                 </button>
               </div>
+
+              {/* Explicit Live AI Status Indicator Pill */}
+              <div
+                className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[10.5px] font-semibold whitespace-nowrap ${
+                  syncDisplay.pillTone === 'active'
+                    ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
+                    : syncDisplay.pillTone === 'working'
+                      ? 'bg-violet-500/15 border-violet-400/35 text-violet-200'
+                      : syncDisplay.pillTone === 'queued'
+                        ? 'bg-amber-500/15 border-amber-400/35 text-amber-200'
+                        : syncDisplay.pillTone === 'fallback'
+                          ? 'bg-rose-500/15 border-rose-400/30 text-rose-200'
+                          : 'bg-white/[0.05] border-white/10 text-white/55'
+                }`}
+                title={syncDisplay.tooltip}
+              >
+                {syncDisplay.isSpinning ? (
+                  <Loader2 size={11} className="animate-spin shrink-0" />
+                ) : syncDisplay.pillTone === 'active' ? (
+                  <Check size={11} className="shrink-0" />
+                ) : syncDisplay.pillTone === 'queued' ? (
+                  <PauseCircle size={11} className="shrink-0" />
+                ) : syncDisplay.pillTone === 'fallback' ? (
+                  <AlertTriangle size={11} className="shrink-0" />
+                ) : null}
+                <span>{syncDisplay.pillLabel}</span>
+                {syncDisplay.showRetry && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const snapMs = Math.max(0, Math.round(karaokeClock.getLastSmoothTimeSec() * 1000));
+                      void ensureTrackAligned(track.id, {
+                        lrcHash: baseLrcHash,
+                        hasSyncedLyrics: Boolean(currentLyrics?.synced),
+                        priorityMs: snapMs,
+                        force: true,
+                      });
+                    }}
+                    className="ml-1 px-1.5 py-0.5 rounded bg-white/15 hover:bg-white/25 text-[9.5px] font-bold text-white transition cursor-pointer"
+                    title="Retry AI Word-Sync alignment for this track"
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
+
               {aiInstallPopoverOpen && !lyricSyncEnv?.ready && (
                 <div className="vault-popover absolute right-0 top-10 w-72 p-3.5 z-30 space-y-2.5 animate-pop-in">
                   <div className="flex items-center justify-between gap-2">
@@ -1121,10 +1652,10 @@ export const KaraokeViewer: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => {
-                        setTrackSyncMode(track.id, 'ai');
-                        void alignTrack(track.id, {
+                        void switchTrackSyncMode(track.id, 'ai', {
                           force: true,
                           priorityMs: Math.max(0, Math.round(karaokeClock.getLastSmoothTimeSec() * 1000)),
+                          lrcHash: baseLrcHash || undefined,
                         });
                       }}
                       className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/30 text-[11px] font-semibold text-violet-200 transition"
@@ -1409,14 +1940,14 @@ export const KaraokeViewer: React.FC = () => {
           {track && (
             <form onSubmit={handleAddNote} className="mt-4 space-y-2">
               <label className="text-[11px] font-medium text-white/55 block">
-                Pin a personal note at {formatDuration(timeDisplay)}
+                <KaraokeNoteTimeLabel />
               </label>
               <div className="flex items-center gap-2 p-1.5 rounded-xl bg-white/[0.06] border border-white/10 focus-within:border-[var(--karaoke-accent)]">
                 <input
                   type="text"
                   value={noteInput}
                   onChange={(e) => setNoteInput(e.target.value)}
-                  placeholder={`Drop a note at ${formatDuration(timeDisplay)}...`}
+                  placeholder="Drop a timestamped note..."
                   className="flex-1 bg-transparent px-2 text-xs text-white placeholder:text-white/40 outline-none"
                 />
                 <button
@@ -1637,7 +2168,8 @@ export const KaraokeViewer: React.FC = () => {
                 </div>
               ) : (
                 <div
-                  className={`mx-auto flex flex-col w-full ${alignClass}`}
+                  ref={lyricsTrackRef}
+                  className={`karaoke-lyrics-track mx-auto flex flex-col w-full ${alignClass}`}
                   style={{
                     maxWidth: `${karaoke.maxLineWidthPct}%`,
                     gap: `${
@@ -1668,9 +2200,14 @@ export const KaraokeViewer: React.FC = () => {
                     const focusIdx = focus.lineIndex >= 0 ? focus.lineIndex : 0;
                     const isPast = focus.lineIndex >= 0 && (idx < focusIdx || (idx === focusIdx && Boolean(focus.breakId)));
                     const distance = Math.abs(idx - focusIdx);
-                    const annotation = findAnnotationForLine(line.text);
+                    const annotation = annotationsByLineIdx[idx] ?? null;
                     const prevSection = idx > 0 ? timeline.lines[idx - 1]?.section : null;
-                    const showSection = karaoke.showSectionTags && line.section && line.section !== prevSection;
+                    const showSection = Boolean(
+                      karaoke.showSectionTags &&
+                        line.section &&
+                        line.section !== prevSection &&
+                        (karaoke.visibleLinesMode !== '3-line' || userScrolled || distance <= 1)
+                    );
                     const afterBreak =
                       karaoke.showInstrumentalDots !== false
                         ? timeline.breaks.find((b) => b.afterLineIndex === idx)
@@ -1744,152 +2281,36 @@ export const KaraokeViewer: React.FC = () => {
 
                     return (
                       <React.Fragment key={line.index}>
-                        {showSection && (karaoke.visibleLinesMode !== '3-line' || userScrolled || distance <= 1) && (
-                          <div
-                            className={`w-full text-[10px] font-bold uppercase tracking-[0.22em] text-white/40 pt-3 ${
-                              align === 'left' ? 'text-left' : align === 'right' ? 'text-right' : 'text-center'
-                            }`}
-                          >
-                            {line.section}
-                          </div>
-                        )}
-                        <div className="group relative flex items-center gap-3 w-full" style={{ justifyContent }}>
-                          <button
-                            ref={(el) => {
-                              lineRefs.current[idx] = el;
-                            }}
-                            type="button"
-                            onClick={() => seek(line.startMs / 1000)}
-                            className={`relative w-fit max-w-full lyric-line-gpu lyric-balance cursor-pointer py-2 ${
-                              align === 'left' ? 'text-left' : align === 'right' ? 'text-right' : 'text-center'
-                            }`}
-                            style={
-                              {
-                                textAlign: align,
-                                paddingLeft: `${linePadX}px`,
-                                paddingRight: `${linePadX}px`,
-                                fontSize: clampedFontSize,
-                                lineHeight: karaoke.lineSpacing,
-                                letterSpacing: `${karaoke.letterSpacingEm}em`,
-                                textTransform: karaoke.textTransform,
-                                fontWeight: karaoke.fontWeight,
-                                '--base-op': baseOpacity.toFixed(3),
-                                pointerEvents: baseOpacity <= 0.01 ? 'none' : 'auto',
-                                filter: blurPx > 0.2 ? `blur(${blurPx.toFixed(1)}px)` : 'none',
-                                transform: `translate3d(0, ${translateYOffset}px, 0) scale(${scaleVal.toFixed(3)})`,
-                                transformOrigin,
-                                transitionProperty: 'transform, opacity, filter',
-                                transitionDuration: `${transitionDurationMs}ms`,
-                                transitionTimingFunction: motionEasing,
-                                borderRadius: `${karaoke.pillRadiusPx}px`,
-                                ...getActiveCardStyles(karaoke, isActive, activeColor, pillFill),
-                                color: isActive ? activeColor : inactiveColor,
-                                WebkitTextStroke:
-                                  karaoke.outlineStrokePx > 0 && isActive
-                                    ? `${karaoke.outlineStrokePx}px ${karaoke.strokeColor}`
-                                    : undefined,
-                                textShadow: isActive
-                                  ? [
-                                      karaoke.activeGlowPx > 0
-                                        ? `0 0 ${karaoke.activeGlowPx}px var(--karaoke-glow)`
-                                        : '',
-                                      karaoke.dropShadowPx > 0
-                                        ? `0 ${karaoke.shadowOffsetY ?? Math.round(karaoke.dropShadowPx * 0.4)}px ${karaoke.dropShadowPx}px ${karaoke.shadowColor || 'rgba(0,0,0,0.75)'}`
-                                        : '',
-                                    ]
-                                      .filter(Boolean)
-                                      .join(', ') || 'none'
-                                  : 'none',
-                              } as React.CSSProperties
-                            }
-                          >
-                            {!isActive && baseOpacity > 0.05 && karaoke.showHoverTimestamps !== false && (
-                              <span className="pointer-events-none absolute -left-2 -translate-x-full top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 transition px-2 py-0.5 rounded-md bg-black/75 border border-white/12 text-[10px] font-mono text-white/85 whitespace-nowrap">
-                                {formatDuration(line.startMs / 1000)}
-                              </span>
-                            )}
-                            {isActive && karaoke.activeBadge === 'glow-bar' && (
-                              <span
-                                aria-hidden="true"
-                                className="pointer-events-none absolute left-2 top-2 bottom-2 w-1 rounded-full"
-                                style={{ background: wordColor, boxShadow: '0 0 14px var(--karaoke-glow)' }}
-                              />
-                            )}
-                            {isActive && karaoke.activeBadge === 'flame' && (
-                              <Flame
-                                aria-hidden="true"
-                                size={Math.max(16, Math.round(karaoke.fontSizePx * 0.5))}
-                                className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-orange-400"
-                                fill="currentColor"
-                              />
-                            )}
-                            {isActive && karaoke.activeBadge === 'dot' && (
-                              <span
-                                aria-hidden="true"
-                                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full"
-                                style={{ background: wordColor, boxShadow: '0 0 12px var(--karaoke-glow)' }}
-                              />
-                            )}
-                            {isActive && karaoke.activeBadge === 'eq-bars' && (
-                              <BarChart2
-                                aria-hidden="true"
-                                size={Math.max(16, Math.round(karaoke.fontSizePx * 0.48))}
-                                className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2"
-                                style={{ color: wordColor }}
-                              />
-                            )}
-                            {isActive && karaoke.activeBadge === 'sparkle' && (
-                              <Sparkles
-                                aria-hidden="true"
-                                size={Math.max(15, Math.round(karaoke.fontSizePx * 0.46))}
-                                className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2"
-                                style={{ color: wordColor }}
-                              />
-                            )}
-                            <span
-                              className={`inline-flex items-center gap-2.5 max-w-full ${
-                                align === 'left'
-                                  ? 'justify-start text-left'
-                                  : align === 'right'
-                                    ? 'justify-end text-right'
-                                    : 'justify-center text-center'
-                              }`}
-                            >
-                              <span
-                                className={`lyric-balance min-w-0 ${
-                                  align === 'left' ? 'text-left' : align === 'right' ? 'text-right' : 'text-center'
-                                }`}
-                              >
-                                <KaraokeLineContent
-                                  rawText={line.text}
-                                  lineIdx={idx}
-                                  words={line.words}
-                                  isActive={isActive}
-                                  karaoke={karaoke}
-                                  activeColor={activeColor}
-                                  wordColor={wordColor}
-                                  endStop={endStop}
-                                />
-                              </span>
-                              {karaoke.showTimestamps && (
-                                <span className="text-[11px] font-mono text-white/35 font-normal ml-2 shrink-0">
-                                  {formatDuration(line.startMs / 1000)}
-                                </span>
-                              )}
-                            </span>
-                          </button>
-
-                          {annotation && geniusData && baseOpacity > 0.1 && (
-                            <button
-                              type="button"
-                              onClick={() => openGeniusDrawer(geniusData, annotation.id)}
-                              className="absolute right-1 top-1/2 -translate-y-1/2 opacity-40 group-hover:opacity-100 p-1.5 rounded-lg bg-[#ffff64]/15 text-[#ffff64] hover:bg-[#ffff64]/25 transition shrink-0"
-                              title="View Genius lyric annotation"
-                            >
-                              <BookOpen size={14} />
-                            </button>
-                          )}
-                        </div>
+                        <KaraokeLineRow
+                          line={line}
+                          idx={idx}
+                          isActive={isActive}
+                          isPast={isPast}
+                          distance={distance}
+                          baseOpacity={baseOpacity}
+                          blurPx={blurPx}
+                          scaleVal={scaleVal}
+                          translateYOffset={translateYOffset}
+                          showSection={showSection}
+                          annotation={annotation}
+                          geniusData={geniusData}
+                          align={align}
+                          justifyContent={justifyContent}
+                          transformOrigin={transformOrigin}
+                          linePadX={linePadX}
+                          clampedFontSize={clampedFontSize}
+                          transitionDurationMs={transitionDurationMs}
+                          motionEasing={motionEasing}
+                          karaoke={karaoke}
+                          activeColor={activeColor}
+                          wordColor={wordColor}
+                          endStop={endStop}
+                          pillFill={pillFill}
+                          inactiveColor={inactiveColor}
+                          onSeek={seek}
+                          onOpenGenius={openGeniusDrawer}
+                          registerLineEl={registerLineEl}
+                        />
 
                         {afterBreak && (
                           <div
@@ -1924,14 +2345,56 @@ export const KaraokeViewer: React.FC = () => {
             </div>
           )}
 
-          {/* UP NEXT TAB (Interactive Drag-and-Drop Queue) */}
+          {/* UP NEXT TAB (Interactive Drag-and-Drop Queue + Batch AI Word-Sync) */}
           {rightTab === 'up-next' && (
             <div className="flex-1 overflow-y-auto no-scrollbar w-full px-6 md:px-10 py-6 pb-28 space-y-2">
-              <div className="flex items-center justify-between gap-2 mb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                 <h2 className="text-xs font-bold uppercase tracking-[0.16em] text-white/55">
                   Up Next ({upNextItems.length})
                 </h2>
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  {lyricSyncEnv?.ready && (track || upNextItems.length > 0) && (
+                    batchState.active ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void cancelBatchAlignment();
+                          pushToast('Batch Queue Cancelled', 'Stopped remaining AI alignments.', 'info');
+                        }}
+                        className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/30 text-rose-200 transition cursor-pointer"
+                      >
+                        <Square size={10} />
+                        <span>Cancel Queue ({batchState.completed}/{batchState.total})</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const targetIds = [
+                            ...(track ? [track.id] : []),
+                            ...upNextItems.map((i) => i.track.id),
+                          ];
+                          const res = await enqueueBatchAlignment(targetIds, {
+                            label: `Up Next Queue (${targetIds.length})`,
+                          });
+                          if (res.ok) {
+                            pushToast(
+                              'Batch AI Word-Sync Started',
+                              `Queued ${res.enqueued} track${res.enqueued === 1 ? '' : 's'} (cached tracks skipped).`,
+                              'success'
+                            );
+                          } else {
+                            pushToast('Batch Alignment', res.error || 'Could not start queue.', 'error');
+                          }
+                        }}
+                        className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/35 text-violet-200 transition cursor-pointer"
+                        title="Pre-align current track & Up Next queue on warm local AI worker"
+                      >
+                        <Wand2 size={11} />
+                        <span>Align Queue</span>
+                      </button>
+                    )
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -1958,6 +2421,62 @@ export const KaraokeViewer: React.FC = () => {
                   )}
                 </div>
               </div>
+
+              {(batchState.active || batchState.total > 0) && (
+                <div className="mb-3 rounded-xl bg-white/[0.05] border border-white/10 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {batchState.pausedForGpu ? (
+                        <PauseCircle size={13} className="text-amber-300 shrink-0" />
+                      ) : batchState.active ? (
+                        <Loader2 size={13} className="animate-spin text-violet-300 shrink-0" />
+                      ) : (
+                        <Check size={13} className="text-emerald-300 shrink-0" />
+                      )}
+                      <span className="font-semibold text-white/90 truncate">
+                        {batchState.pausedForGpu
+                          ? `Paused (Waiting for ${formatGpuOwnerLabel(batchState.gpuOwner)})`
+                          : batchState.active && batchState.currentTrackTitle
+                            ? `Aligning: ${batchState.currentTrackTitle}`
+                            : `Batch finished (${batchState.completed}/${batchState.total})`}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0 font-mono text-[10.5px]">
+                      <span className="text-white/80">
+                        {batchState.completed}/{batchState.total}
+                      </span>
+                      {batchState.skippedCached > 0 && (
+                        <span className="text-emerald-300">{batchState.skippedCached} cached</span>
+                      )}
+                      {!batchState.active && (
+                        <button
+                          type="button"
+                          onClick={() => void clearCompletedBatch()}
+                          className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-white/75 text-[10px]"
+                        >
+                          Dismiss
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-all duration-300"
+                      style={{
+                        width: `${
+                          batchState.total > 0
+                            ? Math.max(
+                                batchState.active ? 4 : 0,
+                                Math.min(100, Math.round((batchState.completed / batchState.total) * 100))
+                              )
+                            : 0
+                        }%`,
+                        background: batchState.pausedForGpu ? '#f59e0b' : '#a78bfa',
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
               {upNextItems.length === 0 ? (
                 <p className="text-sm text-white/50 py-10">No upcoming tracks queued.</p>
               ) : (
@@ -2249,7 +2768,7 @@ export const KaraokeViewer: React.FC = () => {
                       type="text"
                       value={chapterInput}
                       onChange={(e) => setChapterInput(e.target.value)}
-                      placeholder={`Mark chapter at ${formatDuration(timeDisplay)} (e.g. Beat Switch)...`}
+                      placeholder="Mark chapter at current time (e.g. Beat Switch)..."
                       className="flex-1 px-3 py-1.5 rounded-lg bg-black/30 border border-white/10 text-xs text-white placeholder:text-white/35 outline-none focus:border-[var(--karaoke-accent)]"
                     />
                     <button
@@ -2768,7 +3287,6 @@ export const KaraokeViewer: React.FC = () => {
       {/* Non-overlapping Fullscreen Player Dock (syncs with all 7 dock styles & perfectly centered transport/playbar) */}
       {(() => {
         const dock = getPlayerDockAppearance(playerDockStyle, true);
-        const edgePct = duration > 0 ? Math.max(0, Math.min(100, (currentTime / duration) * 100)) : 0;
         return (
           <div
             onMouseEnter={() => setIdleControls(false)}
@@ -2780,18 +3298,7 @@ export const KaraokeViewer: React.FC = () => {
               className={`theme-surface relative grid grid-cols-[minmax(0,1fr)_minmax(300px,1.7fr)_minmax(0,1fr)] items-center gap-4 select-none ${dock.dockClassName}`}
               style={dock.dockStyle}
             >
-              {dock.isEdgeProgress && (
-                <div className="pointer-events-none absolute -top-[1px] inset-x-0 h-[2.5px] bg-white/[0.06] overflow-hidden">
-                  <div
-                    className="h-full"
-                    style={{
-                      width: `${edgePct}%`,
-                      background: 'linear-gradient(90deg, var(--accent), var(--accent-secondary))',
-                      boxShadow: '0 0 10px var(--accent-glow)',
-                    }}
-                  />
-                </div>
-              )}
+              {dock.isEdgeProgress && <KaraokeEdgeProgressBar />}
 
               {/* Left Zone: Mini Cover + Title + Artist + Like */}
               <div className="hidden sm:flex items-center gap-3 min-w-0 justify-self-start w-full">

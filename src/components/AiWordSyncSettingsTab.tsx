@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -7,7 +7,9 @@ import {
   Cpu,
   Download,
   HardDrive,
+  ListMusic,
   Loader2,
+  PauseCircle,
   RefreshCw,
   Square,
   Trash2,
@@ -15,9 +17,11 @@ import {
   Zap,
 } from 'lucide-react';
 import { useLyricSyncStore } from '../stores/useLyricSyncStore';
+import { usePlayerStore } from '../stores/usePlayerStore';
+import { usePlaylistStore } from '../stores/usePlaylistStore';
 import { useUIStore } from '../stores/useUIStore';
 import { formatBytes } from '../utils/format';
-import type { LyricSyncMode } from '../audio/lyricSyncTypes';
+import { formatGpuOwnerLabel, type LyricSyncMode } from '../audio/lyricSyncTypes';
 
 const ALIGNMENT_MODES: Array<{
   mode: LyricSyncMode;
@@ -71,8 +75,10 @@ export const AiWordSyncSettingsTab: React.FC = () => {
   const loadingEnv = useLyricSyncStore((s) => s.loadingEnv);
   const setupProgress = useLyricSyncStore((s) => s.setupProgress);
   const setupLogs = useLyricSyncStore((s) => s.setupLogs);
+  const batchState = useLyricSyncStore((s) => s.batchState);
 
   const refreshEnvironment = useLyricSyncStore((s) => s.refreshEnvironment);
+  const refreshBatchStatus = useLyricSyncStore((s) => s.refreshBatchStatus);
   const updateSettings = useLyricSyncStore((s) => s.updateSettings);
   const installEngine = useLyricSyncStore((s) => s.installEngine);
   const downloadModel = useLyricSyncStore((s) => s.downloadModel);
@@ -82,13 +88,41 @@ export const AiWordSyncSettingsTab: React.FC = () => {
   const cancelJob = useLyricSyncStore((s) => s.cancelJob);
   const clearCache = useLyricSyncStore((s) => s.clearCache);
   const unloadWorker = useLyricSyncStore((s) => s.unloadWorker);
+  const enqueueBatchAlignment = useLyricSyncStore((s) => s.enqueueBatchAlignment);
+  const cancelBatchAlignment = useLyricSyncStore((s) => s.cancelBatchAlignment);
+  const clearCompletedBatch = useLyricSyncStore((s) => s.clearCompletedBatch);
+  const queueIds = usePlayerStore((s) => s.queueIds);
+  const playlists = usePlaylistStore((s) => s.playlists);
   const pushToast = useUIStore((s) => s.pushToast);
 
   const [logsOpen, setLogsOpen] = useState(false);
+  const [batchSource, setBatchSource] = useState<string>('queue');
+  const [batchForce, setBatchForce] = useState(false);
+
+  const selectedBatchTarget = useMemo(() => {
+    if (batchSource === 'queue') {
+      return {
+        label: `Current Queue (${queueIds.length})`,
+        trackIds: queueIds,
+      };
+    }
+    const pl = playlists.find((p) => p.id === batchSource);
+    if (!pl) {
+      return {
+        label: `Current Queue (${queueIds.length})`,
+        trackIds: queueIds,
+      };
+    }
+    return {
+      label: `Playlist: ${pl.name}`,
+      trackIds: pl.trackIds,
+    };
+  }, [batchSource, queueIds, playlists]);
 
   useEffect(() => {
     void refreshEnvironment();
-  }, [refreshEnvironment]);
+    void refreshBatchStatus();
+  }, [refreshEnvironment, refreshBatchStatus]);
 
   const busy =
     setupProgress?.status === 'installing' ||
@@ -467,6 +501,166 @@ export const AiWordSyncSettingsTab: React.FC = () => {
             Auto Audio Source: <span className="text-white/90">vocals_dry → vocals → bandpass_mix</span>
           </div>
         </div>
+      </div>
+
+      {/* Batch Queue / Playlist Alignment */}
+      <div className="rounded-2xl p-5 bg-white/[0.03] border border-white/[0.08] space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ListMusic size={14} className="text-[var(--accent)]" />
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-white/75">
+              Batch Queue / Playlist Alignment
+            </h3>
+          </div>
+          <span className="text-[10.5px] font-mono text-white/45">
+            Warm Worker · Skips Cached · Auto-Yields GPU
+          </span>
+        </div>
+
+        <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+          Pre-align an entire playback queue or playlist sequentially on the warm local worker.
+          Already-cached tracks for the active model &amp; mode are skipped automatically, and your{' '}
+          <span className="font-mono text-white/75">.lrc</span> files on disk are never modified.
+        </p>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <select
+            value={batchSource}
+            onChange={(e) => setBatchSource(e.target.value)}
+            className="flex-1 min-w-[200px] px-3 py-2 rounded-xl bg-black/30 border border-white/10 text-xs text-white outline-none focus:border-[var(--accent)]"
+            aria-label="Select queue or playlist to batch align"
+          >
+            <option value="queue" className="bg-[#111319] text-white">
+              Current Queue ({queueIds.length} tracks)
+            </option>
+            {playlists.map((pl) => (
+              <option key={pl.id} value={pl.id} className="bg-[#111319] text-white">
+                Playlist: {pl.name} ({pl.trackIds.length} tracks)
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            disabled={
+              busy ||
+              !env?.ready ||
+              selectedBatchTarget.trackIds.length === 0
+            }
+            onClick={async () => {
+              const res = await enqueueBatchAlignment(selectedBatchTarget.trackIds, {
+                force: batchForce,
+                label: selectedBatchTarget.label,
+              });
+              if (res.ok) {
+                pushToast(
+                  'Batch AI Word-Sync Started',
+                  `${res.enqueued} track${res.enqueued === 1 ? '' : 's'} queued (${selectedBatchTarget.label}).`,
+                  'success'
+                );
+              } else {
+                pushToast('Batch Alignment', res.error || 'Could not start batch queue.', 'error');
+              }
+            }}
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition disabled:opacity-40 cursor-pointer"
+            style={{ background: 'var(--accent)', color: '#0a0b0f' }}
+          >
+            <Wand2 size={13} />
+            <span>
+              {batchState.active ? 'Append to Queue' : 'Align Queue / Playlist'}
+            </span>
+          </button>
+
+          {batchState.active && (
+            <button
+              type="button"
+              onClick={async () => {
+                await cancelBatchAlignment();
+                pushToast('Batch Queue Cancelled', 'Remaining tracks were stopped.', 'info');
+              }}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/30 text-xs font-semibold text-rose-200 transition cursor-pointer"
+            >
+              <Square size={11} />
+              <span>Cancel Queue</span>
+            </button>
+          )}
+        </div>
+
+        <label className="inline-flex items-center gap-2 text-[11px] text-white/65 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={batchForce}
+            onChange={(e) => setBatchForce(e.target.checked)}
+            className="rounded border-white/20 bg-black/40 accent-[var(--accent)]"
+          />
+          <span>Force re-align tracks that already have cached AI timings</span>
+        </label>
+
+        {(batchState.active || batchState.total > 0) && (
+          <div className="rounded-xl bg-black/30 border border-white/[0.08] p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                {batchState.pausedForGpu ? (
+                  <PauseCircle size={14} className="text-amber-300 shrink-0" />
+                ) : batchState.active ? (
+                  <Loader2 size={14} className="animate-spin text-[var(--accent)] shrink-0" />
+                ) : (
+                  <Check size={14} className="text-emerald-300 shrink-0" />
+                )}
+                <span className="font-semibold text-white truncate">
+                  {batchState.pausedForGpu
+                    ? `Paused — Waiting for ${formatGpuOwnerLabel(batchState.gpuOwner)}`
+                    : batchState.active && batchState.currentTrackTitle
+                      ? `Aligning: ${batchState.currentTrackTitle}`
+                      : batchState.label || 'Batch Alignment Finished'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0 font-mono text-[11px]">
+                <span className="text-white/85 font-semibold">
+                  {batchState.completed} / {batchState.total}
+                </span>
+                {batchState.skippedCached > 0 && (
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px]">
+                    {batchState.skippedCached} cached
+                  </span>
+                )}
+                {batchState.failed > 0 && (
+                  <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 text-[10px]">
+                    {batchState.failed} failed
+                  </span>
+                )}
+                {!batchState.active && (
+                  <button
+                    type="button"
+                    onClick={() => void clearCompletedBatch()}
+                    className="px-2 py-0.5 rounded bg-white/[0.08] hover:bg-white/[0.15] text-white/75 text-[10px] transition"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="h-2 rounded-full bg-white/[0.08] overflow-hidden">
+              <div
+                className="h-full rounded-full transition-all duration-300"
+                style={{
+                  width: `${
+                    batchState.total > 0
+                      ? Math.max(
+                          batchState.active ? 3 : 0,
+                          Math.min(100, Math.round((batchState.completed / batchState.total) * 100))
+                        )
+                      : 0
+                  }%`,
+                  background: batchState.pausedForGpu
+                    ? '#f59e0b'
+                    : 'linear-gradient(90deg, var(--accent), var(--accent-secondary))',
+                }}
+              />
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Verified Model Registry */}

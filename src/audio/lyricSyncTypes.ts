@@ -158,12 +158,99 @@ export interface WordSyncEnvironmentStatus {
   error: string | null;
 }
 
+export type WordSyncGpuLockOwner = 'ai-stems' | 'word-sync' | 'video-export';
+
+export type TrackAlignmentStatus =
+  | 'idle'
+  | 'queued'
+  | 'aligning'
+  | 'cached'
+  | 'ready'
+  | 'error'
+  | 'fallback';
+
+export interface TrackAlignmentKeyParts {
+  trackId: string;
+  audioSource?: LyricAudioSource | 'auto';
+  modelId: string;
+  alignmentMode: LyricSyncMode;
+  lrcHash: string;
+}
+
+export interface TrackAlignmentState {
+  trackId: string;
+  status: TrackAlignmentStatus;
+  cacheKey: string | null;
+  percent: number;
+  stageLabel: string | null;
+  error: string | null;
+  reason: string | null;
+  audioSource?: LyricAudioSource;
+  modelId?: string;
+  mode?: LyricSyncMode;
+  waitingForGpuOwner?: WordSyncGpuLockOwner | null;
+  fromCache?: boolean;
+  updatedAt: number;
+}
+
+export type BatchAlignmentItemStatus =
+  | 'pending'
+  | 'queued'
+  | 'aligning'
+  | 'done'
+  | 'cached'
+  | 'skipped'
+  | 'error'
+  | 'cancelled';
+
+export interface BatchAlignmentItem {
+  trackId: string;
+  title: string;
+  status: BatchAlignmentItemStatus;
+  percent: number;
+  error?: string | null;
+  audioSource?: LyricAudioSource;
+}
+
+export interface BatchAlignmentState {
+  active: boolean;
+  pausedForGpu: boolean;
+  gpuOwner: WordSyncGpuLockOwner | null;
+  label: string;
+  total: number;
+  completed: number;
+  skippedCached: number;
+  failed: number;
+  currentTrackId: string | null;
+  currentTrackTitle: string | null;
+  items: BatchAlignmentItem[];
+  startedAt: number | null;
+  finishedAt: number | null;
+}
+
+export const EMPTY_BATCH_ALIGNMENT_STATE: BatchAlignmentState = {
+  active: false,
+  pausedForGpu: false,
+  gpuOwner: null,
+  label: '',
+  total: 0,
+  completed: 0,
+  skippedCached: 0,
+  failed: 0,
+  currentTrackId: null,
+  currentTrackTitle: null,
+  items: [],
+  startedAt: null,
+  finishedAt: null,
+};
+
 export interface WordSyncProgressEvent {
-  kind: 'setup' | 'download' | 'align';
-  status: WordSyncSetupStatus | 'aligning' | 'done';
+  kind: 'setup' | 'download' | 'align' | 'batch';
+  status: WordSyncSetupStatus | 'queued' | 'aligning' | 'done';
   jobId?: string;
   trackId?: string;
   modelId?: string;
+  mode?: LyricSyncMode;
   stageIndex?: number;
   stageTotal?: number;
   stageLabel?: string;
@@ -180,6 +267,8 @@ export interface WordSyncProgressEvent {
   windowLines?: AlignedLine[];
   cacheEntry?: LyricSyncCacheEntry;
   audioSource?: LyricAudioSource;
+  gpuLockOwner?: WordSyncGpuLockOwner | null;
+  batchState?: BatchAlignmentState;
 }
 
 export function sanitizeAiWordSyncSettings(raw: unknown): AiWordSyncSettings {
@@ -360,4 +449,224 @@ export function buildLyricSyncCacheFilename(trackId: string, lrcHash: string): s
   const safeId = sanitizeSafeTrackId(trackId);
   const safeHash = String(lrcHash || '').replace(/[^a-f0-9]/gi, '').toLowerCase().slice(0, 12) || '000000000000';
   return `${safeId}-${safeHash}.json`;
+}
+
+export function buildAlignmentCacheKey(parts: TrackAlignmentKeyParts): string {
+  const safeId = sanitizeSafeTrackId(parts.trackId);
+  const src = parts.audioSource ?? 'auto';
+  const model = String(parts.modelId || DEFAULT_WORD_SYNC_MODEL_ID).trim();
+  const mode = parts.alignmentMode || 'balanced';
+  const hash = String(parts.lrcHash || '').replace(/[^a-f0-9]/gi, '').toLowerCase().slice(0, 12) || 'none';
+  return `${safeId}|${src}|${model}|${mode}|${hash}`;
+}
+
+export function formatWordSyncModelShortName(modelId?: string | null): string {
+  if (!modelId) return 'MMS-300M';
+  if (modelId.toLowerCase().includes('mms-300m')) return 'MMS-300M';
+  return modelId.length > 18 ? `${modelId.slice(0, 16)}…` : modelId;
+}
+
+export function formatAudioSourceShortName(src?: LyricAudioSource | null): string {
+  if (src === 'vocals_dry') return 'vocals_dry';
+  if (src === 'vocals') return 'vocals';
+  if (src === 'bandpass_mix') return 'mix';
+  return 'mix';
+}
+
+export function formatAlignmentModeLabel(mode?: LyricSyncMode | null): string {
+  if (mode === 'fast') return 'Fast';
+  if (mode === 'precision') return 'Precision';
+  return 'Balanced';
+}
+
+export function formatGpuOwnerLabel(owner?: WordSyncGpuLockOwner | null): string {
+  if (owner === 'ai-stems') return 'AI Stems';
+  if (owner === 'video-export') return 'MP4 Export';
+  if (owner === 'word-sync') return 'AI Word-Sync';
+  return 'GPU task';
+}
+
+export interface KaraokeSyncDisplayInput {
+  trackId: string | null;
+  effectiveSyncMode: LyricSyncDefaultMode;
+  hasLyrics: boolean;
+  hasSyncedLyrics: boolean;
+  hasNativeWordSync: boolean;
+  engineReady: boolean;
+  aiActive: boolean;
+  aiFromCache: boolean;
+  cacheEntry?: Pick<LyricSyncCacheEntry, 'modelId' | 'mode' | 'audioSource' | 'avgConfidence'> | null;
+  trackState?: TrackAlignmentState | null;
+  batchItem?: BatchAlignmentItem | null;
+  batchPausedForGpu?: boolean;
+  batchGpuOwner?: WordSyncGpuLockOwner | null;
+}
+
+export interface KaraokeSyncDisplayStatus {
+  headerLabel: string;
+  headerDetail: string | null;
+  pillLabel: string;
+  pillTone: 'active' | 'working' | 'queued' | 'fallback' | 'off';
+  tooltip: string;
+  showRetry: boolean;
+  isSpinning: boolean;
+}
+
+/**
+ * Pure, leak-proof status resolver for Fullscreen Karaoke top-left header badge
+ * and live AI Word-Sync status pill. Strictly validates `trackState.trackId === trackId`
+ * so switching tracks mid-alignment never leaks the previous track's badge.
+ */
+export function resolveKaraokeSyncDisplayStatus(
+  input: KaraokeSyncDisplayInput
+): KaraokeSyncDisplayStatus {
+  const {
+    trackId,
+    effectiveSyncMode,
+    hasLyrics,
+    hasSyncedLyrics,
+    hasNativeWordSync,
+    engineReady,
+    aiActive,
+    aiFromCache,
+    cacheEntry,
+    batchPausedForGpu,
+    batchGpuOwner,
+  } = input;
+
+  // Guard against cross-track status leakage
+  const trackState =
+    input.trackState && trackId && input.trackState.trackId === trackId ? input.trackState : null;
+  const batchItem =
+    input.batchItem && trackId && input.batchItem.trackId === trackId ? input.batchItem : null;
+
+  const fallbackHeaderLabel = hasNativeWordSync
+    ? 'Native Word-Sync'
+    : hasSyncedLyrics
+      ? 'Standard LRC'
+      : hasLyrics
+        ? 'Lyrics Ready'
+        : 'No Lyrics';
+
+  if (effectiveSyncMode !== 'ai') {
+    return {
+      headerLabel: fallbackHeaderLabel,
+      headerDetail: hasNativeWordSync
+        ? 'Native <mm:ss.xx> timestamps'
+        : hasSyncedLyrics
+          ? 'Syllable-Paced Clock'
+          : null,
+      pillLabel: 'Off (Standard LRC)',
+      pillTone: 'off',
+      tooltip: 'Standard LRC timing active. Switch to AI Word for local CTC word alignment.',
+      showRetry: false,
+      isSpinning: false,
+    };
+  }
+
+  if (aiActive) {
+    const modelShort = formatWordSyncModelShortName(cacheEntry?.modelId ?? trackState?.modelId);
+    const modeLabel = formatAlignmentModeLabel(cacheEntry?.mode ?? trackState?.mode);
+    const srcLabel = formatAudioSourceShortName(cacheEntry?.audioSource ?? trackState?.audioSource);
+    const detail = `${modelShort} • ${modeLabel} • ${srcLabel}`;
+    const isCached = aiFromCache || trackState?.status === 'cached';
+    const isStillStreaming = trackState?.status === 'aligning';
+    const confPct =
+      cacheEntry && Number.isFinite(cacheEntry.avgConfidence) && cacheEntry.avgConfidence > 0
+        ? ` (${Math.round(cacheEntry.avgConfidence * 100)}% conf)`
+        : '';
+
+    return {
+      headerLabel: 'AI Word-Sync',
+      headerDetail: detail,
+      pillLabel: isStillStreaming
+        ? `Aligning… ${Math.max(1, Math.min(99, Math.round(trackState?.percent ?? 0)))}%`
+        : isCached
+          ? 'AI Active (Cached)'
+          : 'AI Active',
+      pillTone: isStillStreaming ? 'working' : 'active',
+      tooltip: isStillStreaming
+        ? `AI Word-Sync active (streaming remaining windows) — ${detail}`
+        : `AI Word-Sync active — ${detail}${confPct}`,
+      showRetry: false,
+      isSpinning: isStillStreaming,
+    };
+  }
+
+  if (trackState?.status === 'aligning' || batchItem?.status === 'aligning') {
+    const pct = Math.round(trackState?.percent ?? batchItem?.percent ?? 0);
+    return {
+      headerLabel: fallbackHeaderLabel,
+      headerDetail: trackState?.stageLabel || 'Aligning words…',
+      pillLabel: pct > 0 ? `Aligning… ${Math.min(99, pct)}%` : 'Aligning…',
+      pillTone: 'working',
+      tooltip: trackState?.stageLabel || 'Running local AI forced word alignment…',
+      showRetry: false,
+      isSpinning: true,
+    };
+  }
+
+  if (
+    trackState?.status === 'queued' ||
+    batchItem?.status === 'queued' ||
+    batchItem?.status === 'pending'
+  ) {
+    const gpuOwner = trackState?.waitingForGpuOwner ?? (batchPausedForGpu ? batchGpuOwner : null);
+    const waitingGpu = Boolean(gpuOwner || batchPausedForGpu);
+    return {
+      headerLabel: fallbackHeaderLabel,
+      headerDetail: waitingGpu
+        ? `Waiting for ${formatGpuOwnerLabel(gpuOwner)} to release GPU`
+        : 'Queued in AI Word-Sync batch',
+      pillLabel: waitingGpu ? 'Queued (Waiting for GPU)' : 'Queued',
+      pillTone: 'queued',
+      tooltip: waitingGpu
+        ? `Queued — will start automatically once ${formatGpuOwnerLabel(gpuOwner)} finishes.`
+        : 'Queued for local AI Word-Sync alignment.',
+      showRetry: false,
+      isSpinning: false,
+    };
+  }
+
+  if (trackState?.status === 'error') {
+    const errReason = trackState.error || 'AI alignment failed.';
+    return {
+      headerLabel: fallbackHeaderLabel,
+      headerDetail: 'Fallback: Standard LRC',
+      pillLabel: 'Fallback: Standard LRC',
+      pillTone: 'fallback',
+      tooltip: `AI Word-Sync failed: ${errReason} Click Retry to try again.`,
+      showRetry: hasSyncedLyrics && engineReady,
+      isSpinning: false,
+    };
+  }
+
+  if (trackState?.status === 'fallback' || !hasSyncedLyrics || !engineReady) {
+    const reason =
+      trackState?.reason ||
+      (!engineReady
+        ? 'AI Word-Sync engine/model is not installed yet.'
+        : !hasSyncedLyrics
+          ? 'Track needs line-synced .LRC lyrics for AI alignment.'
+          : 'Using Standard LRC fallback.');
+    return {
+      headerLabel: fallbackHeaderLabel,
+      headerDetail: 'Fallback: Standard LRC',
+      pillLabel: 'Fallback: Standard LRC',
+      pillTone: 'fallback',
+      tooltip: reason,
+      showRetry: hasSyncedLyrics && engineReady,
+      isSpinning: false,
+    };
+  }
+
+  return {
+    headerLabel: fallbackHeaderLabel,
+    headerDetail: 'Starting AI Word-Sync…',
+    pillLabel: 'Aligning…',
+    pillTone: 'working',
+    tooltip: 'Preparing local AI Word-Sync alignment…',
+    showRetry: false,
+    isSpinning: true,
+  };
 }

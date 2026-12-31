@@ -1150,8 +1150,20 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('lyricsSync:clearCache', () => lyricSyncService.clearCache());
 
-  ipcMain.handle('lyricsSync:getCached', (_e, trackId: string, lrcHash?: string) =>
-    lyricSyncService.getCached(String(trackId || ''), typeof lrcHash === 'string' ? lrcHash : undefined)
+  ipcMain.handle(
+    'lyricsSync:getCached',
+    (
+      _e,
+      trackId: string,
+      lrcHash?: string,
+      filter?: { modelId?: string; mode?: LyricSyncMode }
+    ) =>
+      lyricSyncService.getCached(
+        String(trackId || ''),
+        typeof lrcHash === 'string' ? lrcHash : undefined,
+        undefined,
+        filter
+      )
   );
 
   ipcMain.handle(
@@ -1181,6 +1193,34 @@ function registerIpcHandlers(): void {
   ipcMain.handle('lyricsSync:cancelAlign', () => lyricSyncService.cancelAlign());
 
   ipcMain.handle('lyricsSync:unloadWorker', () => lyricSyncService.unloadWorker());
+
+  ipcMain.handle(
+    'lyricsSync:enqueueBatch',
+    (
+      _e,
+      payload: {
+        trackIds: string[];
+        mode?: LyricSyncMode;
+        force?: boolean;
+        idleVramUnloadSec?: 0 | 90 | 300;
+        label?: string;
+      }
+    ) =>
+      lyricSyncService.enqueueBatchAlignment({
+        trackIds: Array.isArray(payload?.trackIds) ? payload.trackIds.map(String) : [],
+        mode: payload?.mode,
+        force: Boolean(payload?.force),
+        idleVramUnloadSec: payload?.idleVramUnloadSec,
+        label: typeof payload?.label === 'string' ? payload.label : undefined,
+        onProgress: forwardSyncProgress,
+      })
+  );
+
+  ipcMain.handle('lyricsSync:cancelBatch', () => lyricSyncService.cancelBatchAlignment());
+
+  ipcMain.handle('lyricsSync:clearCompletedBatch', () => lyricSyncService.clearCompletedBatch());
+
+  ipcMain.handle('lyricsSync:getBatchStatus', () => lyricSyncService.getBatchStatus());
 
   // Clip Maker — shared main-process cover resolver & palette quantizer
   async function resolveClipCoverAsset(payload: ClipCoverResolvePayload): Promise<ClipCoverResolveResult> {

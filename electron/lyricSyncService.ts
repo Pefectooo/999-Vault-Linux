@@ -15,10 +15,14 @@ import {
   type RawWindowPayload,
 } from '../src/audio/lyricSyncPostprocess.js';
 import {
+  buildAlignmentCacheKey,
   buildLyricSyncCacheFilename,
   computeBaseLrcHash,
+  EMPTY_BATCH_ALIGNMENT_STATE,
   LYRIC_SYNC_CACHE_VERSION,
   type AlignedLine,
+  type BatchAlignmentItem,
+  type BatchAlignmentState,
   type LyricAudioSource,
   type LyricSyncCacheEntry,
   type LyricSyncMode,
@@ -26,7 +30,13 @@ import {
 } from '../src/audio/lyricSyncTypes.js';
 import { parseLrc } from '../src/utils/lrcParser.js';
 import { aiStemsManager } from './aiStems.js';
-import { isGpuBusy, releaseGpuLock, tryAcquireGpuLock } from './gpuLock.js';
+import {
+  getGpuLockOwner,
+  isGpuBusy,
+  releaseGpuLock,
+  subscribeGpuLockChange,
+  tryAcquireGpuLock,
+} from './gpuLock.js';
 import {
   assertContainedInRoot,
   getModelSpecById,
@@ -46,6 +56,8 @@ export interface AlignTrackRequest {
   isPreCache?: boolean;
   idleVramUnloadSec?: 0 | 90 | 300;
   onProgress?: (ev: WordSyncProgressEvent) => void;
+  /** Internal flag used by batch runner to keep warm worker alive between tracks. */
+  _suppressIdleUnload?: boolean;
 }
 
 export interface AlignTrackResult {
@@ -55,6 +67,30 @@ export interface AlignTrackResult {
   fromCache?: boolean;
   canUpgradeToDryVocals?: boolean;
   entry?: LyricSyncCacheEntry;
+  error?: string;
+}
+
+export interface ResolvedTrackInput {
+  track: AudioTrack;
+  rawLrc: string;
+  audioPath: string;
+  audioSource: LyricAudioSource;
+  vocabJson?: Record<string, number> | null;
+}
+
+export interface BatchAlignRequest {
+  trackIds: string[];
+  mode?: LyricSyncMode;
+  force?: boolean;
+  idleVramUnloadSec?: 0 | 90 | 300;
+  label?: string;
+  onProgress?: (ev: WordSyncProgressEvent) => void;
+}
+
+export interface BatchAlignEnqueueResult {
+  ok: boolean;
+  enqueued: number;
+  batchState: BatchAlignmentState;
   error?: string;
 }
 
@@ -169,6 +205,22 @@ export async function readCacheEntry(
   }
 }
 
+interface ActiveFlight {
+  key: string;
+  requestId: string;
+  trackId: string;
+  promise: Promise<AlignTrackResult>;
+  progressListeners: Set<(ev: WordSyncProgressEvent) => void>;
+  cancel: () => void;
+}
+
+function cloneBatchState(state: BatchAlignmentState): BatchAlignmentState {
+  return {
+    ...state,
+    items: state.items.map((item) => ({ ...item })),
+  };
+}
+
 export class LyricSyncService {
   private worker: ChildProcess | null = null;
   private workerKey: string | null = null;
@@ -177,7 +229,22 @@ export class LyricSyncService {
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private activeRequestId: string | null = null;
   private activeListener: ((msg: WorkerMessage) => void) | null = null;
+  private activeFlight: ActiveFlight | null = null;
+  private pendingGpuWaitCancel: (() => void) | null = null;
   private lastEmitAt = 0;
+
+  // Sequential batch queue controller state
+  private batchState: BatchAlignmentState = cloneBatchState(EMPTY_BATCH_ALIGNMENT_STATE);
+  private batchRunning = false;
+  private batchCancelRequested = false;
+  private batchGpuWaitCancel: (() => void) | null = null;
+  private batchMode: LyricSyncMode = 'balanced';
+  private batchForce = false;
+  private batchIdleSec: 0 | 90 | 300 = 90;
+  private batchProgressListeners = new Set<(ev: WordSyncProgressEvent) => void>();
+  private batchPathsOverride?: WordSyncPaths;
+  private batchResolveOverride?: (trackId: string) => Promise<ResolvedTrackInput | null>;
+  private batchRunnerPromise: Promise<void> | null = null;
 
   private customSpawner:
     | ((args: string[], env: NodeJS.ProcessEnv) => ChildProcess)
@@ -232,23 +299,33 @@ export class LyricSyncService {
   }
 
   public cancelAlign(): boolean {
-    const reqId = this.activeRequestId;
-    if (!reqId) return false;
-    this.activeRequestId = null;
-    if (this.worker && this.worker.stdin && !this.worker.stdin.destroyed) {
-      try {
-        this.worker.stdin.write(JSON.stringify({ cmd: 'cancel', requestId: reqId }) + '\n');
-      } catch {
-        // ignore
-      }
+    let didCancel = false;
+    if (this.pendingGpuWaitCancel) {
+      const cancelWait = this.pendingGpuWaitCancel;
+      this.pendingGpuWaitCancel = null;
+      cancelWait();
+      didCancel = true;
     }
-    const listener = this.activeListener;
-    this.activeListener = null;
-    listener?.({ type: 'cancelled', requestId: reqId });
-    return true;
+    const reqId = this.activeRequestId;
+    if (reqId) {
+      didCancel = true;
+      this.activeRequestId = null;
+      if (this.worker && this.worker.stdin && !this.worker.stdin.destroyed) {
+        try {
+          this.worker.stdin.write(JSON.stringify({ cmd: 'cancel', requestId: reqId }) + '\n');
+        } catch {
+          // ignore
+        }
+      }
+      const listener = this.activeListener;
+      this.activeListener = null;
+      listener?.({ type: 'cancelled', requestId: reqId });
+    }
+    return didCancel;
   }
 
   public shutdownAll(): void {
+    this.cancelBatchAlignment();
     this.cancelAlign();
     this.unloadWorker();
     lyricSyncInstaller.cancelActiveJob();
@@ -273,21 +350,449 @@ export class LyricSyncService {
   public async getCached(
     trackId: string,
     lrcHash?: string,
-    pathsOverride?: WordSyncPaths
+    pathsOverride?: WordSyncPaths,
+    filter?: { modelId?: string; mode?: LyricSyncMode }
   ): Promise<LyricSyncCacheEntry | null> {
     const paths = pathsOverride ?? getWordSyncPaths();
+    let entry: LyricSyncCacheEntry | null = null;
     if (lrcHash) {
-      return readCacheEntry(paths.cacheDir, trackId, lrcHash);
+      entry = await readCacheEntry(paths.cacheDir, trackId, lrcHash);
+    } else {
+      const lib = await readJsonStore<{ tracks?: AudioTrack[] }>('library', {});
+      const track = (lib.tracks ?? []).find((t) => t.id === trackId);
+      if (!track) return null;
+      const lrc = await readLyricsFile(track.id, track.lrcPath);
+      if (!lrc?.content) return null;
+      const parsed = parseLrc(lrc.content, lrc.source);
+      if (!parsed.lines.length) return null;
+      const hash = computeBaseLrcHash(parsed.lines);
+      entry = await readCacheEntry(paths.cacheDir, track.id, hash);
     }
-    const lib = await readJsonStore<{ tracks?: AudioTrack[] }>('library', {});
-    const track = (lib.tracks ?? []).find((t) => t.id === trackId);
-    if (!track) return null;
-    const lrc = await readLyricsFile(track.id, track.lrcPath);
-    if (!lrc?.content) return null;
-    const parsed = parseLrc(lrc.content, lrc.source);
-    if (!parsed.lines.length) return null;
-    const hash = computeBaseLrcHash(parsed.lines);
-    return readCacheEntry(paths.cacheDir, track.id, hash);
+    if (!entry) return null;
+    if (filter?.modelId && entry.modelId !== filter.modelId) return null;
+    if (filter?.mode && entry.mode !== filter.mode) return null;
+    return entry;
+  }
+
+  private waitForGpuAvailable(registerCancel: (fn: (() => void) | null) => void): Promise<boolean> {
+    if (!isGpuBusy()) {
+      return Promise.resolve(true);
+    }
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (acquired: boolean) => {
+        if (settled) return;
+        settled = true;
+        unsub();
+        registerCancel(null);
+        resolve(acquired);
+      };
+      const unsub = subscribeGpuLockChange((owner) => {
+        if (owner === null) {
+          finish(true);
+        }
+      });
+      registerCancel(() => finish(false));
+      // Handle race where lock was released between check and subscribe
+      if (!isGpuBusy()) {
+        finish(true);
+      }
+    });
+  }
+
+  private emitBatchProgress(): void {
+    const snapshot = cloneBatchState(this.batchState);
+    const pct =
+      snapshot.total > 0
+        ? Math.min(100, Math.round((snapshot.completed / snapshot.total) * 100))
+        : 100;
+    const ev: WordSyncProgressEvent = {
+      kind: 'batch',
+      status: snapshot.active
+        ? snapshot.pausedForGpu
+          ? 'queued'
+          : 'aligning'
+        : 'done',
+      trackId: snapshot.currentTrackId ?? undefined,
+      percent: pct,
+      stageLabel: snapshot.pausedForGpu
+        ? 'Batch paused — waiting for GPU…'
+        : snapshot.active && snapshot.currentTrackTitle
+          ? `Aligning ${snapshot.completed + 1}/${snapshot.total}: ${snapshot.currentTrackTitle}`
+          : `Batch complete (${snapshot.completed}/${snapshot.total})`,
+      gpuLockOwner: snapshot.gpuOwner,
+      batchState: snapshot,
+    };
+    for (const cb of Array.from(this.batchProgressListeners)) {
+      try {
+        cb(ev);
+      } catch {
+        // ignore listener failure
+      }
+    }
+  }
+
+  public getBatchStatus(): BatchAlignmentState {
+    return cloneBatchState(this.batchState);
+  }
+
+  public cancelBatchAlignment(): boolean {
+    if (!this.batchRunning && !this.batchState.active) {
+      return false;
+    }
+    this.batchCancelRequested = true;
+    if (this.batchGpuWaitCancel) {
+      const wake = this.batchGpuWaitCancel;
+      this.batchGpuWaitCancel = null;
+      wake();
+    }
+    // Cancel active worker alignment if it belongs to the current batch item
+    if (
+      this.batchState.currentTrackId &&
+      this.activeFlight?.trackId === this.batchState.currentTrackId
+    ) {
+      this.cancelAlign();
+    }
+    for (const item of this.batchState.items) {
+      if (item.status === 'pending' || item.status === 'queued' || item.status === 'aligning') {
+        item.status = 'cancelled';
+      }
+    }
+    this.batchState.active = false;
+    this.batchState.pausedForGpu = false;
+    this.batchState.gpuOwner = null;
+    this.batchState.currentTrackId = null;
+    this.batchState.currentTrackTitle = null;
+    this.batchState.finishedAt = Date.now();
+    this.emitBatchProgress();
+    return true;
+  }
+
+  public clearCompletedBatch(): BatchAlignmentState {
+    if (this.batchRunning || this.batchState.active) {
+      this.batchState.items = this.batchState.items.filter(
+        (i) => i.status === 'pending' || i.status === 'queued' || i.status === 'aligning'
+      );
+    } else {
+      this.batchState = cloneBatchState(EMPTY_BATCH_ALIGNMENT_STATE);
+    }
+    this.emitBatchProgress();
+    return cloneBatchState(this.batchState);
+  }
+
+  public async enqueueBatchAlignment(
+    req: BatchAlignRequest,
+    opts?: {
+      pathsOverride?: WordSyncPaths;
+      resolveTrackOverride?: (trackId: string) => Promise<ResolvedTrackInput | null>;
+    }
+  ): Promise<BatchAlignEnqueueResult> {
+    if (req.onProgress) {
+      this.batchProgressListeners.add(req.onProgress);
+    }
+    const rawIds = Array.isArray(req.trackIds) ? req.trackIds : [];
+    const uniqueIds: string[] = [];
+    const seen = new Set<string>();
+    for (const rawId of rawIds) {
+      const id = String(rawId || '').trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      uniqueIds.push(id);
+    }
+    if (uniqueIds.length === 0) {
+      return {
+        ok: false,
+        enqueued: 0,
+        batchState: cloneBatchState(this.batchState),
+        error: 'No tracks selected for batch alignment.',
+      };
+    }
+
+    // Resolve friendly titles up front (from override or local library)
+    const titleById = new Map<string, string>();
+    if (!opts?.resolveTrackOverride) {
+      const lib = await readJsonStore<{ tracks?: AudioTrack[] }>('library', {}).catch(() => ({
+        tracks: [],
+      }));
+      for (const t of lib.tracks ?? []) {
+        titleById.set(t.id, t.title || t.fileName || t.id);
+      }
+    } else {
+      for (const id of uniqueIds) {
+        const resolved = await opts.resolveTrackOverride(id).catch(() => null);
+        if (resolved?.track?.title) {
+          titleById.set(id, resolved.track.title);
+        }
+      }
+    }
+
+    this.batchMode = req.mode ?? 'balanced';
+    this.batchForce = Boolean(req.force);
+    this.batchIdleSec = req.idleVramUnloadSec ?? 90;
+    this.batchPathsOverride = opts?.pathsOverride;
+    this.batchResolveOverride = opts?.resolveTrackOverride;
+
+    let added = 0;
+    if (this.batchRunning && this.batchState.active) {
+      const existingIds = new Set(this.batchState.items.map((i) => i.trackId));
+      for (const id of uniqueIds) {
+        if (existingIds.has(id)) continue;
+        this.batchState.items.push({
+          trackId: id,
+          title: titleById.get(id) ?? id,
+          status: 'pending',
+          percent: 0,
+        });
+        added += 1;
+      }
+      this.batchState.total = this.batchState.items.length;
+      if (req.label) this.batchState.label = req.label;
+      this.emitBatchProgress();
+    } else {
+      const items: BatchAlignmentItem[] = uniqueIds.map((id) => ({
+        trackId: id,
+        title: titleById.get(id) ?? id,
+        status: 'pending',
+        percent: 0,
+      }));
+      added = items.length;
+      this.batchCancelRequested = false;
+      this.batchState = {
+        active: true,
+        pausedForGpu: false,
+        gpuOwner: null,
+        label: req.label || `Queue (${items.length} tracks)`,
+        total: items.length,
+        completed: 0,
+        skippedCached: 0,
+        failed: 0,
+        currentTrackId: null,
+        currentTrackTitle: null,
+        items,
+        startedAt: Date.now(),
+        finishedAt: null,
+      };
+      this.emitBatchProgress();
+      this.batchRunnerPromise = this.runBatchLoop();
+    }
+
+    return {
+      ok: true,
+      enqueued: added,
+      batchState: cloneBatchState(this.batchState),
+    };
+  }
+
+  /** Wait for an active batch runner to finish (helpful in unit tests). */
+  public async waitForBatchIdle(): Promise<void> {
+    if (this.batchRunnerPromise) {
+      await this.batchRunnerPromise;
+    }
+  }
+
+  private async runBatchLoop(): Promise<void> {
+    if (this.batchRunning) return;
+    this.batchRunning = true;
+    const paths = this.batchPathsOverride ?? getWordSyncPaths();
+    const modelId = lyricSyncInstaller.getActiveModelId();
+    const forwardItemProgress = (ev: WordSyncProgressEvent) => {
+      for (const cb of Array.from(this.batchProgressListeners)) {
+        try {
+          cb(ev);
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    try {
+      let idx = 0;
+      while (idx < this.batchState.items.length) {
+        if (this.batchCancelRequested) break;
+        const item = this.batchState.items[idx]!;
+        if (item.status !== 'pending' && item.status !== 'queued') {
+          idx += 1;
+          continue;
+        }
+
+        // 1. Check cache before touching GPU so cached tracks skip instantaneously
+        let resolvedOverride: ResolvedTrackInput | undefined;
+        if (this.batchResolveOverride) {
+          const r = await this.batchResolveOverride(item.trackId).catch(() => null);
+          if (!r) {
+            item.status = 'skipped';
+            item.error = 'Track not found or has no synced lyrics.';
+            this.batchState.completed += 1;
+            this.emitBatchProgress();
+            idx += 1;
+            continue;
+          }
+          resolvedOverride = r;
+          item.title = r.track.title || item.title;
+        }
+
+        if (!this.batchForce) {
+          let quickLrcHash: string | undefined;
+          if (resolvedOverride) {
+            const parsed = parseLrc(resolvedOverride.rawLrc, 'sidecar');
+            if (!parsed.synced || !parsed.lines.length) {
+              item.status = 'skipped';
+              item.error = 'No line-synced .LRC lyrics.';
+              this.batchState.completed += 1;
+              this.emitBatchProgress();
+              idx += 1;
+              continue;
+            }
+            quickLrcHash = computeBaseLrcHash(parsed.lines);
+          }
+          const cached = await this.getCached(item.trackId, quickLrcHash, paths, {
+            modelId,
+            mode: this.batchMode,
+          });
+          if (cached) {
+            item.status = 'cached';
+            item.percent = 100;
+            item.audioSource = cached.audioSource;
+            this.batchState.skippedCached += 1;
+            this.batchState.completed += 1;
+            forwardItemProgress({
+              kind: 'align',
+              status: 'done',
+              trackId: item.trackId,
+              modelId: cached.modelId,
+              mode: cached.mode,
+              percent: 100,
+              stageLabel: 'Cached',
+              cacheEntry: cached,
+              audioSource: cached.audioSource,
+            });
+            this.emitBatchProgress();
+            idx += 1;
+            continue;
+          }
+        }
+
+        // 2. Yield/pause gracefully if GPU lock is held by ai-stems, video-export, or interactive alignment
+        while (isGpuBusy() && !this.batchCancelRequested) {
+          this.batchState.pausedForGpu = true;
+          this.batchState.gpuOwner = getGpuLockOwner();
+          item.status = 'queued';
+          this.batchState.currentTrackId = item.trackId;
+          this.batchState.currentTrackTitle = item.title;
+          this.emitBatchProgress();
+          const freed = await this.waitForGpuAvailable((cancelFn) => {
+            this.batchGpuWaitCancel = cancelFn;
+          });
+          if (!freed || this.batchCancelRequested) break;
+        }
+        if (this.batchCancelRequested) break;
+
+        this.batchState.pausedForGpu = false;
+        this.batchState.gpuOwner = null;
+        item.status = 'aligning';
+        item.percent = 0;
+        this.batchState.currentTrackId = item.trackId;
+        this.batchState.currentTrackTitle = item.title;
+        this.emitBatchProgress();
+
+        const res = await this.alignTrack(
+          {
+            trackId: item.trackId,
+            mode: this.batchMode,
+            force: this.batchForce,
+            idleVramUnloadSec: this.batchIdleSec,
+            _suppressIdleUnload: true,
+            onProgress: (ev) => {
+              if (ev.trackId === item.trackId && ev.kind === 'align') {
+                item.percent = Math.max(0, Math.min(100, Math.round(ev.percent)));
+                if (ev.audioSource) item.audioSource = ev.audioSource;
+                if (ev.status === 'queued') {
+                  this.batchState.pausedForGpu = true;
+                  this.batchState.gpuOwner = ev.gpuLockOwner ?? getGpuLockOwner();
+                  item.status = 'queued';
+                } else if (ev.status === 'aligning') {
+                  this.batchState.pausedForGpu = false;
+                  this.batchState.gpuOwner = null;
+                  item.status = 'aligning';
+                }
+                this.emitBatchProgress();
+              }
+              forwardItemProgress(ev);
+            },
+          },
+          {
+            pathsOverride: paths,
+            resolvedTrackOverride: resolvedOverride,
+          }
+        );
+
+        if (this.batchCancelRequested) break;
+
+        if (res.yielded) {
+          // GPU was grabbed concurrently right before we acquired it; re-loop on same item
+          item.status = 'queued';
+          this.batchState.pausedForGpu = true;
+          this.batchState.gpuOwner = getGpuLockOwner();
+          this.emitBatchProgress();
+          await this.waitForGpuAvailable((cancelFn) => {
+            this.batchGpuWaitCancel = cancelFn;
+          });
+          continue;
+        }
+
+        if (res.ok && res.entry) {
+          item.status = res.fromCache ? 'cached' : 'done';
+          item.percent = 100;
+          item.audioSource = res.entry.audioSource;
+          if (res.fromCache) this.batchState.skippedCached += 1;
+          this.batchState.completed += 1;
+        } else if (res.cancelled) {
+          // If an interactive user click preempted this batch item while batch isn't cancelled,
+          // re-queue it cleanly instead of dropping it!
+          if (!this.batchCancelRequested) {
+            item.status = 'queued';
+            this.batchState.pausedForGpu = isGpuBusy();
+            this.batchState.gpuOwner = getGpuLockOwner();
+            this.emitBatchProgress();
+            await this.waitForGpuAvailable((cancelFn) => {
+              this.batchGpuWaitCancel = cancelFn;
+            });
+            continue;
+          }
+          item.status = 'cancelled';
+        } else if (
+          res.error &&
+          (res.error.includes('No lyrics') || res.error.includes('must be line-synced'))
+        ) {
+          item.status = 'skipped';
+          item.error = res.error;
+          this.batchState.completed += 1;
+        } else {
+          item.status = 'error';
+          item.error = res.error || 'Alignment failed';
+          this.batchState.failed += 1;
+          this.batchState.completed += 1;
+        }
+
+        this.emitBatchProgress();
+        idx += 1;
+      }
+    } finally {
+      this.batchRunning = false;
+      this.batchGpuWaitCancel = null;
+      this.batchState.active = false;
+      this.batchState.pausedForGpu = false;
+      this.batchState.gpuOwner = null;
+      this.batchState.currentTrackId = null;
+      this.batchState.currentTrackTitle = null;
+      this.batchState.finishedAt = Date.now();
+      this.emitBatchProgress();
+      // Respect idleVramUnloadSec after the entire batch completes (never between tracks)
+      if (!this.activeRequestId) {
+        this.scheduleIdleUnload(this.batchIdleSec);
+      }
+      this.batchRunnerPromise = null;
+    }
   }
 
   private async ensureWorker(
@@ -458,9 +963,18 @@ export class LyricSyncService {
     }
 
     const lrcHash = computeBaseLrcHash(parsed.lines);
+    const resolvedModelId = spec?.id ?? modelId;
+    const flightKey = buildAlignmentCacheKey({
+      trackId: track.id,
+      audioSource,
+      modelId: resolvedModelId,
+      alignmentMode: mode,
+      lrcHash,
+    });
+
     if (!req.force) {
       const cached = await readCacheEntry(paths.cacheDir, track.id, lrcHash);
-      if (cached) {
+      if (cached && cached.modelId === resolvedModelId && cached.mode === mode) {
         const canUpgrade = cached.audioSource === 'bandpass_mix' && hasDryVocals;
         return {
           ok: true,
@@ -471,217 +985,327 @@ export class LyricSyncService {
       }
     }
 
+    // Deduplicate identical in-flight alignment requests instead of cancelling & restarting!
+    if (!req.force && this.activeFlight && this.activeFlight.key === flightKey) {
+      if (req.onProgress) {
+        this.activeFlight.progressListeners.add(req.onProgress);
+      }
+      return this.activeFlight.promise;
+    }
+
     // Background pre-cache yields cleanly to active GPU jobs
     if (req.isPreCache && isGpuBusy()) {
       return { ok: false, yielded: true, error: 'GPU busy; deferred pre-cache.' };
     }
 
-    // Immediate preemption of any running alignment job
-    if (this.activeRequestId) {
+    // Preempt any DIFFERENT running or waiting alignment job (e.g. user switched tracks)
+    if (this.activeFlight && this.activeFlight.key !== flightKey) {
+      this.activeFlight.cancel();
+    } else if (this.activeRequestId || this.pendingGpuWaitCancel) {
       this.cancelAlign();
     }
 
-    const lockToken = `word-sync-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    if (!tryAcquireGpuLock('word-sync', lockToken)) {
-      return { ok: false, yielded: true, error: 'Another GPU task is currently running.' };
-    }
-
-    this.clearIdleTimer();
     const requestId = `align_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-    this.activeRequestId = requestId;
-
-    const vocabSet = buildVocabSetFromJson(vocabJson);
-    const preparedLines: PreparedAlignmentLine[] = parsed.lines.map((ln, idx) =>
-      prepareLineForAlignment(idx, ln.text, ln.startMs, ln.endMs, vocabSet)
-    );
-    const baseByIdx = new Map<number, BaseLyricLineInput>();
-    const nextStartByIdx = new Map<number, number | null>();
-    for (let i = 0; i < parsed.lines.length; i++) {
-      const ln = parsed.lines[i]!;
-      baseByIdx.set(i, { index: i, text: ln.text, startMs: ln.startMs, endMs: ln.endMs });
-      nextStartByIdx.set(i, i + 1 < parsed.lines.length ? parsed.lines[i + 1]!.startMs : null);
-    }
-
-    const mergedByIdx = new Map<number, AlignedLine>();
-    const trackDurationMs = Math.max(
-      Math.round((track.duration || 0) * 1000),
-      parsed.lines[parsed.lines.length - 1]!.endMs
-    );
-
-    try {
-      const envStatus = this.customSpawner
-        ? null
-        : await lyricSyncInstaller.getEnvironment({
-            pathsOverride: paths,
-            warmWorkerLoaded: this.isWarmWorkerLoaded(),
-          });
-      if (envStatus && !envStatus.ready) {
-        return {
-          ok: false,
-          error: 'AI Word-Sync engine or model is not installed. Open Settings → AI Word-Sync to install.',
-        };
-      }
-
-      const devicePref =
-        envStatus?.backend === 'rocm' ? 'rocm' : envStatus?.backend === 'cpu' ? 'cpu' : 'auto';
-      const proc = await this.ensureWorker(paths, spec?.id ?? modelId, devicePref);
-
-      const finalResult = await new Promise<AlignTrackResult>((resolve) => {
-        const sendCmd = () => {
-          if (!proc.stdin || proc.stdin.destroyed) {
-            resolve({ ok: false, error: 'Alignment worker stdin is unavailable.' });
-            return;
-          }
-          const payload = {
-            cmd: 'align',
-            requestId,
-            audioPath,
-            audioSource,
-            mode,
-            priorityMs: typeof req.priorityMs === 'number' ? Math.max(0, Math.round(req.priorityMs)) : 0,
-            lines: preparedLines,
-          };
-          proc.stdin.write(JSON.stringify(payload) + '\n');
-        };
-
-        let commandSent = false;
-
-        this.activeListener = (msg: WorkerMessage) => {
-          if (msg.type === 'ready') {
-            if (!commandSent) {
-              commandSent = true;
-              sendCmd();
-            }
-            return;
-          }
-
-          // Discard stale events from preempted requests
-          if (msg.requestId && msg.requestId !== requestId) return;
-
-          if (msg.type === 'cancelled') {
-            this.activeListener = null;
-            resolve({ ok: false, cancelled: true });
-            return;
-          }
-
-          if (msg.type === 'error') {
-            this.activeListener = null;
-            resolve({ ok: false, error: msg.error || 'Alignment failed' });
-            return;
-          }
-
-          if (msg.type === 'window_done') {
-            const processed = postprocessAlignedWindow(
-              {
-                lines: msg.lines ?? [],
-                rmsDb: msg.rmsDb,
-                rmsStartMs: msg.rmsStartMs,
-                rmsHopMs: msg.rmsHopMs ?? 10,
-              },
-              baseByIdx,
-              nextStartByIdx,
-              trackDurationMs
-            );
-            mergeAlignedWindowsSingleOwner(mergedByIdx, processed);
-
-            const now = Date.now();
-            if (req.onProgress && (now - this.lastEmitAt >= 100 || (msg.progress ?? 0) >= 100)) {
-              this.lastEmitAt = now;
-              req.onProgress({
-                kind: 'align',
-                status: 'aligning',
-                jobId: requestId,
-                trackId: track.id,
-                modelId: spec?.id ?? modelId,
-                percent: Math.min(99, Math.round(msg.progress ?? 0)),
-                windowIndex: msg.windowIndex ?? 0,
-                totalWindows: msg.totalWindows ?? 1,
-                stageLabel: `Aligning words (${(msg.windowIndex ?? 0) + 1}/${msg.totalWindows ?? 1})…`,
-                windowLines: processed,
-                audioSource,
-              });
-            }
-            return;
-          }
-
-          if (msg.type === 'done') {
-            this.activeListener = null;
-            // Fill any skipped non-vocal lines not emitted by worker
-            for (const pl of preparedLines) {
-              if (pl.skipped && !mergedByIdx.has(pl.lineIndex)) {
-                mergedByIdx.set(pl.lineIndex, {
-                  lineIndex: pl.lineIndex,
-                  lrcStartMs: pl.lrcStartMs,
-                  startMs: pl.lrcStartMs,
-                  endMs: pl.lrcEndMs,
-                  speechEndMs: pl.lrcStartMs,
-                  confidence: 1,
-                  source: 'skipped_nonvocal',
-                  words: [],
-                });
-              }
-            }
-
-            const lines = Array.from(mergedByIdx.values()).sort((a, b) => a.lineIndex - b.lineIndex);
-            const alignedLines = lines.filter((l) => l.source === 'aligned');
-            const fallbackCount = lines.filter((l) => l.source === 'fallback_linear').length;
-            const skippedCount = lines.filter((l) => l.source === 'skipped_nonvocal').length;
-            const avgConf =
-              alignedLines.length > 0
-                ? Math.round(
-                    (alignedLines.reduce((a, b) => a + b.confidence, 0) / alignedLines.length) * 1000
-                  ) / 1000
-                : 0;
-
-            const entry: LyricSyncCacheEntry = {
-              version: LYRIC_SYNC_CACHE_VERSION,
-              trackId: track.id,
-              lrcHash,
-              modelId: spec?.id ?? modelId,
-              mode,
-              audioSource,
-              createdAt: Date.now(),
-              durationMs: msg.durationMs ?? trackDurationMs,
-              lines,
-              avgConfidence: avgConf,
-              alignedLineCount: alignedLines.length,
-              fallbackLineCount: fallbackCount,
-              skippedLineCount: skippedCount,
-            };
-            resolve({ ok: true, entry });
-          }
-        };
-
-        // Unified warm-reuse vs cold-spawn handshake:
-        // send immediately when the worker already emitted 'ready'; otherwise wait for 'ready'.
-        if (this.workerReady) {
-          commandSent = true;
-          sendCmd();
+    const progressListeners = new Set<(ev: WordSyncProgressEvent) => void>();
+    if (req.onProgress) progressListeners.add(req.onProgress);
+    const emitProgress = (ev: WordSyncProgressEvent) => {
+      for (const cb of Array.from(progressListeners)) {
+        try {
+          cb(ev);
+        } catch {
+          // ignore listener failure
         }
-      });
+      }
+    };
 
-      if (finalResult.ok && finalResult.entry) {
-        await writeCacheEntryAtomic(paths.cacheDir, finalResult.entry);
-        req.onProgress?.({
+    let flightCancelled = false;
+    let cancelWaitFn: (() => void) | null = null;
+    const cancelThisFlight = () => {
+      flightCancelled = true;
+      if (cancelWaitFn) {
+        const fn = cancelWaitFn;
+        cancelWaitFn = null;
+        fn();
+      }
+      if (this.activeRequestId === requestId) {
+        this.cancelAlign();
+      }
+    };
+
+    const runPromise = (async (): Promise<AlignTrackResult> => {
+      const lockToken = `word-sync-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+      // Acquire GPU lock — if held by ai-stems or video-export, queue and auto-resume on release!
+      while (!tryAcquireGpuLock('word-sync', lockToken)) {
+        if (flightCancelled) {
+          return { ok: false, cancelled: true };
+        }
+        if (req.isPreCache) {
+          return { ok: false, yielded: true, error: 'Another GPU task is currently running.' };
+        }
+        const currentOwner = getGpuLockOwner();
+        emitProgress({
           kind: 'align',
-          status: 'done',
+          status: 'queued',
           jobId: requestId,
           trackId: track.id,
-          modelId: finalResult.entry.modelId,
-          percent: 100,
-          stageLabel: `Synced ${finalResult.entry.alignedLineCount} lines`,
-          cacheEntry: finalResult.entry,
+          modelId: resolvedModelId,
+          mode,
+          percent: 0,
+          stageLabel: 'Queued (Waiting for GPU)…',
           audioSource,
+          gpuLockOwner: currentOwner,
         });
+        const freed = await this.waitForGpuAvailable((fn) => {
+          cancelWaitFn = fn;
+          this.pendingGpuWaitCancel = fn;
+        });
+        if (!freed || flightCancelled) {
+          return { ok: false, cancelled: true };
+        }
       }
-      return finalResult;
+
+      if (flightCancelled) {
+        releaseGpuLock('word-sync', lockToken);
+        return { ok: false, cancelled: true };
+      }
+
+      this.clearIdleTimer();
+      this.activeRequestId = requestId;
+
+      emitProgress({
+        kind: 'align',
+        status: 'aligning',
+        jobId: requestId,
+        trackId: track.id,
+        modelId: resolvedModelId,
+        mode,
+        percent: 2,
+        stageLabel: 'Starting alignment…',
+        audioSource,
+        gpuLockOwner: 'word-sync',
+      });
+
+      const vocabSet = buildVocabSetFromJson(vocabJson);
+      const preparedLines: PreparedAlignmentLine[] = parsed.lines.map((ln, idx) =>
+        prepareLineForAlignment(idx, ln.text, ln.startMs, ln.endMs, vocabSet)
+      );
+      const baseByIdx = new Map<number, BaseLyricLineInput>();
+      const nextStartByIdx = new Map<number, number | null>();
+      for (let i = 0; i < parsed.lines.length; i++) {
+        const ln = parsed.lines[i]!;
+        baseByIdx.set(i, { index: i, text: ln.text, startMs: ln.startMs, endMs: ln.endMs });
+        nextStartByIdx.set(i, i + 1 < parsed.lines.length ? parsed.lines[i + 1]!.startMs : null);
+      }
+
+      const mergedByIdx = new Map<number, AlignedLine>();
+      const trackDurationMs = Math.max(
+        Math.round((track.duration || 0) * 1000),
+        parsed.lines[parsed.lines.length - 1]!.endMs
+      );
+
+      try {
+        const envStatus = this.customSpawner
+          ? null
+          : await lyricSyncInstaller.getEnvironment({
+              pathsOverride: paths,
+              warmWorkerLoaded: this.isWarmWorkerLoaded(),
+            });
+        if (envStatus && !envStatus.ready) {
+          return {
+            ok: false,
+            error:
+              'AI Word-Sync engine or model is not installed. Open Settings → AI Word-Sync to install.',
+          };
+        }
+
+        const devicePref =
+          envStatus?.backend === 'rocm' ? 'rocm' : envStatus?.backend === 'cpu' ? 'cpu' : 'auto';
+        const proc = await this.ensureWorker(paths, resolvedModelId, devicePref);
+
+        const finalResult = await new Promise<AlignTrackResult>((resolve) => {
+          const sendCmd = () => {
+            if (!proc.stdin || proc.stdin.destroyed) {
+              resolve({ ok: false, error: 'Alignment worker stdin is unavailable.' });
+              return;
+            }
+            const payload = {
+              cmd: 'align',
+              requestId,
+              audioPath,
+              audioSource,
+              mode,
+              priorityMs:
+                typeof req.priorityMs === 'number' ? Math.max(0, Math.round(req.priorityMs)) : 0,
+              lines: preparedLines,
+            };
+            proc.stdin.write(JSON.stringify(payload) + '\n');
+          };
+
+          let commandSent = false;
+
+          this.activeListener = (msg: WorkerMessage) => {
+            if (msg.type === 'ready') {
+              if (!commandSent) {
+                commandSent = true;
+                sendCmd();
+              }
+              return;
+            }
+
+            // Discard stale events from preempted requests
+            if (msg.requestId && msg.requestId !== requestId) return;
+
+            if (msg.type === 'cancelled') {
+              this.activeListener = null;
+              resolve({ ok: false, cancelled: true });
+              return;
+            }
+
+            if (msg.type === 'error') {
+              this.activeListener = null;
+              resolve({ ok: false, error: msg.error || 'Alignment failed' });
+              return;
+            }
+
+            if (msg.type === 'window_done') {
+              const processed = postprocessAlignedWindow(
+                {
+                  lines: msg.lines ?? [],
+                  rmsDb: msg.rmsDb,
+                  rmsStartMs: msg.rmsStartMs,
+                  rmsHopMs: msg.rmsHopMs ?? 10,
+                },
+                baseByIdx,
+                nextStartByIdx,
+                trackDurationMs
+              );
+              mergeAlignedWindowsSingleOwner(mergedByIdx, processed);
+
+              const now = Date.now();
+              if (now - this.lastEmitAt >= 100 || (msg.progress ?? 0) >= 100) {
+                this.lastEmitAt = now;
+                emitProgress({
+                  kind: 'align',
+                  status: 'aligning',
+                  jobId: requestId,
+                  trackId: track.id,
+                  modelId: resolvedModelId,
+                  mode,
+                  percent: Math.min(99, Math.round(msg.progress ?? 0)),
+                  windowIndex: msg.windowIndex ?? 0,
+                  totalWindows: msg.totalWindows ?? 1,
+                  stageLabel: `Aligning words (${(msg.windowIndex ?? 0) + 1}/${msg.totalWindows ?? 1})…`,
+                  windowLines: processed,
+                  audioSource,
+                });
+              }
+              return;
+            }
+
+            if (msg.type === 'done') {
+              this.activeListener = null;
+              // Fill any skipped non-vocal lines not emitted by worker
+              for (const pl of preparedLines) {
+                if (pl.skipped && !mergedByIdx.has(pl.lineIndex)) {
+                  mergedByIdx.set(pl.lineIndex, {
+                    lineIndex: pl.lineIndex,
+                    lrcStartMs: pl.lrcStartMs,
+                    startMs: pl.lrcStartMs,
+                    endMs: pl.lrcEndMs,
+                    speechEndMs: pl.lrcStartMs,
+                    confidence: 1,
+                    source: 'skipped_nonvocal',
+                    words: [],
+                  });
+                }
+              }
+
+              const lines = Array.from(mergedByIdx.values()).sort(
+                (a, b) => a.lineIndex - b.lineIndex
+              );
+              const alignedLines = lines.filter((l) => l.source === 'aligned');
+              const fallbackCount = lines.filter((l) => l.source === 'fallback_linear').length;
+              const skippedCount = lines.filter((l) => l.source === 'skipped_nonvocal').length;
+              const avgConf =
+                alignedLines.length > 0
+                  ? Math.round(
+                      (alignedLines.reduce((a, b) => a + b.confidence, 0) / alignedLines.length) *
+                        1000
+                    ) / 1000
+                  : 0;
+
+              const entry: LyricSyncCacheEntry = {
+                version: LYRIC_SYNC_CACHE_VERSION,
+                trackId: track.id,
+                lrcHash,
+                modelId: resolvedModelId,
+                mode,
+                audioSource,
+                createdAt: Date.now(),
+                durationMs: msg.durationMs ?? trackDurationMs,
+                lines,
+                avgConfidence: avgConf,
+                alignedLineCount: alignedLines.length,
+                fallbackLineCount: fallbackCount,
+                skippedLineCount: skippedCount,
+              };
+              resolve({ ok: true, entry });
+            }
+          };
+
+          // Unified warm-reuse vs cold-spawn handshake:
+          // send immediately when the worker already emitted 'ready'; otherwise wait for 'ready'.
+          if (this.workerReady) {
+            commandSent = true;
+            sendCmd();
+          }
+        });
+
+        if (finalResult.ok && finalResult.entry) {
+          await writeCacheEntryAtomic(paths.cacheDir, finalResult.entry);
+          emitProgress({
+            kind: 'align',
+            status: 'done',
+            jobId: requestId,
+            trackId: track.id,
+            modelId: finalResult.entry.modelId,
+            mode: finalResult.entry.mode,
+            percent: 100,
+            stageLabel: `Synced ${finalResult.entry.alignedLineCount} lines`,
+            cacheEntry: finalResult.entry,
+            audioSource,
+          });
+        }
+        return finalResult;
+      } finally {
+        if (this.activeRequestId === requestId) {
+          this.activeRequestId = null;
+        }
+        this.activeListener = null;
+        releaseGpuLock('word-sync', lockToken);
+        if (!req._suppressIdleUnload && !this.batchRunning) {
+          this.scheduleIdleUnload(idleSec);
+        }
+      }
+    })();
+
+    const flight: ActiveFlight = {
+      key: flightKey,
+      requestId,
+      trackId: track.id,
+      promise: runPromise,
+      progressListeners,
+      cancel: cancelThisFlight,
+    };
+    this.activeFlight = flight;
+
+    try {
+      return await runPromise;
     } finally {
-      if (this.activeRequestId === requestId) {
-        this.activeRequestId = null;
+      if (this.activeFlight === flight) {
+        this.activeFlight = null;
       }
-      this.activeListener = null;
-      releaseGpuLock('word-sync', lockToken);
-      this.scheduleIdleUnload(idleSec);
     }
   }
 }

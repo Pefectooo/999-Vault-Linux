@@ -26,6 +26,7 @@ import type {
   StemZipExportResult,
 } from './types.js';
 import type {
+  BatchAlignmentState,
   LyricSyncCacheEntry,
   LyricSyncMode,
   WordSyncEnvironmentStatus,
@@ -335,8 +336,12 @@ const vaultApi = {
       ipcRenderer.invoke('lyricsSync:uninstallEngine'),
     cancelJob: (): Promise<boolean> => ipcRenderer.invoke('lyricsSync:cancelJob'),
     clearCache: (): Promise<{ cleared: number }> => ipcRenderer.invoke('lyricsSync:clearCache'),
-    getCached: (trackId: string, lrcHash?: string): Promise<LyricSyncCacheEntry | null> =>
-      ipcRenderer.invoke('lyricsSync:getCached', trackId, lrcHash),
+    getCached: (
+      trackId: string,
+      lrcHash?: string,
+      filter?: { modelId?: string; mode?: LyricSyncMode }
+    ): Promise<LyricSyncCacheEntry | null> =>
+      ipcRenderer.invoke('lyricsSync:getCached', trackId, lrcHash, filter),
     alignTrack: (payload: {
       trackId: string;
       mode?: LyricSyncMode;
@@ -355,6 +360,23 @@ const vaultApi = {
     }> => ipcRenderer.invoke('lyricsSync:alignTrack', payload),
     cancelAlign: (): Promise<boolean> => ipcRenderer.invoke('lyricsSync:cancelAlign'),
     unloadWorker: (): Promise<boolean> => ipcRenderer.invoke('lyricsSync:unloadWorker'),
+    enqueueBatch: (payload: {
+      trackIds: string[];
+      mode?: LyricSyncMode;
+      force?: boolean;
+      idleVramUnloadSec?: 0 | 90 | 300;
+      label?: string;
+    }): Promise<{
+      ok: boolean;
+      enqueued: number;
+      batchState: BatchAlignmentState;
+      error?: string;
+    }> => ipcRenderer.invoke('lyricsSync:enqueueBatch', payload),
+    cancelBatch: (): Promise<boolean> => ipcRenderer.invoke('lyricsSync:cancelBatch'),
+    clearCompletedBatch: (): Promise<BatchAlignmentState> =>
+      ipcRenderer.invoke('lyricsSync:clearCompletedBatch'),
+    getBatchStatus: (): Promise<BatchAlignmentState> =>
+      ipcRenderer.invoke('lyricsSync:getBatchStatus'),
     onProgress: (cb: (event: WordSyncProgressEvent) => void): (() => void) => {
       const listener = (_e: unknown, event: WordSyncProgressEvent) => cb(event);
       ipcRenderer.on('lyricsSync:progress', listener);

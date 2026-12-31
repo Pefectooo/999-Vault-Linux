@@ -1,18 +1,43 @@
 import { create } from 'zustand';
 import {
+  buildAlignmentCacheKey,
   DEFAULT_AI_WORD_SYNC_SETTINGS,
+  EMPTY_BATCH_ALIGNMENT_STATE,
   sanitizeAiWordSyncSettings,
   type AiWordSyncSettings,
   type AlignedLine,
+  type BatchAlignmentState,
   type LyricSyncCacheEntry,
   type LyricSyncDefaultMode,
   type LyricSyncMode,
+  type TrackAlignmentState,
   type WordSyncEnvironmentStatus,
   type WordSyncProgressEvent,
 } from '../audio/lyricSyncTypes';
 import { vaultApi } from '../utils/vaultBridge';
 
 const MAX_SETUP_LOGS = 200;
+
+export interface EnsureTrackAlignedOptions {
+  lrcHash?: string | null;
+  priorityMs?: number;
+  force?: boolean;
+  mode?: LyricSyncMode;
+  hasSyncedLyrics?: boolean;
+}
+
+export interface EnsureTrackAlignedResult {
+  ok: boolean;
+  fromCache?: boolean;
+  cancelled?: boolean;
+  yielded?: boolean;
+  notInstalled?: boolean;
+  error?: string;
+}
+
+// Module-level deduplication map keyed by (trackId, modelId, mode, lrcHash)
+// so rapid double-clicks or StrictMode effects attach to the exact same flight.
+const inFlightEnsureByKey = new Map<string, Promise<EnsureTrackAlignedResult>>();
 
 interface LyricSyncState {
   settings: AiWordSyncSettings;
@@ -21,6 +46,8 @@ interface LyricSyncState {
   setupProgress: WordSyncProgressEvent | null;
   setupLogs: string[];
   alignProgressByTrack: Record<string, WordSyncProgressEvent>;
+  trackStateByTrack: Record<string, TrackAlignmentState>;
+  batchState: BatchAlignmentState;
   cacheByTrack: Record<string, LyricSyncCacheEntry>;
   streamingLinesByTrack: Record<string, AlignedLine[]>;
   canUpgradeDryByTrack: Record<string, boolean>;
@@ -45,7 +72,11 @@ interface LyricSyncState {
   cancelJob: () => Promise<boolean>;
   clearCache: () => Promise<{ cleared: number }>;
   unloadWorker: () => Promise<boolean>;
-  loadCachedForTrack: (trackId: string, lrcHash?: string) => Promise<LyricSyncCacheEntry | null>;
+  loadCachedForTrack: (
+    trackId: string,
+    lrcHash?: string,
+    filter?: { modelId?: string; mode?: LyricSyncMode }
+  ) => Promise<LyricSyncCacheEntry | null>;
   alignTrack: (
     trackId: string,
     opts?: {
@@ -61,8 +92,24 @@ interface LyricSyncState {
     fromCache?: boolean;
     error?: string;
   }>;
+  ensureTrackAligned: (
+    trackId: string,
+    opts?: EnsureTrackAlignedOptions
+  ) => Promise<EnsureTrackAlignedResult>;
+  switchTrackSyncMode: (
+    trackId: string,
+    mode: LyricSyncDefaultMode,
+    opts?: EnsureTrackAlignedOptions
+  ) => Promise<EnsureTrackAlignedResult | void>;
   cancelAlign: () => Promise<boolean>;
   preCacheNextTrackIfEnabled: (nextTrackId: string | null | undefined) => Promise<void>;
+  enqueueBatchAlignment: (
+    trackIds: string[],
+    opts?: { mode?: LyricSyncMode; force?: boolean; label?: string }
+  ) => Promise<{ ok: boolean; enqueued: number; error?: string }>;
+  cancelBatchAlignment: () => Promise<boolean>;
+  clearCompletedBatch: () => Promise<void>;
+  refreshBatchStatus: () => Promise<BatchAlignmentState | null>;
   setTrackSyncMode: (trackId: string, mode: LyricSyncDefaultMode) => void;
   getEffectiveSyncMode: (trackId: string) => LyricSyncDefaultMode;
   setLineRetimeDelta: (trackId: string, lineIndex: number, deltaMs: number) => void;
@@ -82,6 +129,29 @@ function mergeStreamingLines(prev: AlignedLine[] | undefined, incoming: AlignedL
   return Array.from(map.values()).sort((a, b) => a.lineIndex - b.lineIndex);
 }
 
+function makeTrackState(
+  trackId: string,
+  patch: Partial<TrackAlignmentState> & { status: TrackAlignmentState['status'] },
+  prev?: TrackAlignmentState
+): TrackAlignmentState {
+  return {
+    trackId,
+    cacheKey: patch.cacheKey !== undefined ? patch.cacheKey : (prev?.cacheKey ?? null),
+    percent: patch.percent !== undefined ? patch.percent : (prev?.percent ?? 0),
+    stageLabel: patch.stageLabel !== undefined ? patch.stageLabel : (prev?.stageLabel ?? null),
+    error: patch.error !== undefined ? patch.error : null,
+    reason: patch.reason !== undefined ? patch.reason : null,
+    audioSource: patch.audioSource ?? prev?.audioSource,
+    modelId: patch.modelId ?? prev?.modelId,
+    mode: patch.mode ?? prev?.mode,
+    waitingForGpuOwner:
+      patch.waitingForGpuOwner !== undefined ? patch.waitingForGpuOwner : null,
+    fromCache: patch.fromCache !== undefined ? patch.fromCache : prev?.fromCache,
+    updatedAt: Date.now(),
+    status: patch.status,
+  };
+}
+
 export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
   settings: { ...DEFAULT_AI_WORD_SYNC_SETTINGS },
   env: null,
@@ -89,6 +159,8 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
   setupProgress: null,
   setupLogs: [],
   alignProgressByTrack: {},
+  trackStateByTrack: {},
+  batchState: { ...EMPTY_BATCH_ALIGNMENT_STATE },
   cacheByTrack: {},
   streamingLinesByTrack: {},
   canUpgradeDryByTrack: {},
@@ -109,6 +181,7 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
       set({ settings: { ...DEFAULT_AI_WORD_SYNC_SETTINGS } });
     }
     await get().refreshEnvironment();
+    await get().refreshBatchStatus();
   },
 
   initSubscription: () => {
@@ -130,6 +203,58 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
         return;
       }
 
+      if (ev.kind === 'batch' && ev.batchState) {
+        const nextBatch = ev.batchState;
+        set((state) => {
+          const nextTrackStates = { ...state.trackStateByTrack };
+          for (const item of nextBatch.items) {
+            const prev = nextTrackStates[item.trackId];
+            if (item.status === 'queued') {
+              nextTrackStates[item.trackId] = makeTrackState(
+                item.trackId,
+                {
+                  status: 'queued',
+                  percent: item.percent,
+                  stageLabel: nextBatch.pausedForGpu
+                    ? 'Queued (Waiting for GPU)…'
+                    : 'Queued in batch…',
+                  waitingForGpuOwner: nextBatch.pausedForGpu ? nextBatch.gpuOwner : null,
+                },
+                prev
+              );
+            } else if (item.status === 'aligning') {
+              nextTrackStates[item.trackId] = makeTrackState(
+                item.trackId,
+                {
+                  status: 'aligning',
+                  percent: item.percent,
+                  stageLabel: `Aligning words (${item.percent}%)…`,
+                  waitingForGpuOwner: null,
+                  audioSource: item.audioSource,
+                },
+                prev
+              );
+            } else if (item.status === 'error') {
+              nextTrackStates[item.trackId] = makeTrackState(
+                item.trackId,
+                {
+                  status: 'error',
+                  percent: 0,
+                  error: item.error || 'Batch alignment failed.',
+                  stageLabel: null,
+                },
+                prev
+              );
+            }
+          }
+          return {
+            batchState: nextBatch,
+            trackStateByTrack: nextTrackStates,
+          };
+        });
+        return;
+      }
+
       if (ev.kind === 'align' && ev.trackId) {
         const tid = ev.trackId;
         set((state) => {
@@ -148,12 +273,80 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
               ? { ...state.canUpgradeDryByTrack, [tid]: false }
               : state.canUpgradeDryByTrack;
 
+          const prevTrackState = state.trackStateByTrack[tid];
+          let nextTrackState: TrackAlignmentState;
+          if (ev.status === 'queued') {
+            nextTrackState = makeTrackState(
+              tid,
+              {
+                status: 'queued',
+                percent: 0,
+                stageLabel: ev.stageLabel || 'Queued (Waiting for GPU)…',
+                waitingForGpuOwner: ev.gpuLockOwner ?? 'ai-stems',
+                audioSource: ev.audioSource,
+                modelId: ev.modelId,
+                mode: ev.mode,
+              },
+              prevTrackState
+            );
+          } else if (ev.status === 'done' && ev.cacheEntry) {
+            const isCachedHit = ev.stageLabel === 'Cached';
+            nextTrackState = makeTrackState(
+              tid,
+              {
+                status: isCachedHit ? 'cached' : 'ready',
+                percent: 100,
+                stageLabel: ev.stageLabel || 'Synced',
+                audioSource: ev.cacheEntry.audioSource,
+                modelId: ev.cacheEntry.modelId,
+                mode: ev.cacheEntry.mode,
+                fromCache: isCachedHit,
+                cacheKey: buildAlignmentCacheKey({
+                  trackId: tid,
+                  audioSource: ev.cacheEntry.audioSource,
+                  modelId: ev.cacheEntry.modelId,
+                  alignmentMode: ev.cacheEntry.mode,
+                  lrcHash: ev.cacheEntry.lrcHash,
+                }),
+              },
+              prevTrackState
+            );
+          } else if (ev.status === 'error') {
+            nextTrackState = makeTrackState(
+              tid,
+              {
+                status: 'error',
+                percent: 0,
+                error: ev.error || 'AI alignment failed.',
+                stageLabel: null,
+              },
+              prevTrackState
+            );
+          } else {
+            nextTrackState = makeTrackState(
+              tid,
+              {
+                status: 'aligning',
+                percent: Math.max(0, Math.min(99, Math.round(ev.percent))),
+                stageLabel: ev.stageLabel || 'Aligning words…',
+                waitingForGpuOwner: null,
+                audioSource: ev.audioSource,
+                modelId: ev.modelId,
+                mode: ev.mode,
+              },
+              prevTrackState
+            );
+          }
+
+          const nextTrackStates = { ...state.trackStateByTrack, [tid]: nextTrackState };
+
           // Clear raw streaming buffer once full cache entry lands
           if (ev.status === 'done' && ev.cacheEntry) {
             const copyStream = { ...nextStreaming };
             delete copyStream[tid];
             return {
               alignProgressByTrack: nextAlign,
+              trackStateByTrack: nextTrackStates,
               streamingLinesByTrack: copyStream,
               cacheByTrack: nextCache,
               canUpgradeDryByTrack: nextUpgrade,
@@ -161,6 +354,7 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
           }
           return {
             alignProgressByTrack: nextAlign,
+            trackStateByTrack: nextTrackStates,
             streamingLinesByTrack: nextStreaming,
             cacheByTrack: nextCache,
             canUpgradeDryByTrack: nextUpgrade,
@@ -256,6 +450,8 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
       cacheByTrack: {},
       streamingLinesByTrack: {},
       canUpgradeDryByTrack: {},
+      trackStateByTrack: {},
+      batchState: { ...EMPTY_BATCH_ALIGNMENT_STATE },
     });
     await get().refreshEnvironment();
   },
@@ -270,6 +466,7 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
       cacheByTrack: {},
       streamingLinesByTrack: {},
       canUpgradeDryByTrack: {},
+      trackStateByTrack: {},
     });
     await get().refreshEnvironment();
     return res;
@@ -281,13 +478,41 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
     return ok;
   },
 
-  loadCachedForTrack: async (trackId, lrcHash) => {
+  loadCachedForTrack: async (trackId, lrcHash, filter) => {
     if (!trackId) return null;
     try {
-      const entry = await vaultApi.lyricsSync.getCached(trackId, lrcHash);
+      const { settings, env } = get();
+      const effectiveFilter = filter ?? {
+        modelId: env?.activeModelId || settings.activeModelId,
+        mode: settings.alignmentMode,
+      };
+      const entry = await vaultApi.lyricsSync.getCached(trackId, lrcHash, effectiveFilter);
       if (entry) {
         set((state) => ({
           cacheByTrack: { ...state.cacheByTrack, [trackId]: entry },
+          trackStateByTrack: {
+            ...state.trackStateByTrack,
+            [trackId]: makeTrackState(
+              trackId,
+              {
+                status: 'cached',
+                percent: 100,
+                stageLabel: 'Cached',
+                audioSource: entry.audioSource,
+                modelId: entry.modelId,
+                mode: entry.mode,
+                fromCache: true,
+                cacheKey: buildAlignmentCacheKey({
+                  trackId,
+                  audioSource: entry.audioSource,
+                  modelId: entry.modelId,
+                  alignmentMode: entry.mode,
+                  lrcHash: entry.lrcHash,
+                }),
+              },
+              state.trackStateByTrack[trackId]
+            ),
+          },
         }));
       }
       return entry;
@@ -299,36 +524,313 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
   alignTrack: async (trackId, opts) => {
     if (!trackId) return { ok: false, error: 'Missing track ID.' };
     const { settings } = get();
-    const res = await vaultApi.lyricsSync.alignTrack({
+    const mode = opts?.mode ?? settings.alignmentMode;
+    try {
+      const res = await vaultApi.lyricsSync.alignTrack({
+        trackId,
+        mode,
+        priorityMs: opts?.priorityMs,
+        force: opts?.force,
+        isPreCache: opts?.isPreCache,
+        idleVramUnloadSec: settings.idleVramUnloadSec,
+      });
+
+      if (res.ok && res.entry) {
+        set((state) => ({
+          cacheByTrack: { ...state.cacheByTrack, [trackId]: res.entry! },
+          canUpgradeDryByTrack: {
+            ...state.canUpgradeDryByTrack,
+            [trackId]: Boolean(res.canUpgradeToDryVocals),
+          },
+          trackStateByTrack: {
+            ...state.trackStateByTrack,
+            [trackId]: makeTrackState(
+              trackId,
+              {
+                status: res.fromCache ? 'cached' : 'ready',
+                percent: 100,
+                stageLabel: res.fromCache
+                  ? 'Cached'
+                  : `Synced ${res.entry!.alignedLineCount} lines`,
+                audioSource: res.entry!.audioSource,
+                modelId: res.entry!.modelId,
+                mode: res.entry!.mode,
+                fromCache: Boolean(res.fromCache),
+                cacheKey: buildAlignmentCacheKey({
+                  trackId,
+                  audioSource: res.entry!.audioSource,
+                  modelId: res.entry!.modelId,
+                  alignmentMode: res.entry!.mode,
+                  lrcHash: res.entry!.lrcHash,
+                }),
+              },
+              state.trackStateByTrack[trackId]
+            ),
+          },
+          streamingLinesByTrack: (() => {
+            const copy = { ...state.streamingLinesByTrack };
+            delete copy[trackId];
+            return copy;
+          })(),
+        }));
+      } else if (!opts?.isPreCache) {
+        if (res.yielded) {
+          set((state) => ({
+            trackStateByTrack: {
+              ...state.trackStateByTrack,
+              [trackId]: makeTrackState(
+                trackId,
+                {
+                  status: 'queued',
+                  percent: 0,
+                  stageLabel: 'Queued (Waiting for GPU)…',
+                  waitingForGpuOwner: state.env?.gpuLockOwner ?? 'ai-stems',
+                  mode,
+                },
+                state.trackStateByTrack[trackId]
+              ),
+            },
+          }));
+        } else if (!res.cancelled) {
+          const isFallback =
+            typeof res.error === 'string' &&
+            (res.error.includes('No lyrics') ||
+              res.error.includes('must be line-synced') ||
+              res.error.includes('not installed'));
+          set((state) => ({
+            trackStateByTrack: {
+              ...state.trackStateByTrack,
+              [trackId]: makeTrackState(
+                trackId,
+                {
+                  status: isFallback ? 'fallback' : 'error',
+                  percent: 0,
+                  error: isFallback ? null : res.error || 'AI alignment failed.',
+                  reason: isFallback ? res.error || 'Using Standard LRC fallback.' : null,
+                  stageLabel: null,
+                  mode,
+                },
+                state.trackStateByTrack[trackId]
+              ),
+            },
+          }));
+        }
+      }
+
+      return {
+        ok: res.ok,
+        cancelled: res.cancelled,
+        yielded: res.yielded,
+        fromCache: res.fromCache,
+        error: res.error,
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (!opts?.isPreCache) {
+        set((state) => ({
+          trackStateByTrack: {
+            ...state.trackStateByTrack,
+            [trackId]: makeTrackState(
+              trackId,
+              {
+                status: 'error',
+                percent: 0,
+                error: message || 'Alignment worker communication failed.',
+                stageLabel: null,
+                mode,
+              },
+              state.trackStateByTrack[trackId]
+            ),
+          },
+        }));
+      }
+      return { ok: false, error: message };
+    }
+  },
+
+  ensureTrackAligned: async (trackId, opts) => {
+    if (!trackId) return { ok: false, error: 'Missing track ID.' };
+
+    // Ensure progress listener is attached before dispatching first job
+    if (!get().subscribed) {
+      get().initSubscription();
+    }
+
+    if (opts?.hasSyncedLyrics === false) {
+      set((state) => ({
+        trackStateByTrack: {
+          ...state.trackStateByTrack,
+          [trackId]: makeTrackState(
+            trackId,
+            {
+              status: 'fallback',
+              percent: 0,
+              reason: 'Track needs line-synced .LRC lyrics for AI alignment.',
+              stageLabel: null,
+            },
+            state.trackStateByTrack[trackId]
+          ),
+        },
+      }));
+      return { ok: false, error: 'Track needs line-synced .LRC lyrics for AI alignment.' };
+    }
+
+    let env = get().env;
+    if (!env) {
+      env = await get().refreshEnvironment();
+    }
+    if (!env?.ready) {
+      set((state) => ({
+        trackStateByTrack: {
+          ...state.trackStateByTrack,
+          [trackId]: makeTrackState(
+            trackId,
+            {
+              status: 'fallback',
+              percent: 0,
+              reason: 'AI Word-Sync engine or model is not installed.',
+              stageLabel: null,
+            },
+            state.trackStateByTrack[trackId]
+          ),
+        },
+      }));
+      return { ok: false, notInstalled: true, error: 'AI Word-Sync engine not installed.' };
+    }
+
+    const { settings, cacheByTrack } = get();
+    const mode = opts?.mode ?? settings.alignmentMode;
+    const modelId = env.activeModelId || settings.activeModelId;
+    const lrcHash = opts?.lrcHash ?? '';
+    const cacheKey = buildAlignmentCacheKey({
       trackId,
-      mode: opts?.mode ?? settings.alignmentMode,
-      priorityMs: opts?.priorityMs,
-      force: opts?.force,
-      isPreCache: opts?.isPreCache,
-      idleVramUnloadSec: settings.idleVramUnloadSec,
+      audioSource: 'auto',
+      modelId,
+      alignmentMode: mode,
+      lrcHash: lrcHash || 'auto',
     });
 
-    if (res.entry) {
+    // 1. Instant in-memory cache hit
+    const memCached = cacheByTrack[trackId];
+    if (
+      !opts?.force &&
+      memCached &&
+      memCached.modelId === modelId &&
+      memCached.mode === mode &&
+      (!lrcHash || memCached.lrcHash === lrcHash)
+    ) {
       set((state) => ({
-        cacheByTrack: { ...state.cacheByTrack, [trackId]: res.entry! },
-        canUpgradeDryByTrack: {
-          ...state.canUpgradeDryByTrack,
-          [trackId]: Boolean(res.canUpgradeToDryVocals),
+        trackStateByTrack: {
+          ...state.trackStateByTrack,
+          [trackId]: makeTrackState(
+            trackId,
+            {
+              status: 'cached',
+              percent: 100,
+              stageLabel: 'Cached',
+              audioSource: memCached.audioSource,
+              modelId: memCached.modelId,
+              mode: memCached.mode,
+              fromCache: true,
+              cacheKey,
+            },
+            state.trackStateByTrack[trackId]
+          ),
         },
-        streamingLinesByTrack: (() => {
-          const copy = { ...state.streamingLinesByTrack };
-          delete copy[trackId];
-          return copy;
-        })(),
       }));
+      return { ok: true, fromCache: true };
     }
-    return {
-      ok: res.ok,
-      cancelled: res.cancelled,
-      yielded: res.yielded,
-      fromCache: res.fromCache,
-      error: res.error,
-    };
+
+    // 2. Deduplicate identical in-flight requests (never drop or cancel-restart!)
+    if (!opts?.force && inFlightEnsureByKey.has(cacheKey)) {
+      return inFlightEnsureByKey.get(cacheKey)!;
+    }
+
+    const flight = (async (): Promise<EnsureTrackAlignedResult> => {
+      // 3. Check sidecar disk cache before starting worker
+      if (!opts?.force) {
+        const diskCached = await get().loadCachedForTrack(
+          trackId,
+          lrcHash || undefined,
+          { modelId, mode }
+        );
+        if (diskCached) {
+          return { ok: true, fromCache: true };
+        }
+      }
+
+      // 4. Mark aligning immediately so UI shows live feedback on click 1
+      set((state) => ({
+        trackStateByTrack: {
+          ...state.trackStateByTrack,
+          [trackId]: makeTrackState(
+            trackId,
+            {
+              status: 'aligning',
+              percent: 2,
+              stageLabel: 'Starting AI Word-Sync…',
+              cacheKey,
+              modelId,
+              mode,
+              error: null,
+              reason: null,
+            },
+            state.trackStateByTrack[trackId]
+          ),
+        },
+      }));
+
+      const res = await get().alignTrack(trackId, {
+        mode,
+        priorityMs: opts?.priorityMs,
+        force: opts?.force,
+      });
+
+      return {
+        ok: res.ok,
+        fromCache: res.fromCache,
+        cancelled: res.cancelled,
+        yielded: res.yielded,
+        error: res.error,
+      };
+    })();
+
+    inFlightEnsureByKey.set(cacheKey, flight);
+    try {
+      return await flight;
+    } finally {
+      if (inFlightEnsureByKey.get(cacheKey) === flight) {
+        inFlightEnsureByKey.delete(cacheKey);
+      }
+    }
+  },
+
+  switchTrackSyncMode: async (trackId, mode, opts) => {
+    if (!trackId) return;
+    set((state) => ({
+      trackSyncModeOverride: { ...state.trackSyncModeOverride, [trackId]: mode },
+    }));
+
+    if (mode === 'standard') {
+      const currentStatus = get().trackStateByTrack[trackId]?.status;
+      if (currentStatus === 'aligning' || currentStatus === 'queued') {
+        await get().cancelAlign().catch(() => false);
+        set((state) => ({
+          trackStateByTrack: {
+            ...state.trackStateByTrack,
+            [trackId]: makeTrackState(
+              trackId,
+              { status: 'idle', percent: 0, stageLabel: null },
+              state.trackStateByTrack[trackId]
+            ),
+          },
+        }));
+      }
+      return;
+    }
+
+    // Idempotent first-click trigger: always ensures alignment starts or attaches immediately
+    return get().ensureTrackAligned(trackId, opts);
   },
 
   cancelAlign: async () => vaultApi.lyricsSync.cancelAlign(),
@@ -337,10 +839,56 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
     if (!nextTrackId) return;
     const { settings, env, cacheByTrack } = get();
     if (!settings.preCacheNextTrack || !env?.ready) return;
-    if (cacheByTrack[nextTrackId]) return;
-    const cached = await get().loadCachedForTrack(nextTrackId);
+    const existing = cacheByTrack[nextTrackId];
+    const modelId = env.activeModelId || settings.activeModelId;
+    if (existing && existing.modelId === modelId && existing.mode === settings.alignmentMode) {
+      return;
+    }
+    const cached = await get().loadCachedForTrack(nextTrackId, undefined, {
+      modelId,
+      mode: settings.alignmentMode,
+    });
     if (cached) return;
     await get().alignTrack(nextTrackId, { isPreCache: true });
+  },
+
+  enqueueBatchAlignment: async (trackIds, opts) => {
+    if (!get().subscribed) {
+      get().initSubscription();
+    }
+    const { settings } = get();
+    const res = await vaultApi.lyricsSync.enqueueBatch({
+      trackIds,
+      mode: opts?.mode ?? settings.alignmentMode,
+      force: opts?.force ?? false,
+      idleVramUnloadSec: settings.idleVramUnloadSec,
+      label: opts?.label,
+    });
+    if (res.batchState) {
+      set({ batchState: res.batchState });
+    }
+    return { ok: res.ok, enqueued: res.enqueued, error: res.error };
+  },
+
+  cancelBatchAlignment: async () => {
+    const ok = await vaultApi.lyricsSync.cancelBatch();
+    await get().refreshBatchStatus();
+    return ok;
+  },
+
+  clearCompletedBatch: async () => {
+    const batchState = await vaultApi.lyricsSync.clearCompletedBatch();
+    set({ batchState });
+  },
+
+  refreshBatchStatus: async () => {
+    try {
+      const batchState = await vaultApi.lyricsSync.getBatchStatus();
+      set({ batchState });
+      return batchState;
+    } catch {
+      return null;
+    }
   },
 
   setTrackSyncMode: (trackId, mode) => {

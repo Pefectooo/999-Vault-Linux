@@ -27,7 +27,11 @@ import type {
   WordSyncEnvironmentStatus,
   WordSyncProgressEvent,
 } from '../types';
-import { DEFAULT_WORD_SYNC_MODEL_ID } from '../audio/lyricSyncTypes';
+import {
+  DEFAULT_WORD_SYNC_MODEL_ID,
+  EMPTY_BATCH_ALIGNMENT_STATE,
+  type BatchAlignmentState,
+} from '../audio/lyricSyncTypes';
 import { extractLyricMoodFeatures, MOOD_CLASSIFIER_VERSION } from '../audio/radioMoodClassifier';
 import { searchLyricsContent, type LocalLyricSearchHit } from './lyricSearch';
 
@@ -262,7 +266,11 @@ export interface VaultBridgeApi {
     uninstallEngine: () => Promise<{ ok: boolean }>;
     cancelJob: () => Promise<boolean>;
     clearCache: () => Promise<{ cleared: number }>;
-    getCached: (trackId: string, lrcHash?: string) => Promise<LyricSyncCacheEntry | null>;
+    getCached: (
+      trackId: string,
+      lrcHash?: string,
+      filter?: { modelId?: string; mode?: LyricSyncMode }
+    ) => Promise<LyricSyncCacheEntry | null>;
     alignTrack: (payload: {
       trackId: string;
       mode?: LyricSyncMode;
@@ -281,6 +289,21 @@ export interface VaultBridgeApi {
     }>;
     cancelAlign: () => Promise<boolean>;
     unloadWorker: () => Promise<boolean>;
+    enqueueBatch: (payload: {
+      trackIds: string[];
+      mode?: LyricSyncMode;
+      force?: boolean;
+      idleVramUnloadSec?: 0 | 90 | 300;
+      label?: string;
+    }) => Promise<{
+      ok: boolean;
+      enqueued: number;
+      batchState: BatchAlignmentState;
+      error?: string;
+    }>;
+    cancelBatch: () => Promise<boolean>;
+    clearCompletedBatch: () => Promise<BatchAlignmentState>;
+    getBatchStatus: () => Promise<BatchAlignmentState>;
     onProgress: (cb: (event: WordSyncProgressEvent) => void) => () => void;
   };
   clip: {
@@ -871,6 +894,15 @@ const browserFallbackApi: VaultBridgeApi = {
     }),
     cancelAlign: async () => false,
     unloadWorker: async () => false,
+    enqueueBatch: async () => ({
+      ok: false,
+      enqueued: 0,
+      batchState: { ...EMPTY_BATCH_ALIGNMENT_STATE },
+      error: 'Batch AI Word-Sync alignment requires the native Linux Electron desktop app.',
+    }),
+    cancelBatch: async () => false,
+    clearCompletedBatch: async () => ({ ...EMPTY_BATCH_ALIGNMENT_STATE }),
+    getBatchStatus: async () => ({ ...EMPTY_BATCH_ALIGNMENT_STATE }),
     onProgress: () => () => {},
   },
   clip: {

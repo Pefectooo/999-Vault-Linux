@@ -9,9 +9,13 @@ import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi, afterEach } from 'vitest';
 
 import {
+  buildAlignmentCacheKey,
   buildLyricSyncCacheFilename,
   computeBaseLrcHash,
+  resolveKaraokeSyncDisplayStatus,
   type AlignedLine,
+  type BatchAlignmentState,
+  type WordSyncProgressEvent,
 } from '../audio/lyricSyncTypes';
 import {
   buildVocabSetFromJson,
@@ -43,6 +47,7 @@ import {
   tryAcquireGpuLock,
 } from '../../electron/gpuLock';
 import { useLyricSyncStore } from '../stores/useLyricSyncStore';
+import { vaultApi } from '../utils/vaultBridge';
 import type { AudioTrack } from '../../electron/types';
 
 function sha256(buf: Buffer | string): string {
@@ -738,5 +743,526 @@ describe('Wave 4 — Stub JSONL Worker Lifecycle, gpuLock, Idle Unload & Store P
     expect(snap.setupProgress?.percent).toBe(42);
     expect(snap.setupProgress?.downloadedBytes).toBe(500_000_000);
     expect(snap.setupLogs).toContain('stage 1 ok');
+  });
+});
+
+describe('Wave 5 — First-Click Toggle Reliability, Batch Queue, gpuLock Auto-Resume & Live Status', () => {
+  function attachControllableStubSpawner(
+    svc: LyricSyncService,
+    opts?: { delayMs?: number; onAlignStart?: (requestId: string) => void }
+  ): { getSpawnCount: () => number; getAlignCount: () => number } {
+    let spawnCount = 0;
+    let alignCount = 0;
+    svc.setCustomSpawnerForTests(() => {
+      spawnCount += 1;
+      const stub = new StubWorkerProcess();
+      let inBuf = '';
+      stub.stdin.on('data', (chunk: Buffer) => {
+        inBuf += chunk.toString('utf8');
+        const lines = inBuf.split(/\r?\n/);
+        inBuf = lines.pop() ?? '';
+        for (const ln of lines) {
+          if (!ln.trim()) continue;
+          const cmd = JSON.parse(ln) as { cmd: string; requestId?: string };
+          if (cmd.cmd === 'align' && cmd.requestId) {
+            alignCount += 1;
+            const reqId = cmd.requestId;
+            opts?.onAlignStart?.(reqId);
+            const emitDone = () => {
+              if (stub.killed) return;
+              stub.stdout.write(
+                JSON.stringify({
+                  type: 'window_done',
+                  requestId: reqId,
+                  windowIndex: 0,
+                  totalWindows: 1,
+                  progress: 100,
+                  rmsStartMs: 1000,
+                  rmsHopMs: 10,
+                  rmsDb: [-16, -15, -62, -64],
+                  lines: [
+                    {
+                      lineIndex: 0,
+                      startMs: 1000,
+                      endMs: 1800,
+                      words: [
+                        { wordIndex: 0, startMs: 1000, endMs: 1400, confidence: 0.91 },
+                        { wordIndex: 1, startMs: 1400, endMs: 1800, confidence: 0.89 },
+                      ],
+                    },
+                  ],
+                }) + '\n'
+              );
+              stub.stdout.write(
+                JSON.stringify({
+                  type: 'done',
+                  requestId: reqId,
+                  durationMs: 4000,
+                }) + '\n'
+              );
+            };
+            if (opts?.delayMs && opts.delayMs > 0) {
+              setTimeout(emitDone, opts.delayMs);
+            } else {
+              queueMicrotask(emitDone);
+            }
+          }
+        }
+      });
+      queueMicrotask(() => stub.stdout.write(JSON.stringify({ type: 'ready', device: 'cpu' }) + '\n'));
+      return stub as unknown as ChildProcess;
+    });
+    return {
+      getSpawnCount: () => spawnCount,
+      getAlignCount: () => alignCount,
+    };
+  }
+
+  it('deduplicates concurrent identical alignTrack requests without cancelling or respawning', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), '999-vault-w5-dedup-'));
+    const svc = new LyricSyncService();
+    const counters = attachControllableStubSpawner(svc, { delayMs: 25 });
+    try {
+      const paths = getWordSyncPaths({ configDir: tmp, cacheDir: path.join(tmp, 'cache') });
+      const track = makeFakeTrack('trk_dedup');
+      const rawLrc = '[00:01.00]Shit changed\n[00:03.20]All night';
+      const events1: WordSyncProgressEvent[] = [];
+      const events2: WordSyncProgressEvent[] = [];
+
+      const [r1, r2] = await Promise.all([
+        svc.alignTrack(
+          { trackId: track.id, mode: 'balanced', onProgress: (e) => events1.push(e) },
+          {
+            pathsOverride: paths,
+            resolvedTrackOverride: { track, rawLrc, audioPath: '/tmp/dedup.wav', audioSource: 'vocals_dry' },
+          }
+        ),
+        svc.alignTrack(
+          { trackId: track.id, mode: 'balanced', onProgress: (e) => events2.push(e) },
+          {
+            pathsOverride: paths,
+            resolvedTrackOverride: { track, rawLrc, audioPath: '/tmp/dedup.wav', audioSource: 'vocals_dry' },
+          }
+        ),
+      ]);
+
+      expect(r1.ok).toBe(true);
+      expect(r2.ok).toBe(true);
+      expect(r1.cancelled).toBeFalsy();
+      expect(r2.cancelled).toBeFalsy();
+      expect(counters.getSpawnCount()).toBe(1);
+      expect(counters.getAlignCount()).toBe(1);
+      expect(events1.some((e) => e.status === 'done')).toBe(true);
+      expect(events2.some((e) => e.status === 'done')).toBe(true);
+      expect(getGpuLockOwner()).toBeNull();
+    } finally {
+      svc.shutdownAll();
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('queues interactive alignment when gpuLock is held and auto-resumes upon release', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), '999-vault-w5-gpulock-'));
+    const svc = new LyricSyncService();
+    const counters = attachControllableStubSpawner(svc, { delayMs: 5 });
+    try {
+      const paths = getWordSyncPaths({ configDir: tmp, cacheDir: path.join(tmp, 'cache') });
+      const track = makeFakeTrack('trk_gpu_wait');
+      const rawLrc = '[00:01.00]Shit changed\n[00:03.20]All night';
+      const events: WordSyncProgressEvent[] = [];
+
+      expect(tryAcquireGpuLock('ai-stems', 'stem-job-1')).toBe(true);
+
+      const alignPromise = svc.alignTrack(
+        { trackId: track.id, mode: 'balanced', onProgress: (e) => events.push(e) },
+        {
+          pathsOverride: paths,
+          resolvedTrackOverride: { track, rawLrc, audioPath: '/tmp/wait.wav', audioSource: 'vocals_dry' },
+        }
+      );
+
+      // Give event loop a tick so alignTrack enters queued wait
+      await new Promise((r) => setTimeout(r, 20));
+      expect(events.some((e) => e.status === 'queued' && e.gpuLockOwner === 'ai-stems')).toBe(true);
+      expect(counters.getAlignCount()).toBe(0);
+
+      // Release gpuLock -> alignment MUST resume automatically without re-clicking!
+      releaseGpuLock('ai-stems', 'stem-job-1');
+      const res = await alignPromise;
+
+      expect(res.ok).toBe(true);
+      expect(counters.getSpawnCount()).toBe(1);
+      expect(counters.getAlignCount()).toBe(1);
+      expect(getGpuLockOwner()).toBeNull();
+    } finally {
+      releaseGpuLock('ai-stems', 'stem-job-1');
+      svc.shutdownAll();
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('runs sequential batch queue skipping cached tracks, reusing warm worker, preserving .lrc files, and pausing/resuming on gpuLock', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), '999-vault-w5-batch-'));
+    const svc = new LyricSyncService();
+    const counters = attachControllableStubSpawner(svc, { delayMs: 10 });
+    try {
+      const paths = getWordSyncPaths({ configDir: tmp, cacheDir: path.join(tmp, 'cache') });
+      const lrcDiskPath = path.join(tmp, 'track1.lrc');
+      const rawLrc1 = '[00:01.00]First bar\n[00:03.20]Second bar';
+      const rawLrc2 = '[00:01.00]Third bar\n[00:03.20]Fourth bar';
+      const rawLrc3 = '[00:01.00]Fifth bar\n[00:03.20]Sixth bar';
+      await fs.writeFile(lrcDiskPath, rawLrc1, 'utf8');
+
+      const tracks: Record<string, { track: AudioTrack; rawLrc: string; audioPath: string; audioSource: 'vocals_dry' }> = {
+        trk_b1: { track: { ...makeFakeTrack('trk_b1'), title: 'Track One', lrcPath: lrcDiskPath }, rawLrc: rawLrc1, audioPath: '/tmp/b1.wav', audioSource: 'vocals_dry' },
+        trk_b2: { track: { ...makeFakeTrack('trk_b2'), title: 'Track Two' }, rawLrc: rawLrc2, audioPath: '/tmp/b2.wav', audioSource: 'vocals_dry' },
+        trk_b3: { track: { ...makeFakeTrack('trk_b3'), title: 'Track Three' }, rawLrc: rawLrc3, audioPath: '/tmp/b3.wav', audioSource: 'vocals_dry' },
+      };
+
+      // Pre-populate cache for trk_b1 so batch skips it
+      const preRes = await svc.alignTrack(
+        { trackId: 'trk_b1', mode: 'balanced' },
+        { pathsOverride: paths, resolvedTrackOverride: tracks.trk_b1 }
+      );
+      expect(preRes.ok).toBe(true);
+      expect(counters.getSpawnCount()).toBe(1);
+      expect(counters.getAlignCount()).toBe(1);
+
+      // Hold gpuLock as video-export before batch starts so we also verify batch pause + auto-resume
+      expect(tryAcquireGpuLock('video-export', 'mp4-job-1')).toBe(true);
+
+      const snapshots: BatchAlignmentState[] = [];
+      const enq = await svc.enqueueBatchAlignment(
+        {
+          trackIds: ['trk_b1', 'trk_b2', 'trk_b3', 'trk_b2'], // includes duplicate trk_b2
+          mode: 'balanced',
+          label: 'Test Queue',
+          onProgress: (ev) => {
+            if (ev.kind === 'batch' && ev.batchState) snapshots.push(ev.batchState);
+          },
+        },
+        {
+          pathsOverride: paths,
+          resolveTrackOverride: async (id) => tracks[id] ?? null,
+        }
+      );
+
+      expect(enq.ok).toBe(true);
+      expect(enq.enqueued).toBe(3);
+
+      // Wait briefly until batch skips trk_b1 (cache) and pauses for video-export on trk_b2
+      await new Promise((r) => setTimeout(r, 40));
+      const midState = svc.getBatchStatus();
+      expect(midState.pausedForGpu).toBe(true);
+      expect(midState.gpuOwner).toBe('video-export');
+      expect(midState.skippedCached).toBe(1);
+
+      // Release gpuLock -> batch resumes and completes trk_b2 + trk_b3 reusing the SAME warm worker
+      releaseGpuLock('video-export', 'mp4-job-1');
+      await svc.waitForBatchIdle();
+
+      const finalState = svc.getBatchStatus();
+      expect(finalState.active).toBe(false);
+      expect(finalState.total).toBe(3);
+      expect(finalState.completed).toBe(3);
+      expect(finalState.skippedCached).toBe(1);
+      expect(finalState.failed).toBe(0);
+      expect(finalState.items.find((i) => i.trackId === 'trk_b1')?.status).toBe('cached');
+      expect(finalState.items.find((i) => i.trackId === 'trk_b2')?.status).toBe('done');
+      expect(finalState.items.find((i) => i.trackId === 'trk_b3')?.status).toBe('done');
+      // Warm worker reused across pre-run + batch tracks (still 1 spawn!)
+      expect(counters.getSpawnCount()).toBe(1);
+      // Only 3 actual worker alignments total: pre-run trk_b1 + batch trk_b2 + batch trk_b3
+      expect(counters.getAlignCount()).toBe(3);
+      // Original .lrc file on disk untouched byte-for-byte
+      expect(await fs.readFile(lrcDiskPath, 'utf8')).toBe(rawLrc1);
+      expect(snapshots.some((s) => s.pausedForGpu)).toBe(true);
+    } finally {
+      releaseGpuLock('video-export', 'mp4-job-1');
+      svc.shutdownAll();
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('cancelBatchAlignment stops remaining batch items cleanly', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), '999-vault-w5-cancel-'));
+    const svc = new LyricSyncService();
+    attachControllableStubSpawner(svc, { delayMs: 80 });
+    try {
+      const paths = getWordSyncPaths({ configDir: tmp, cacheDir: path.join(tmp, 'cache') });
+      const rawLrc = '[00:01.00]Bar one\n[00:03.20]Bar two';
+      await svc.enqueueBatchAlignment(
+        { trackIds: ['trk_c1', 'trk_c2', 'trk_c3'], mode: 'balanced' },
+        {
+          pathsOverride: paths,
+          resolveTrackOverride: async (id) => ({
+            track: makeFakeTrack(id),
+            rawLrc,
+            audioPath: `/tmp/${id}.wav`,
+            audioSource: 'vocals_dry',
+          }),
+        }
+      );
+
+      await new Promise((r) => setTimeout(r, 20));
+      const cancelled = svc.cancelBatchAlignment();
+      expect(cancelled).toBe(true);
+      await svc.waitForBatchIdle();
+
+      const st = svc.getBatchStatus();
+      expect(st.active).toBe(false);
+      expect(st.items.some((i) => i.status === 'cancelled')).toBe(true);
+      expect(getGpuLockOwner()).toBeNull();
+    } finally {
+      svc.shutdownAll();
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('resolveKaraokeSyncDisplayStatus reflects real AI state accurately and prevents cross-track badge leaks', () => {
+    const key = buildAlignmentCacheKey({
+      trackId: 'trk_a',
+      audioSource: 'vocals_dry',
+      modelId: 'mms-300m-1130-forced-aligner',
+      alignmentMode: 'balanced',
+      lrcHash: 'abcdef123456',
+    });
+    expect(key).toBe('trk_a|vocals_dry|mms-300m-1130-forced-aligner|balanced|abcdef123456');
+
+    const makeTrackState = (
+      overrides: Partial<import('../audio/lyricSyncTypes').TrackAlignmentState> & {
+        trackId: string;
+        status: import('../audio/lyricSyncTypes').TrackAlignmentState['status'];
+      }
+    ): import('../audio/lyricSyncTypes').TrackAlignmentState => ({
+      cacheKey: 'k',
+      percent: 0,
+      stageLabel: null,
+      error: null,
+      reason: null,
+      updatedAt: Date.now(),
+      ...overrides,
+    });
+
+    // 1. Active cached AI Word-Sync -> header shows "AI Word-Sync" + model/mode/source detail
+    const activeCached = resolveKaraokeSyncDisplayStatus({
+      trackId: 'trk_a',
+      effectiveSyncMode: 'ai',
+      hasLyrics: true,
+      hasSyncedLyrics: true,
+      hasNativeWordSync: false,
+      engineReady: true,
+      aiActive: true,
+      aiFromCache: true,
+      cacheEntry: {
+        modelId: 'mms-300m-1130-forced-aligner',
+        mode: 'balanced',
+        audioSource: 'vocals_dry',
+        avgConfidence: 0.91,
+      },
+      trackState: makeTrackState({
+        trackId: 'trk_a',
+        status: 'cached',
+        percent: 100,
+      }),
+    });
+    expect(activeCached.headerLabel).toBe('AI Word-Sync');
+    expect(activeCached.headerDetail).toBe('MMS-300M • Balanced • vocals_dry');
+    expect(activeCached.pillLabel).toBe('AI Active (Cached)');
+    expect(activeCached.pillTone).toBe('active');
+
+    // 2. Aligning in progress -> does NOT falsely claim AI Word-Sync in header before active
+    const aligning = resolveKaraokeSyncDisplayStatus({
+      trackId: 'trk_a',
+      effectiveSyncMode: 'ai',
+      hasLyrics: true,
+      hasSyncedLyrics: true,
+      hasNativeWordSync: false,
+      engineReady: true,
+      aiActive: false,
+      aiFromCache: false,
+      trackState: makeTrackState({
+        trackId: 'trk_a',
+        status: 'aligning',
+        percent: 45,
+        stageLabel: 'Aligning window 2/4…',
+      }),
+    });
+    expect(aligning.headerLabel).toBe('Standard LRC');
+    expect(aligning.pillLabel).toBe('Aligning… 45%');
+    expect(aligning.isSpinning).toBe(true);
+
+    // 3. Queued waiting for GPU
+    const queuedGpu = resolveKaraokeSyncDisplayStatus({
+      trackId: 'trk_a',
+      effectiveSyncMode: 'ai',
+      hasLyrics: true,
+      hasSyncedLyrics: true,
+      hasNativeWordSync: false,
+      engineReady: true,
+      aiActive: false,
+      aiFromCache: false,
+      trackState: makeTrackState({
+        trackId: 'trk_a',
+        status: 'queued',
+        waitingForGpuOwner: 'ai-stems',
+      }),
+    });
+    expect(queuedGpu.pillLabel).toBe('Queued (Waiting for GPU)');
+    expect(queuedGpu.pillTone).toBe('queued');
+    expect(queuedGpu.headerDetail).toContain('AI Stems');
+
+    // 4. Error fallback with Retry affordance
+    const errored = resolveKaraokeSyncDisplayStatus({
+      trackId: 'trk_a',
+      effectiveSyncMode: 'ai',
+      hasLyrics: true,
+      hasSyncedLyrics: true,
+      hasNativeWordSync: false,
+      engineReady: true,
+      aiActive: false,
+      aiFromCache: false,
+      trackState: makeTrackState({
+        trackId: 'trk_a',
+        status: 'error',
+        error: 'Worker exited unexpectedly',
+      }),
+    });
+    expect(errored.pillLabel).toBe('Fallback: Standard LRC');
+    expect(errored.showRetry).toBe(true);
+    expect(errored.tooltip).toContain('Worker exited unexpectedly');
+
+    // 5. Switched to Standard LRC
+    const standardOff = resolveKaraokeSyncDisplayStatus({
+      trackId: 'trk_a',
+      effectiveSyncMode: 'standard',
+      hasLyrics: true,
+      hasSyncedLyrics: true,
+      hasNativeWordSync: false,
+      engineReady: true,
+      aiActive: false,
+      aiFromCache: false,
+    });
+    expect(standardOff.headerLabel).toBe('Standard LRC');
+    expect(standardOff.pillLabel).toBe('Off (Standard LRC)');
+
+    // 6. Cross-track leak guard: trackState for trk_a MUST be ignored when rendering trk_b!
+    const noLeak = resolveKaraokeSyncDisplayStatus({
+      trackId: 'trk_b',
+      effectiveSyncMode: 'ai',
+      hasLyrics: true,
+      hasSyncedLyrics: true,
+      hasNativeWordSync: false,
+      engineReady: true,
+      aiActive: false,
+      aiFromCache: false,
+      trackState: makeTrackState({
+        trackId: 'trk_a',
+        status: 'error',
+        error: 'Error from Track A',
+      }),
+    });
+    expect(noLeak.pillTone).not.toBe('fallback');
+    expect(noLeak.tooltip).not.toContain('Error from Track A');
+  });
+
+  it('useLyricSyncStore switchTrackSyncMode triggers alignment on first click, records errors, and recovers on retry', async () => {
+    const mockEntry: import('../audio/lyricSyncTypes').LyricSyncCacheEntry = {
+      version: 1,
+      trackId: 'trk_store_1',
+      modelId: 'mms-300m-1130-forced-aligner',
+      mode: 'balanced',
+      audioSource: 'vocals_dry',
+      lrcHash: '112233445566',
+      createdAt: Date.now(),
+      durationMs: 180000,
+      avgConfidence: 0.92,
+      alignedLineCount: 1,
+      fallbackLineCount: 0,
+      skippedLineCount: 0,
+      lines: [
+        {
+          lineIndex: 0,
+          lrcStartMs: 1000,
+          startMs: 1000,
+          endMs: 2000,
+          speechEndMs: 1900,
+          confidence: 0.92,
+          source: 'aligned',
+          words: [{ text: 'Hello', startMs: 1000, endMs: 1900, confidence: 0.92 }],
+        },
+      ],
+    };
+
+    let attempt = 0;
+    const getCachedSpy = vi.spyOn(vaultApi.lyricsSync, 'getCached').mockResolvedValue(null);
+    const alignSpy = vi.spyOn(vaultApi.lyricsSync, 'alignTrack').mockImplementation(async () => {
+      attempt += 1;
+      if (attempt === 1) {
+        return { ok: false, error: 'Simulated transient worker failure' };
+      }
+      return { ok: true, entry: mockEntry };
+    });
+
+    useLyricSyncStore.setState({
+      env: {
+        installed: true,
+        ready: true,
+        engineVersion: 1,
+        manifestVersion: 1,
+        selfTestOk: true,
+        backend: 'cpu',
+        gpuActive: false,
+        gpuName: null,
+        runtimeLabel: 'CPU',
+        pythonVersion: '3.12',
+        ffmpegFound: true,
+        venvDir: '/tmp/v',
+        modelsDir: '/tmp/m',
+        cacheDir: '/tmp/c',
+        activeModelId: 'mms-300m-1130-forced-aligner',
+        activeModelReady: true,
+        models: [],
+        cacheTrackCount: 0,
+        cacheBytes: 0,
+        warmWorkerLoaded: false,
+        gpuLockOwner: null,
+        canFallbackToCpu: false,
+        aiStemsVenvDetected: false,
+        aiStemsPythonVersion: null,
+        aiStemsTorchVersion: null,
+        error: null,
+      },
+      trackStateByTrack: {},
+      cacheByTrack: {},
+      trackSyncModeOverride: {},
+    });
+
+    try {
+      // First click switches mode to 'ai' AND immediately triggers alignment
+      const r1 = await useLyricSyncStore.getState().switchTrackSyncMode('trk_store_1', 'ai', {
+        lrcHash: '112233445566',
+      });
+      expect(useLyricSyncStore.getState().getEffectiveSyncMode('trk_store_1')).toBe('ai');
+      expect(alignSpy).toHaveBeenCalledTimes(1);
+      expect(r1?.ok).toBe(false);
+      expect(useLyricSyncStore.getState().trackStateByTrack['trk_store_1']?.status).toBe('error');
+      expect(useLyricSyncStore.getState().trackStateByTrack['trk_store_1']?.error).toContain(
+        'Simulated transient worker failure'
+      );
+
+      // Single-click retry (force: true) recovers cleanly to 'ready'
+      const r2 = await useLyricSyncStore.getState().ensureTrackAligned('trk_store_1', {
+        force: true,
+        lrcHash: '112233445566',
+      });
+      expect(r2.ok).toBe(true);
+      expect(alignSpy).toHaveBeenCalledTimes(2);
+      expect(useLyricSyncStore.getState().trackStateByTrack['trk_store_1']?.status).toBe('ready');
+      expect(useLyricSyncStore.getState().cacheByTrack['trk_store_1']?.trackId).toBe('trk_store_1');
+    } finally {
+      getCachedSpy.mockRestore();
+      alignSpy.mockRestore();
+    }
   });
 });

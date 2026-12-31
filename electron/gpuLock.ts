@@ -6,6 +6,7 @@
  */
 
 export type GpuLockOwner = 'ai-stems' | 'word-sync' | 'video-export';
+export type GpuLockChangeListener = (owner: GpuLockOwner | null) => void;
 
 interface LockState {
   owner: GpuLockOwner;
@@ -15,6 +16,24 @@ interface LockState {
 
 let activeLock: LockState | null = null;
 let tokenCounter = 0;
+const listeners = new Set<GpuLockChangeListener>();
+
+function notifyGpuLockListeners(owner: GpuLockOwner | null): void {
+  for (const fn of Array.from(listeners)) {
+    try {
+      fn(owner);
+    } catch {
+      // Never let one subscriber break GPU lock notifications
+    }
+  }
+}
+
+export function subscribeGpuLockChange(listener: GpuLockChangeListener): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
 
 function nextToken(owner: GpuLockOwner): string {
   tokenCounter += 1;
@@ -33,6 +52,7 @@ export function tryAcquireGpuLock(owner: GpuLockOwner, token?: string): boolean 
     token: token || nextToken(owner),
     acquiredAt: Date.now(),
   };
+  notifyGpuLockListeners(activeLock.owner);
   return true;
 }
 
@@ -41,6 +61,7 @@ export function releaseGpuLock(owner: GpuLockOwner, token?: string): void {
   if (activeLock.owner !== owner) return;
   if (token && activeLock.token !== token) return;
   activeLock = null;
+  notifyGpuLockListeners(null);
 }
 
 export function getGpuLockOwner(): GpuLockOwner | null {
@@ -72,4 +93,5 @@ export async function withGpuLock<T>(
 
 export function resetGpuLockForTests(): void {
   activeLock = null;
+  listeners.clear();
 }

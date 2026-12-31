@@ -103,12 +103,15 @@ export const LyricsPanel: React.FC = () => {
 
   const karaoke = useKaraokeStore();
   const lyricSyncSettings = useLyricSyncStore((s) => s.settings);
+  const lyricSyncEnv = useLyricSyncStore((s) => s.env);
   const aiCacheEntry = useLyricSyncStore((s) => (track ? s.cacheByTrack[track.id] : undefined));
   const aiStreamingLines = useLyricSyncStore((s) => (track ? s.streamingLinesByTrack[track.id] : undefined));
   const syncModeOverride = useLyricSyncStore((s) => (track ? s.trackSyncModeOverride[track.id] : undefined));
   const retimeDeltas = useLyricSyncStore((s) => (track ? s.retimeDeltasByTrack[track.id] : undefined));
   const loadCachedForTrack = useLyricSyncStore((s) => s.loadCachedForTrack);
+  const ensureTrackAligned = useLyricSyncStore((s) => s.ensureTrackAligned);
   const effectiveSyncMode = syncModeOverride ?? lyricSyncSettings.defaultSyncMode;
+  const activeModelId = lyricSyncEnv?.activeModelId || lyricSyncSettings.activeModelId;
   const isNowPlayingView = rightSidebarTab === 'lyrics' || rightSidebarTab === 'now-playing';
   const shouldEnrich = position !== 'hidden' && (rightSidebarTab === 'info' || rightSidebarTab === 'now-playing');
   const { detail, snippets, genius, loadingJw } = useTrackEnrichment(shouldEnrich ? track : null);
@@ -140,9 +143,37 @@ export const LyricsPanel: React.FC = () => {
 
   useEffect(() => {
     if (!track || !baseLrcHash || sessionLyricsDisabled) return;
-    if (aiCacheEntry?.lrcHash === baseLrcHash) return;
-    void loadCachedForTrack(track.id, baseLrcHash);
-  }, [track, baseLrcHash, sessionLyricsDisabled, aiCacheEntry?.lrcHash, loadCachedForTrack]);
+    const cacheMatches =
+      aiCacheEntry?.lrcHash === baseLrcHash &&
+      aiCacheEntry.modelId === activeModelId &&
+      aiCacheEntry.mode === lyricSyncSettings.alignmentMode;
+    if (cacheMatches) return;
+    if (effectiveSyncMode === 'ai') {
+      void ensureTrackAligned(track.id, {
+        lrcHash: baseLrcHash,
+        hasSyncedLyrics: Boolean(currentLyrics?.synced),
+        priorityMs: Math.max(0, Math.round(karaokeClock.getLastSmoothTimeSec() * 1000)),
+      });
+    } else {
+      void loadCachedForTrack(track.id, baseLrcHash, {
+        modelId: activeModelId,
+        mode: lyricSyncSettings.alignmentMode,
+      });
+    }
+  }, [
+    track?.id,
+    baseLrcHash,
+    sessionLyricsDisabled,
+    effectiveSyncMode,
+    activeModelId,
+    lyricSyncSettings.alignmentMode,
+    aiCacheEntry?.lrcHash,
+    aiCacheEntry?.modelId,
+    aiCacheEntry?.mode,
+    currentLyrics?.synced,
+    loadCachedForTrack,
+    ensureTrackAligned,
+  ]);
 
   const handleImportSidebarLrc = async () => {
     if (!track) return;
@@ -160,12 +191,24 @@ export const LyricsPanel: React.FC = () => {
 
   const activeAiLines = useMemo(() => {
     if (effectiveSyncMode !== 'ai') return null;
-    if (aiCacheEntry && (!baseLrcHash || aiCacheEntry.lrcHash === baseLrcHash)) {
+    if (
+      aiCacheEntry &&
+      (!baseLrcHash || aiCacheEntry.lrcHash === baseLrcHash) &&
+      aiCacheEntry.modelId === activeModelId &&
+      aiCacheEntry.mode === lyricSyncSettings.alignmentMode
+    ) {
       return aiCacheEntry.lines;
     }
     if (aiStreamingLines && aiStreamingLines.length > 0) return aiStreamingLines;
     return null;
-  }, [effectiveSyncMode, aiCacheEntry, baseLrcHash, aiStreamingLines]);
+  }, [
+    effectiveSyncMode,
+    aiCacheEntry,
+    baseLrcHash,
+    activeModelId,
+    lyricSyncSettings.alignmentMode,
+    aiStreamingLines,
+  ]);
 
   const timeline = useMemo(() => {
     if (sessionLyricsDisabled || !currentLyrics || currentLyrics.lines.length === 0) {

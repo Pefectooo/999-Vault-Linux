@@ -45,9 +45,9 @@
 │   ├── discordRpc.ts                 # Direct Linux Unix IPC Discord Rich Presence client
 │   ├── diskCache.ts                  # Bounded disk caches (covers 200MB, api 50MB, waveforms 20MB)
 │   ├── folderWatcher.ts              # Incremental fs.watch library directory monitor
-│   ├── gpuLock.ts                    # Neutral GPU mutex shared by ai-stems, word-sync, and video-export
+│   ├── gpuLock.ts                    # Neutral GPU mutex + change-subscription pubsub shared by ai-stems, word-sync, and video-export
 │   ├── lyricSyncInstaller.ts         # Hardened resumable HuggingFace downloader, sibling venv installer & manifest verifier
-│   ├── lyricSyncService.ts           # Warm JSONL word_aligner.py orchestrator, cache writer & idle VRAM unload
+│   ├── lyricSyncService.ts           # Warm JSONL word_aligner.py orchestrator, in-flight dedup, gpuLock auto-resume, sequential batch queue & idle VRAM unload
 │   ├── main.ts                       # Electron entry point, BrowserWindow/MiniWindow, IPC handlers (incl. lyricsSync & clip:resolveCover) & teardown
 │   ├── memorySweeper.ts              # Main-process memory stats & cache/GC sweeper
 │   ├── mpris.ts                      # D-Bus MPRIS2 service (org.mpris.MediaPlayer2.vault999)
@@ -65,7 +65,7 @@
     ├── index.css                     # Tailwind v4 import, theme CSS variables & glass surface utilities
     ├── __tests__/
     │   ├── core.test.ts              # Vitest unit & integration suite covering Waves 1–3.2 core engines/utils/stores
-    │   ├── lyricSync.test.ts         # Wave 4 AI Word-Sync installer/HTTP/normalizer/postprocess/worker/store suite
+    │   ├── lyricSync.test.ts         # Wave 4–5 AI Word-Sync installer/HTTP/normalizer/postprocess/worker/dedup/batch-queue/status/store suite
     │   └── clipVideoWave4.test.ts    # Wave 4 wrapBalanced, \q2, AI Word-Sync ASS & animated 60fps MP4 render suite
     ├── api/                          # juicewrld.io catalog/lyrics/covers, auto-tagger & Genius API
     ├── audio/                        # Web Audio engine, DSP, KaraokeClock, Mashup, Clip/WAV export, BPM/Key
@@ -143,8 +143,8 @@
 - `src/utils/karaokeTiming.ts` — `prepareKaraokeTimeline`, `evaluateKaraokeFrame`, `CriticallyDampedSpring`, `countSyllables`, `getWordTimingWeight`, `applyMusicalCurve`; word/syllable interpolation, instrumental break detection, and spring physics.
 - `src/utils/sessionEdits.ts` — `isSessionEditTrack`, `shouldShowKaraokeLyrics`, `parseRawLyricsToDraftLines`, `formatLrcTimestamp`, `buildLrcFromTimedLines`; studio session edit karaoke opt-out and LRC Creator timestamp builder.
 - `src/utils/lyricSearch.ts` — `searchLyricsContent`, `searchAllLyricsHits`, `computeLyricConcordance`, `highlightBarQuerySegments`; local + remote lyric search and Bar Finder concordance engine (`phrase`, `all-words`, `rhyme`).
-- `src/components/KaraokeViewer.tsx` — `KaraokeViewer`; fullscreen player & synced karaoke stage with pre-paint `useLayoutEffect` priming, dual-layer cover crossfades, right-edge docked `Style` drawer, balanced `Like` + `Covers` left-card row (single top-bar `S+R`), offset retiming, and unified dock.
-- `src/components/KaraokeLineRenderer.tsx` — `KaraokeLineContent`, `resolveKaraokePalette`, `applyKaraokeLineDomFrame`, `resetKaraokeLineDom`, `stripAdlibs`, `getActiveCardStyles`; zero-re-render flicker-free DOM-driven word/char/fill highlight renderer.
+- `src/components/KaraokeViewer.tsx` — `KaraokeViewer`; 144Hz–240Hz GPU-composited fullscreen karaoke stage (`translate3d` spring track with cached `ResizeObserver` offsets, isolated edge-progress/time subscribers, memoized `KaraokeLineRow`, dynamic AI Word-Sync header badge + live status pill, `Up Next` batch alignment trigger, pre-paint `useLayoutEffect` priming, promoted dual-layer cover crossfades, right-edge docked `Style` drawer, offset retiming, and unified dock).
+- `src/components/KaraokeLineRenderer.tsx` — `KaraokeLineContent`, `resolveKaraokePalette`, `applyKaraokeLineDomFrame`, `resetKaraokeLineDom`, `stripAdlibs`, `getActiveCardStyles`; zero-re-render flicker-free `WeakMap`-cached DOM-driven word/char/fill highlight renderer.
 - `src/components/KaraokeCanvasBackground.tsx` — `KaraokeCanvasBackground`; animated ambient canvas backdrop for fullscreen karaoke.
 - `src/components/KaraokeStudioControls.tsx` — `KaraokeStudioControls`; floating fullscreen studio controls (presets, typography, vocal isolator, FX).
 - `src/components/InstrumentalDots.tsx` — `InstrumentalDots`, `applyInstrumentalDotsFrame`; 3-dot instrumental interlude countdown indicator.
