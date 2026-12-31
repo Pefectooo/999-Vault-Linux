@@ -63,6 +63,15 @@ import {
   type AlignedLine,
 } from '../audio/lyricSyncTypes';
 import { mergeAlignedWindowsZeroJitter } from '../audio/lyricSyncPostprocess';
+import {
+  buildKaraokeTrackIdentity,
+  computeKaraokeCullWindow,
+  formatPacingTooltip,
+  isKaraokeBreakCulled,
+  isKaraokeLineCulled,
+  paceAlignedLyrics,
+  shouldResetKaraokeScrollTrack,
+} from '../audio/wordTimingPacer';
 import { getPlayerDockAppearance } from '../utils/dockStyles';
 import { useTrackEnrichment } from '../hooks/useTrackEnrichment';
 import { getEraAccent, resolveCanonicalEra } from '../constants/eras';
@@ -144,8 +153,9 @@ interface KaraokeLineRowProps {
   line: PreparedKaraokeLine;
   idx: number;
   isActive: boolean;
-  isPast: boolean;
-  distance: number;
+  isNear: boolean;
+  isBlurRange: boolean;
+  isCulled: boolean;
   baseOpacity: number;
   blurPx: number;
   scaleVal: number;
@@ -171,11 +181,64 @@ interface KaraokeLineRowProps {
   registerLineEl: (idx: number, el: HTMLButtonElement | null) => void;
 }
 
+function areKaraokeLineRowPropsEqual(
+  prev: Readonly<KaraokeLineRowProps>,
+  next: Readonly<KaraokeLineRowProps>
+): boolean {
+  // Fast-path for offscreen culled rows: ignore focus-driven churn while staying culled
+  if (prev.isCulled && next.isCulled) {
+    return (
+      prev.line === next.line &&
+      prev.idx === next.idx &&
+      prev.showSection === next.showSection &&
+      prev.align === next.align &&
+      prev.justifyContent === next.justifyContent &&
+      prev.linePadX === next.linePadX &&
+      prev.clampedFontSize === next.clampedFontSize &&
+      prev.karaoke === next.karaoke
+    );
+  }
+  return (
+    prev.line === next.line &&
+    prev.idx === next.idx &&
+    prev.isActive === next.isActive &&
+    prev.isNear === next.isNear &&
+    prev.isBlurRange === next.isBlurRange &&
+    prev.isCulled === next.isCulled &&
+    prev.baseOpacity === next.baseOpacity &&
+    prev.blurPx === next.blurPx &&
+    prev.scaleVal === next.scaleVal &&
+    prev.translateYOffset === next.translateYOffset &&
+    prev.showSection === next.showSection &&
+    prev.annotation === next.annotation &&
+    prev.geniusData === next.geniusData &&
+    prev.align === next.align &&
+    prev.justifyContent === next.justifyContent &&
+    prev.transformOrigin === next.transformOrigin &&
+    prev.linePadX === next.linePadX &&
+    prev.clampedFontSize === next.clampedFontSize &&
+    prev.transitionDurationMs === next.transitionDurationMs &&
+    prev.motionEasing === next.motionEasing &&
+    prev.karaoke === next.karaoke &&
+    prev.activeColor === next.activeColor &&
+    prev.wordColor === next.wordColor &&
+    prev.endStop === next.endStop &&
+    prev.pillFill === next.pillFill &&
+    prev.inactiveColor === next.inactiveColor &&
+    prev.onSeek === next.onSeek &&
+    prev.onOpenGenius === next.onOpenGenius &&
+    prev.registerLineEl === next.registerLineEl
+  );
+}
+
 const KaraokeLineRow = React.memo<KaraokeLineRowProps>(
   ({
     line,
     idx,
     isActive,
+    isNear,
+    isBlurRange,
+    isCulled,
     baseOpacity,
     blurPx,
     scaleVal,
@@ -207,13 +270,17 @@ const KaraokeLineRow = React.memo<KaraokeLineRowProps>(
       [idx, registerLineEl]
     );
 
+    const effectiveBlur = !isCulled && isBlurRange && blurPx > 0.2;
+
     return (
       <>
         {showSection && (
           <div
+            aria-hidden={isCulled ? 'true' : undefined}
             className={`w-full text-[10px] font-bold uppercase tracking-[0.22em] text-white/40 pt-3 ${
               align === 'left' ? 'text-left' : align === 'right' ? 'text-right' : 'text-center'
             }`}
+            style={{ visibility: isCulled ? 'hidden' : 'visible' }}
           >
             {line.section}
           </div>
@@ -222,6 +289,10 @@ const KaraokeLineRow = React.memo<KaraokeLineRowProps>(
           <button
             ref={buttonRef}
             type="button"
+            data-active={isActive ? '1' : '0'}
+            data-near={isNear && !isCulled ? '1' : '0'}
+            aria-hidden={isCulled ? 'true' : undefined}
+            tabIndex={isCulled ? -1 : 0}
             onClick={() => onSeek(line.startMs / 1000)}
             className={`relative w-fit max-w-full lyric-line-gpu lyric-balance cursor-pointer py-2 ${
               align === 'left' ? 'text-left' : align === 'right' ? 'text-right' : 'text-center'
@@ -236,13 +307,15 @@ const KaraokeLineRow = React.memo<KaraokeLineRowProps>(
                 letterSpacing: `${karaoke.letterSpacingEm}em`,
                 textTransform: karaoke.textTransform,
                 fontWeight: karaoke.fontWeight,
-                '--base-op': baseOpacity.toFixed(3),
-                pointerEvents: baseOpacity <= 0.01 ? 'none' : 'auto',
-                filter: blurPx > 0.2 ? `blur(${blurPx.toFixed(1)}px)` : 'none',
+                '--base-op': isCulled ? '0.000' : baseOpacity.toFixed(3),
+                visibility: isCulled ? 'hidden' : 'visible',
+                pointerEvents: isCulled || baseOpacity <= 0.01 ? 'none' : 'auto',
+                filter: effectiveBlur ? `blur(${blurPx.toFixed(1)}px)` : 'none',
                 transform: `translate3d(0, ${translateYOffset}px, 0) scale(${scaleVal.toFixed(3)})`,
                 transformOrigin,
-                // Compositor-only transitions (never animate CSS filter per frame)
-                transitionProperty: 'transform, opacity',
+                // Compositor-only transitions (never animate CSS filter per frame; omit transform on active heartbeat)
+                transitionProperty:
+                  isActive && karaoke.motionCurve === 'heartbeat' ? 'opacity' : 'transform, opacity',
                 transitionDuration: `${transitionDurationMs}ms`,
                 transitionTimingFunction: motionEasing,
                 borderRadius: `${karaoke.pillRadiusPx}px`,
@@ -267,7 +340,7 @@ const KaraokeLineRow = React.memo<KaraokeLineRowProps>(
               } as React.CSSProperties
             }
           >
-            {!isActive && baseOpacity > 0.05 && karaoke.showHoverTimestamps !== false && (
+            {!isCulled && !isActive && baseOpacity > 0.05 && karaoke.showHoverTimestamps !== false && (
               <span className="pointer-events-none absolute -left-2 -translate-x-full top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 transition px-2 py-0.5 rounded-md bg-black/75 border border-white/12 text-[10px] font-mono text-white/85 whitespace-nowrap">
                 {formatDuration(line.startMs / 1000)}
               </span>
@@ -343,7 +416,7 @@ const KaraokeLineRow = React.memo<KaraokeLineRowProps>(
             </span>
           </button>
 
-          {annotation && geniusData && baseOpacity > 0.1 && (
+          {!isCulled && annotation && geniusData && baseOpacity > 0.1 && (
             <button
               type="button"
               onClick={() => onOpenGenius(geniusData, annotation.id)}
@@ -356,7 +429,8 @@ const KaraokeLineRow = React.memo<KaraokeLineRowProps>(
         </div>
       </>
     );
-  }
+  },
+  areKaraokeLineRowPropsEqual
 );
 KaraokeLineRow.displayName = 'KaraokeLineRow';
 
@@ -508,6 +582,7 @@ export const KaraokeViewer: React.FC = () => {
     lineCenters: [],
     breakCenters: {},
   });
+  const [viewportH, setViewportH] = useState(0);
   const idleTimerRef = useRef<number | null>(null);
 
   const registerLineEl = useCallback((idx: number, el: HTMLButtonElement | null) => {
@@ -593,42 +668,22 @@ export const KaraokeViewer: React.FC = () => {
     return aiCacheEntry;
   }, [aiCacheEntry, baseLrcHash, activeModelId, lyricSyncSettings.alignmentMode]);
 
-  const activeAiLines = useMemo(() => {
-    if (effectiveSyncMode !== 'ai') return null;
-    if (matchingAiCache) return matchingAiCache.lines;
-    if (mergedStreamLines.length > 0) return mergedStreamLines;
-    return null;
+  const activeAiSource = useMemo(() => {
+    if (effectiveSyncMode !== 'ai') return { lines: null, isStreaming: false };
+    if (matchingAiCache) return { lines: matchingAiCache.lines, isStreaming: false };
+    if (mergedStreamLines.length > 0) return { lines: mergedStreamLines, isStreaming: true };
+    return { lines: null, isStreaming: false };
   }, [effectiveSyncMode, matchingAiCache, mergedStreamLines]);
 
-  const syncDisplay = useMemo(() => {
-    const batchItem = track
-      ? batchState.items.find((i) => i.trackId === track.id) ?? null
-      : null;
-    return resolveKaraokeSyncDisplayStatus({
-      trackId: track?.id ?? null,
-      effectiveSyncMode,
-      hasLyrics: Boolean(currentLyrics && currentLyrics.lines.length > 0),
-      hasSyncedLyrics: Boolean(currentLyrics?.synced && currentLyrics.lines.length > 0),
-      hasNativeWordSync: Boolean(currentLyrics?.wordSynced),
-      engineReady: Boolean(lyricSyncEnv?.ready),
-      aiActive: Boolean(activeAiLines && activeAiLines.length > 0),
-      aiFromCache: Boolean(matchingAiCache && (aiTrackState?.fromCache ?? true)),
-      cacheEntry: matchingAiCache,
-      trackState: aiTrackState ?? null,
-      batchItem,
-      batchPausedForGpu: batchState.pausedForGpu,
-      batchGpuOwner: batchState.gpuOwner,
+  const pacedAiResult = useMemo(() => {
+    if (!activeAiSource.lines || activeAiSource.lines.length === 0) return null;
+    return paceAlignedLyrics(activeAiSource.lines, {
+      mode: lyricSyncSettings.timingPacingMode,
+      isStreaming: activeAiSource.isStreaming,
     });
-  }, [
-    track?.id,
-    effectiveSyncMode,
-    currentLyrics,
-    lyricSyncEnv?.ready,
-    activeAiLines,
-    matchingAiCache,
-    aiTrackState,
-    batchState,
-  ]);
+  }, [activeAiSource.lines, activeAiSource.isStreaming, lyricSyncSettings.timingPacingMode]);
+
+  const activeAiLines = pacedAiResult?.lines ?? null;
 
   const timeline = useMemo(() => {
     if (!currentLyrics || currentLyrics.lines.length === 0) {
@@ -657,6 +712,65 @@ export const KaraokeViewer: React.FC = () => {
     lyricSyncSettings.wordLeadMs,
     retimeDeltas,
   ]);
+
+  const syncDisplay = useMemo(() => {
+    const batchItem = track
+      ? batchState.items.find((i) => i.trackId === track.id) ?? null
+      : null;
+    const baseStatus = resolveKaraokeSyncDisplayStatus({
+      trackId: track?.id ?? null,
+      effectiveSyncMode,
+      hasLyrics: Boolean(currentLyrics && currentLyrics.lines.length > 0),
+      hasSyncedLyrics: Boolean(currentLyrics?.synced && currentLyrics.lines.length > 0),
+      hasNativeWordSync: Boolean(currentLyrics?.wordSynced),
+      engineReady: Boolean(lyricSyncEnv?.ready),
+      aiActive: Boolean(activeAiLines && activeAiLines.length > 0),
+      aiFromCache: Boolean(matchingAiCache && (aiTrackState?.fromCache ?? true)),
+      cacheEntry: matchingAiCache,
+      trackState: aiTrackState ?? null,
+      batchItem,
+      batchPausedForGpu: batchState.pausedForGpu,
+      batchGpuOwner: batchState.gpuOwner,
+    });
+    if (activeAiLines && activeAiLines.length > 0 && pacedAiResult) {
+      const focusedLineOrigIdx =
+        focus.lineIndex >= 0 ? timeline.lines[focus.lineIndex]?.index : undefined;
+      const activePacedLine =
+        focusedLineOrigIdx !== undefined
+          ? activeAiLines.find((l) => l.lineIndex === focusedLineOrigIdx)
+          : undefined;
+      const pacingInfo = formatPacingTooltip(pacedAiResult.stats, activePacedLine?.timingFlags);
+      if (pacingInfo) {
+        return {
+          ...baseStatus,
+          tooltip: `${baseStatus.tooltip}\n${pacingInfo}`,
+        };
+      }
+    }
+    return baseStatus;
+  }, [
+    track?.id,
+    effectiveSyncMode,
+    currentLyrics,
+    lyricSyncEnv?.ready,
+    activeAiLines,
+    pacedAiResult,
+    matchingAiCache,
+    aiTrackState,
+    batchState,
+    focus.lineIndex,
+    timeline.lines,
+  ]);
+
+  const trackIdentityKey = useMemo(
+    () => buildKaraokeTrackIdentity(track?.id, baseLrcHash, timeline.lines.length > 0),
+    [track?.id, baseLrcHash, timeline.lines.length]
+  );
+
+  const layoutStructureKey = useMemo(
+    () => `${trackIdentityKey}|${timeline.lines.length}|${timeline.breaks.map((b) => b.id).join(',')}`,
+    [trackIdentityKey, timeline.lines.length, timeline.breaks]
+  );
 
   useEffect(() => {
     karaokeClock.setTrackSyncOffsetMs(track?.syncOffsetMs ?? 0);
@@ -687,6 +801,7 @@ export const KaraokeViewer: React.FC = () => {
   }, [karaokeOpen, isPlaying, karaoke.autoHideControls]);
 
   const lastTimelineRef = useRef(timeline);
+  const lastTrackIdentityRef = useRef(trackIdentityKey);
 
   // Measure line & break vertical centers ONCE on layout/font/resize changes
   // so the 144Hz-240Hz RAF loop NEVER calls getBoundingClientRect() or writes scrollTop.
@@ -726,6 +841,7 @@ export const KaraokeViewer: React.FC = () => {
       lineCenters,
       breakCenters,
     };
+    setViewportH((prev) => (Math.abs(prev - containerH) > 40 ? containerH : prev));
   }, [timeline]);
 
   useLayoutEffect(() => {
@@ -743,7 +859,7 @@ export const KaraokeViewer: React.FC = () => {
   }, [
     karaokeOpen,
     rightTab,
-    timeline,
+    layoutStructureKey,
     karaoke.fontSizePx,
     karaoke.lineGapPx,
     karaoke.lineSpacing,
@@ -792,12 +908,17 @@ export const KaraokeViewer: React.FC = () => {
     if (!karaokeOpen) return;
     if (lastTimelineRef.current !== timeline) {
       lastTimelineRef.current = timeline;
-      focusRef.current = { lineIndex: -1, breakId: null };
-      prewarmIdxRef.current = -1;
-      springRef.current.reset();
-      lastTrackYRef.current = 0;
-      if (lyricsTrackRef.current) {
-        lyricsTrackRef.current.style.transform = 'translate3d(0, 0px, 0)';
+      // Only hard-reset scroll position on an actual track / LRC switch — NEVER on same-track
+      // updates like Balanced ↔ Raw pacing toggles, retimeDeltas nudges, or streaming windows.
+      if (shouldResetKaraokeScrollTrack(lastTrackIdentityRef.current, trackIdentityKey)) {
+        lastTrackIdentityRef.current = trackIdentityKey;
+        focusRef.current = { lineIndex: -1, breakId: null };
+        prewarmIdxRef.current = -1;
+        springRef.current.reset();
+        lastTrackYRef.current = 0;
+        if (lyricsTrackRef.current) {
+          lyricsTrackRef.current.style.transform = 'translate3d(0, 0px, 0)';
+        }
       }
     }
     const centerRatio = (karaoke.verticalFocusPct ?? 46) / 100;
@@ -976,6 +1097,7 @@ export const KaraokeViewer: React.FC = () => {
     karaoke.lookaheadPrewarm,
     karaoke.showInstrumentalDots,
     rightTab,
+    trackIdentityKey,
   ]);
 
   const annotationsByLineIdx = useMemo(() => {
@@ -1745,7 +1867,10 @@ export const KaraokeViewer: React.FC = () => {
                   boxShadow: track
                     ? `0 24px 56px -18px rgba(0,0,0,0.82), 0 0 36px -18px color-mix(in srgb, ${eraAccent} ${Math.round(coverGlowAlpha * 80)}%, transparent)`
                     : '0 22px 48px -18px rgba(0,0,0,0.75)',
-                  transition: 'transform 90ms linear, box-shadow 500ms ease',
+                  transition:
+                    karaoke.motionCurve === 'heartbeat'
+                      ? 'box-shadow 500ms ease'
+                      : 'transform 90ms linear, box-shadow 500ms ease',
                   willChange: 'transform',
                 }}
               >
@@ -2180,92 +2305,28 @@ export const KaraokeViewer: React.FC = () => {
                     fontFamily: karaoke.fontFamily,
                   }}
                 >
-                  {karaoke.showInstrumentalDots !== false && timeline.breaks.some((b) => b.afterLineIndex === -1) && (
-                    <div
-                      className={`w-full transition-all duration-200 ${
-                        focus.breakId === 'intro' ? 'py-2' : 'h-0 overflow-hidden'
-                      }`}
-                    >
-                      <InstrumentalDots
-                        ref={(el) => {
-                          dotRefs.current.intro = el;
-                        }}
-                        align="center"
-                      />
-                    </div>
-                  )}
-
-                  {timeline.lines.map((line, idx) => {
-                    const isActive = idx === focus.lineIndex && !focus.breakId;
-                    const focusIdx = focus.lineIndex >= 0 ? focus.lineIndex : 0;
-                    const isPast = focus.lineIndex >= 0 && (idx < focusIdx || (idx === focusIdx && Boolean(focus.breakId)));
-                    const distance = Math.abs(idx - focusIdx);
-                    const annotation = annotationsByLineIdx[idx] ?? null;
-                    const prevSection = idx > 0 ? timeline.lines[idx - 1]?.section : null;
-                    const showSection = Boolean(
-                      karaoke.showSectionTags &&
-                        line.section &&
-                        line.section !== prevSection &&
-                        (karaoke.visibleLinesMode !== '3-line' || userScrolled || distance <= 1)
+                  {(() => {
+                    const approxLineH = Math.max(
+                      28,
+                      karaoke.fontSizePx * karaoke.lineSpacing +
+                        (karaoke.visibleLinesMode === '3-line'
+                          ? Math.max(karaoke.lineGapPx, 36)
+                          : karaoke.lineGapPx) +
+                        16
                     );
-                    const afterBreak =
-                      karaoke.showInstrumentalDots !== false
-                        ? timeline.breaks.find((b) => b.afterLineIndex === idx)
-                        : undefined;
-
-                    const blurPx =
-                      !isActive && (karaoke.transitionEffect === 'depth-blur' || karaoke.inactiveBlurPx > 0)
-                        ? Math.min(4.2, Math.max(karaoke.inactiveBlurPx * 0.55, distance * (karaoke.inactiveBlurPx * 0.3 + (karaoke.transitionEffect === 'depth-blur' ? 0.55 : 0))))
-                        : 0;
-
-                    const scaleVal = isActive
-                      ? karaoke.activeScale
-                      : karaoke.transitionEffect === 'kinetic-zoom'
-                        ? Math.max(0.84, 1 - distance * 0.045)
-                        : karaoke.transitionEffect === 'spring-slide'
-                          ? Math.max(0.94, 1 - distance * 0.015)
-                          : 1;
-
-                    const translateYOffset = isActive
-                      ? karaoke.highlightEffect === 'bold-lift'
-                        ? -4
-                        : 0
-                      : karaoke.transitionEffect === 'spring-slide'
-                        ? (isPast ? -4 : 5)
-                        : karaoke.transitionEffect === 'smooth-drift'
-                          ? (isPast ? -7 : 7)
-                          : 0;
-
-                    const pastOp = karaoke.pastLineOpacity ?? 0.42;
-                    const upcomingOp = karaoke.upcomingLineOpacity ?? 0.56;
-                    let baseOpacity: number;
-                    if (isActive) {
-                      baseOpacity = 1;
-                    } else if (karaoke.visibleLinesMode === '3-line' && !userScrolled) {
-                      baseOpacity =
-                        distance === 1
-                          ? (isPast ? pastOp : upcomingOp)
-                          : 0;
-                    } else if (karaoke.visibleLinesMode === '5-line' && !userScrolled) {
-                      baseOpacity =
-                        distance === 1
-                          ? (isPast ? pastOp : upcomingOp)
-                          : distance === 2
-                            ? (isPast ? pastOp * 0.62 : upcomingOp * 0.68)
-                            : 0;
-                    } else if (karaoke.visibleLinesMode === '7-line' && !userScrolled) {
-                      baseOpacity =
-                        distance === 1
-                          ? (isPast ? pastOp : upcomingOp)
-                          : distance === 2
-                            ? (isPast ? pastOp * 0.72 : upcomingOp * 0.76)
-                            : distance === 3
-                              ? (isPast ? pastOp * 0.48 : upcomingOp * 0.52)
-                              : 0;
-                    } else {
-                      const tierOp = isPast ? pastOp : upcomingOp;
-                      baseOpacity = Math.max(0.16, tierOp - Math.max(0, distance - 1) * 0.05);
-                    }
+                    const cullWindow = computeKaraokeCullWindow({
+                      lineCount: timeline.lines.length,
+                      focusLineIndex: focus.lineIndex,
+                      userScrolled,
+                      containerH: viewportH || layoutMetricsRef.current.containerH,
+                      approxLineH,
+                    });
+                    const hasIntroBreak =
+                      karaoke.showInstrumentalDots !== false &&
+                      timeline.breaks.some((b) => b.afterLineIndex === -1);
+                    const introBreakCulled = hasIntroBreak
+                      ? isKaraokeBreakCulled(-1, 'intro', focus.breakId, userScrolled, cullWindow)
+                      : false;
 
                     const clampedFontSize = `clamp(${Math.max(18, Math.round(karaoke.fontSizePx * 0.7))}px, ${
                       karaoke.visibleLinesMode === '3-line' ? '3.1vw' : '2.7vw'
@@ -2278,57 +2339,201 @@ export const KaraokeViewer: React.FC = () => {
                           : 28
                         : 0;
                     const linePadX = Math.max(karaoke.activeCardStyle !== 'none' ? padX : 6, badgePad);
+                    const pastOp = karaoke.pastLineOpacity ?? 0.42;
+                    const upcomingOp = karaoke.upcomingLineOpacity ?? 0.56;
 
                     return (
-                      <React.Fragment key={line.index}>
-                        <KaraokeLineRow
-                          line={line}
-                          idx={idx}
-                          isActive={isActive}
-                          isPast={isPast}
-                          distance={distance}
-                          baseOpacity={baseOpacity}
-                          blurPx={blurPx}
-                          scaleVal={scaleVal}
-                          translateYOffset={translateYOffset}
-                          showSection={showSection}
-                          annotation={annotation}
-                          geniusData={geniusData}
-                          align={align}
-                          justifyContent={justifyContent}
-                          transformOrigin={transformOrigin}
-                          linePadX={linePadX}
-                          clampedFontSize={clampedFontSize}
-                          transitionDurationMs={transitionDurationMs}
-                          motionEasing={motionEasing}
-                          karaoke={karaoke}
-                          activeColor={activeColor}
-                          wordColor={wordColor}
-                          endStop={endStop}
-                          pillFill={pillFill}
-                          inactiveColor={inactiveColor}
-                          onSeek={seek}
-                          onOpenGenius={openGeniusDrawer}
-                          registerLineEl={registerLineEl}
-                        />
-
-                        {afterBreak && (
+                      <>
+                        {hasIntroBreak && (
                           <div
-                            className={`w-full transition-[padding,height] duration-200 ${
-                              focus.breakId === afterBreak.id ? 'py-2' : 'h-0 overflow-hidden'
+                            aria-hidden={introBreakCulled ? 'true' : undefined}
+                            className={`w-full transition-all duration-200 ${
+                              focus.breakId === 'intro' ? 'py-2' : 'h-0 overflow-hidden'
                             }`}
+                            style={{
+                              visibility: introBreakCulled ? 'hidden' : 'visible',
+                              pointerEvents: introBreakCulled ? 'none' : undefined,
+                            }}
                           >
                             <InstrumentalDots
                               ref={(el) => {
-                                dotRefs.current[afterBreak.id] = el;
+                                dotRefs.current.intro = el;
                               }}
-                              align={align}
+                              align="center"
                             />
                           </div>
                         )}
-                      </React.Fragment>
+
+                        {timeline.lines.map((line, idx) => {
+                          const isActive = idx === focus.lineIndex && !focus.breakId;
+                          const focusIdx = focus.lineIndex >= 0 ? focus.lineIndex : 0;
+                          const isPast =
+                            focus.lineIndex >= 0 &&
+                            (idx < focusIdx || (idx === focusIdx && Boolean(focus.breakId)));
+                          const distance = Math.abs(idx - focusIdx);
+                          const isCulled = isKaraokeLineCulled(idx, cullWindow);
+                          const isNear = !isCulled && distance <= 6;
+                          const isBlurRange = !isCulled && distance <= 8;
+                          const annotation = annotationsByLineIdx[idx] ?? null;
+                          const prevSection = idx > 0 ? timeline.lines[idx - 1]?.section : null;
+                          const showSection = Boolean(
+                            karaoke.showSectionTags &&
+                              line.section &&
+                              line.section !== prevSection &&
+                              (karaoke.visibleLinesMode !== '3-line' || userScrolled || distance <= 1)
+                          );
+                          const afterBreak =
+                            karaoke.showInstrumentalDots !== false
+                              ? timeline.breaks.find((b) => b.afterLineIndex === idx)
+                              : undefined;
+                          const afterBreakCulled = afterBreak
+                            ? isKaraokeBreakCulled(
+                                idx,
+                                afterBreak.id,
+                                focus.breakId,
+                                userScrolled,
+                                cullWindow
+                              )
+                            : false;
+
+                          const blurPx =
+                            !isActive &&
+                            isBlurRange &&
+                            (karaoke.transitionEffect === 'depth-blur' || karaoke.inactiveBlurPx > 0)
+                              ? Math.min(
+                                  4.2,
+                                  Math.max(
+                                    karaoke.inactiveBlurPx * 0.55,
+                                    distance *
+                                      (karaoke.inactiveBlurPx * 0.3 +
+                                        (karaoke.transitionEffect === 'depth-blur' ? 0.55 : 0))
+                                  )
+                                )
+                              : 0;
+
+                          const scaleVal = isCulled
+                            ? 1
+                            : isActive
+                              ? karaoke.activeScale
+                              : karaoke.transitionEffect === 'kinetic-zoom'
+                                ? Math.max(0.84, 1 - distance * 0.045)
+                                : karaoke.transitionEffect === 'spring-slide'
+                                  ? Math.max(0.94, 1 - distance * 0.015)
+                                  : 1;
+
+                          const translateYOffset = isCulled
+                            ? 0
+                            : isActive
+                              ? karaoke.highlightEffect === 'bold-lift'
+                                ? -4
+                                : 0
+                              : karaoke.transitionEffect === 'spring-slide'
+                                ? isPast
+                                  ? -4
+                                  : 5
+                                : karaoke.transitionEffect === 'smooth-drift'
+                                  ? isPast
+                                    ? -7
+                                    : 7
+                                  : 0;
+
+                          let baseOpacity: number;
+                          if (isCulled) {
+                            baseOpacity = 0;
+                          } else if (isActive) {
+                            baseOpacity = 1;
+                          } else if (karaoke.visibleLinesMode === '3-line' && !userScrolled) {
+                            baseOpacity = distance === 1 ? (isPast ? pastOp : upcomingOp) : 0;
+                          } else if (karaoke.visibleLinesMode === '5-line' && !userScrolled) {
+                            baseOpacity =
+                              distance === 1
+                                ? isPast
+                                  ? pastOp
+                                  : upcomingOp
+                                : distance === 2
+                                  ? isPast
+                                    ? pastOp * 0.62
+                                    : upcomingOp * 0.68
+                                  : 0;
+                          } else if (karaoke.visibleLinesMode === '7-line' && !userScrolled) {
+                            baseOpacity =
+                              distance === 1
+                                ? isPast
+                                  ? pastOp
+                                  : upcomingOp
+                                : distance === 2
+                                  ? isPast
+                                    ? pastOp * 0.72
+                                    : upcomingOp * 0.76
+                                  : distance === 3
+                                    ? isPast
+                                      ? pastOp * 0.48
+                                      : upcomingOp * 0.52
+                                    : 0;
+                          } else {
+                            const tierOp = isPast ? pastOp : upcomingOp;
+                            baseOpacity = Math.max(0.16, tierOp - Math.max(0, distance - 1) * 0.05);
+                          }
+
+                          return (
+                            <React.Fragment key={line.index}>
+                              <KaraokeLineRow
+                                line={line}
+                                idx={idx}
+                                isActive={isActive}
+                                isNear={isNear}
+                                isBlurRange={isBlurRange}
+                                isCulled={isCulled}
+                                baseOpacity={baseOpacity}
+                                blurPx={blurPx}
+                                scaleVal={scaleVal}
+                                translateYOffset={translateYOffset}
+                                showSection={showSection}
+                                annotation={annotation}
+                                geniusData={geniusData}
+                                align={align}
+                                justifyContent={justifyContent}
+                                transformOrigin={transformOrigin}
+                                linePadX={linePadX}
+                                clampedFontSize={clampedFontSize}
+                                transitionDurationMs={transitionDurationMs}
+                                motionEasing={motionEasing}
+                                karaoke={karaoke}
+                                activeColor={activeColor}
+                                wordColor={wordColor}
+                                endStop={endStop}
+                                pillFill={pillFill}
+                                inactiveColor={inactiveColor}
+                                onSeek={seek}
+                                onOpenGenius={openGeniusDrawer}
+                                registerLineEl={registerLineEl}
+                              />
+
+                              {afterBreak && (
+                                <div
+                                  aria-hidden={afterBreakCulled ? 'true' : undefined}
+                                  className={`w-full transition-[padding,height] duration-200 ${
+                                    focus.breakId === afterBreak.id ? 'py-2' : 'h-0 overflow-hidden'
+                                  }`}
+                                  style={{
+                                    visibility: afterBreakCulled ? 'hidden' : 'visible',
+                                    pointerEvents: afterBreakCulled ? 'none' : undefined,
+                                  }}
+                                >
+                                  <InstrumentalDots
+                                    ref={(el) => {
+                                      dotRefs.current[afterBreak.id] = el;
+                                    }}
+                                    align={align}
+                                  />
+                                </div>
+                              )}
+                            </React.Fragment>
+                          );
+                        })}
+                      </>
                     );
-                  })}
+                  })()}
                 </div>
               )}
 

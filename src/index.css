@@ -503,11 +503,15 @@ input[type='range'].vault-slider::-moz-range-thumb {
 .lyric-line-gpu {
   --karaoke-rate-scale: 1;
   --prewarm: 0;
-  will-change: transform, opacity;
   backface-visibility: hidden;
   opacity: min(1, calc(var(--base-op, 0.34) + var(--prewarm, 0)));
   transition: transform calc(260ms * var(--anim-mult) * var(--karaoke-rate-scale, 1)) cubic-bezier(0.22, 1, 0.36, 1),
               opacity calc(220ms * var(--anim-mult) * var(--karaoke-rate-scale, 1)) ease;
+}
+
+.lyric-line-gpu[data-active="1"],
+.lyric-line-gpu[data-near="1"] {
+  will-change: transform, opacity;
 }
 
 .lyric-line-gpu[data-resting="1"],

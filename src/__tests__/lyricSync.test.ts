@@ -13,10 +13,26 @@ import {
   buildLyricSyncCacheFilename,
   computeBaseLrcHash,
   resolveKaraokeSyncDisplayStatus,
+  sanitizeAiWordSyncSettings,
   type AlignedLine,
   type BatchAlignmentState,
   type WordSyncProgressEvent,
 } from '../audio/lyricSyncTypes';
+import {
+  buildKaraokeTrackIdentity,
+  computeKaraokeCullWindow,
+  estimateSyllables,
+  formatPacingTooltip,
+  isKaraokeBreakCulled,
+  isKaraokeLineCulled,
+  paceAlignedLyrics,
+  shouldResetKaraokeScrollTrack,
+} from '../audio/wordTimingPacer';
+import {
+  applyAiWordSyncToTimeline,
+  evaluateKaraokeFrame,
+  prepareKaraokeTimeline,
+} from '../utils/karaokeTiming';
 import {
   buildVocabSetFromJson,
   expandNumberToWords,
@@ -1266,3 +1282,438 @@ describe('Wave 5 — First-Click Toggle Reliability, Batch Queue, gpuLock Auto-R
     }
   });
 });
+
+describe('Wave 6 — Word/Line Timing Pacer, Offscreen Culling, Frame Evaluation & Hook Safety', () => {
+  function makeLine(
+    lineIndex: number,
+    startMs: number,
+    endMs: number,
+    words: Array<{ text: string; startMs: number; endMs: number; confidence?: number; isAdlib?: boolean; isPunctuation?: boolean }>,
+    extra?: Partial<AlignedLine>
+  ): AlignedLine {
+    return {
+      lineIndex,
+      lrcStartMs: startMs,
+      startMs,
+      endMs,
+      speechEndMs: extra?.speechEndMs ?? endMs,
+      confidence: extra?.confidence ?? 0.85,
+      source: extra?.source ?? 'aligned',
+      words: words.map((w) => ({
+        text: w.text,
+        startMs: w.startMs,
+        endMs: w.endMs,
+        confidence: w.confidence ?? 0.85,
+        ...(w.isAdlib !== undefined ? { isAdlib: w.isAdlib } : {}),
+        ...(w.isPunctuation !== undefined ? { isPunctuation: w.isPunctuation } : {}),
+      })),
+      ...(extra?.warning ? { warning: extra.warning } : {}),
+    };
+  }
+
+  it('estimates syllables accurately across English, hip-hop slang, -in reductions, compounds, numbers, and pure punctuation', () => {
+    expect(estimateSyllables('...')).toBe(0);
+    expect(estimateSyllables('—')).toBe(0);
+    expect(estimateSyllables('?')).toBe(0);
+    expect(estimateSyllables('')).toBe(0);
+
+    expect(estimateSyllables("I'm")).toBe(1);
+    expect(estimateSyllables("don't")).toBe(1);
+    expect(estimateSyllables("ain't")).toBe(1);
+    expect(estimateSyllables("gon'")).toBe(1);
+    expect(estimateSyllables("'cause")).toBe(1);
+    expect(estimateSyllables('yeah')).toBe(1);
+    expect(estimateSyllables('ooh')).toBe(1);
+    expect(estimateSyllables('ayy')).toBe(1);
+    expect(estimateSyllables('uh')).toBe(1);
+
+    expect(estimateSyllables('gonna')).toBe(2);
+    expect(estimateSyllables('tryna')).toBe(2);
+    expect(estimateSyllables('wanna')).toBe(2);
+    expect(estimateSyllables('imma')).toBe(2);
+    expect(estimateSyllables("runnin'")).toBe(2);
+    expect(estimateSyllables("trippin'")).toBe(2);
+
+    expect(estimateSyllables('cigarettes')).toBe(3);
+    expect(estimateSyllables('fast-paced')).toBe(2);
+    expect(estimateSyllables('999')).toBe(3);
+    expect(estimateSyllables('24/7')).toBe(4);
+  });
+
+  it('handles empty lines, single-word lines, ad-libs, and punctuation tokens cleanly', () => {
+    const input: AlignedLine[] = [
+      makeLine(0, 1000, 1000, [], { source: 'skipped_nonvocal' }),
+      makeLine(1, 2000, 2600, [
+        { text: 'Yeah', startMs: 2000, endMs: 2550 },
+        { text: '...', startMs: 2550, endMs: 2580, isPunctuation: true },
+      ]),
+      makeLine(2, 3000, 4200, [
+        { text: 'Smoke', startMs: 3000, endMs: 3400 },
+        { text: 'out', startMs: 3420, endMs: 3750 },
+        { text: '(Uh)', startMs: 3800, endMs: 4100, isAdlib: true },
+      ]),
+    ];
+
+    const res = paceAlignedLyrics(input, { mode: 'balanced' });
+    expect(res.lines.length).toBe(3);
+    expect(res.lines[0]!.words.length).toBe(0);
+    // Punctuation token re-attached cleanly at previous spoken word end without overlap
+    expect(res.lines[1]!.words[1]!.startMs).toBe(res.lines[1]!.words[0]!.endMs);
+    expect(res.lines[2]!.words[2]!.isAdlib).toBe(true);
+  });
+
+  it('expands ultra-short rushed words safely without overlaps while preserving dense double-time triplets', () => {
+    // Line 0: ultra-short 20ms word with adjacent empty gap
+    const rushed = makeLine(0, 1000, 2600, [
+      { text: 'Smoke', startMs: 1000, endMs: 1020 }, // 20ms rushed!
+      { text: 'cigarettes', startMs: 1300, endMs: 1950 },
+      { text: 'tonight', startMs: 2000, endMs: 2500 },
+    ]);
+    // Line 1: legitimate fast double-time triplet (3 words in 240ms -> 80ms each)
+    const triplet = makeLine(1, 3000, 3260, [
+      { text: 'run', startMs: 3000, endMs: 3080, confidence: 0.9 },
+      { text: 'it', startMs: 3080, endMs: 3160, confidence: 0.9 },
+      { text: 'up', startMs: 3160, endMs: 3240, confidence: 0.9 },
+    ]);
+    const next = makeLine(2, 3300, 4200, [
+      { text: 'yeah', startMs: 3300, endMs: 3900 },
+    ]);
+
+    const res = paceAlignedLyrics([rushed, triplet, next], { mode: 'balanced' });
+    const w0 = res.lines[0]!.words[0]!;
+    expect(w0.endMs - w0.startMs).toBeGreaterThanOrEqual(98); // expanded into gap
+    expect(w0.endMs).toBeLessThanOrEqual(res.lines[0]!.words[1]!.startMs);
+    expect(res.stats.expandedShortWords).toBeGreaterThanOrEqual(1);
+
+    // Double-time triplet stays crisp & non-overlapping with line 2
+    const tWords = res.lines[1]!.words;
+    expect(tWords[0]!.endMs - tWords[0]!.startMs).toBeGreaterThanOrEqual(65);
+    expect(tWords[0]!.endMs - tWords[0]!.startMs).toBeLessThanOrEqual(110);
+    expect(res.lines[1]!.endMs).toBeLessThanOrEqual(res.lines[2]!.startMs);
+  });
+
+  it('preserves 1-2 word melodic chorus holds and trims dragged 5s line endings cleanly into resting state', () => {
+    // Line 0: genuine 1-word melodic chorus hold (2.6s) -> preserved
+    const hold = makeLine(0, 1000, 3600, [
+      { text: 'Forever', startMs: 1000, endMs: 3600, confidence: 0.92 },
+    ]);
+    // Line 1: normal bar whose last word drags for 5.0s across an instrumental gap
+    const draggedEnd = makeLine(1, 5000, 11000, [
+      { text: 'I', startMs: 5000, endMs: 5250 },
+      { text: 'smoke', startMs: 5250, endMs: 5650 },
+      { text: 'my', startMs: 5650, endMs: 5900 },
+      { text: 'pain', startMs: 5900, endMs: 10900 }, // 5000ms dragged tail!
+    ]);
+    const nextBar = makeLine(2, 12000, 14000, [
+      { text: 'away', startMs: 12000, endMs: 12900 },
+    ]);
+
+    const res = paceAlignedLyrics([hold, draggedEnd, nextBar], { mode: 'balanced' });
+    // Melodic hold preserved without false trimming
+    expect(res.lines[0]!.words[0]!.endMs - res.lines[0]!.words[0]!.startMs).toBe(2600);
+    expect(res.lines[0]!.timingFlags ?? []).not.toContain('line_too_slow');
+
+    // Dragged ending trimmed cleanly
+    const l1 = res.lines[1]!;
+    const lastW = l1.words[3]!;
+    expect(lastW.endMs - lastW.startMs).toBeLessThanOrEqual(1200);
+    expect(l1.speechEndMs).toBe(lastW.endMs);
+    expect(l1.timingFlags).toContain('trimmed_line_end');
+    expect(l1.rawEndMs).toBe(11000);
+    expect(res.stats.trimmedLineEnds).toBeGreaterThanOrEqual(1);
+  });
+
+  it('repairs skewed whole lines while preserving genuine high-confidence internal clause pauses', () => {
+    // Line 0: skewed (one word eats 75% while 3 words are starved < 50ms)
+    const skewed = makeLine(0, 1000, 4200, [
+      { text: 'I', startMs: 1000, endMs: 1040, confidence: 0.45 },
+      { text: 'cannot', startMs: 1040, endMs: 1080, confidence: 0.45 },
+      { text: 'feel', startMs: 1080, endMs: 1120, confidence: 0.45 },
+      { text: 'nothing', startMs: 1120, endMs: 3900, confidence: 0.45 },
+    ]);
+
+    // Line 1: genuine high-confidence clause pause (700ms gap between "wait" and "hold")
+    const clausePause = makeLine(1, 5000, 7400, [
+      { text: 'Stop', startMs: 5000, endMs: 5320, confidence: 0.92 },
+      { text: 'wait', startMs: 5340, endMs: 5700, confidence: 0.94 },
+      { text: 'hold', startMs: 6400, endMs: 6820, confidence: 0.93 },
+      { text: 'on', startMs: 6840, endMs: 7200, confidence: 0.91 },
+    ]);
+
+    const res = paceAlignedLyrics([skewed, clausePause], { mode: 'balanced' });
+    expect(res.lines[0]!.timingFlags).toContain('line_skewed_words');
+    expect(res.lines[0]!.words[0]!.endMs - res.lines[0]!.words[0]!.startMs).toBeGreaterThan(100);
+    expect(res.lines[0]!.words[3]!.endMs - res.lines[0]!.words[3]!.startMs).toBeLessThan(1600);
+
+    // High-confidence clause pause remains intact (~700ms)
+    const gap = res.lines[1]!.words[2]!.startMs - res.lines[1]!.words[1]!.endMs;
+    expect(gap).toBeGreaterThanOrEqual(650);
+  });
+
+  it('repairs smeared 10s whole lines, expands compressed 300ms lines into slack, and flags uniform fallbacks', () => {
+    // Line 0: smeared 10s line (6 words stretched over 10,000ms)
+    const smeared = makeLine(0, 1000, 11000, [
+      { text: 'I', startMs: 1000, endMs: 2200, confidence: 0.45 },
+      { text: 'been', startMs: 2500, endMs: 4100, confidence: 0.45 },
+      { text: 'smoking', startMs: 4500, endMs: 6400, confidence: 0.45 },
+      { text: 'all', startMs: 6800, endMs: 8200, confidence: 0.45 },
+      { text: 'night', startMs: 8500, endMs: 9700, confidence: 0.45 },
+      { text: 'long', startMs: 9900, endMs: 11000, confidence: 0.45 },
+    ]);
+
+    // Line 1: compressed 300ms line WITH plenty of free slack before Line 2 (15000ms)
+    const compressedWithSlack = makeLine(1, 12000, 12300, [
+      { text: 'Tryna', startMs: 12000, endMs: 12050 },
+      { text: 'find', startMs: 12050, endMs: 12100 },
+      { text: 'my', startMs: 12100, endMs: 12150 },
+      { text: 'way', startMs: 12150, endMs: 12200 },
+      { text: 'back', startMs: 12200, endMs: 12250 },
+      { text: 'home', startMs: 12250, endMs: 12300 },
+    ]);
+
+    // Line 2: compressed 300ms line WITHOUT slack (Line 3 starts at 15310ms)
+    const compressedNoSlack = makeLine(2, 15000, 15300, [
+      { text: 'Every', startMs: 15000, endMs: 15050 },
+      { text: 'single', startMs: 15050, endMs: 15100 },
+      { text: 'day', startMs: 15100, endMs: 15150 },
+      { text: 'I', startMs: 15150, endMs: 15200 },
+      { text: 'pray', startMs: 15200, endMs: 15250 },
+      { text: 'now', startMs: 15250, endMs: 15300 },
+    ]);
+
+    // Line 3: uniform fallback (equal 400ms slices across varied syllables, 0 gaps)
+    const uniformFallback = makeLine(3, 15310, 16910, [
+      { text: 'I', startMs: 15310, endMs: 15710, confidence: 0.4 },
+      { text: 'cigarettes', startMs: 15710, endMs: 16110, confidence: 0.4 },
+      { text: 'in', startMs: 16110, endMs: 16510, confidence: 0.4 },
+      { text: 'forever', startMs: 16510, endMs: 16910, confidence: 0.4 },
+    ]);
+
+    const res = paceAlignedLyrics(
+      [smeared, compressedWithSlack, compressedNoSlack, uniformFallback],
+      { mode: 'balanced' }
+    );
+
+    // Smeared line compacted & speechEndMs pulled in cleanly
+    expect(res.lines[0]!.timingFlags).toContain('line_too_slow');
+    expect(res.lines[0]!.speechEndMs).toBeLessThan(6500);
+
+    // Compressed with slack expanded into free space
+    expect(res.lines[1]!.timingFlags).toContain('line_too_fast');
+    expect(res.lines[1]!.endMs).toBeGreaterThan(13000);
+    expect(res.lines[1]!.endMs).toBeLessThanOrEqual(15000 - 40);
+
+    // Compressed without slack stays non-overlapping and flagged
+    expect(res.lines[2]!.timingFlags).toContain('line_too_fast');
+    expect(res.lines[2]!.endMs).toBeLessThanOrEqual(res.lines[3]!.startMs);
+
+    // Uniform fallback flagged & gently syllable-weighted ("cigarettes" > "I")
+    expect(res.lines[3]!.timingFlags).toContain('line_uniform_fallback');
+    const iDur = res.lines[3]!.words[0]!.endMs - res.lines[3]!.words[0]!.startMs;
+    const cigDur = res.lines[3]!.words[1]!.endMs - res.lines[3]!.words[1]!.startMs;
+    expect(cigDur).toBeGreaterThan(iDur);
+  });
+
+  it('sanitizes malformed NaN/Infinity/negative/overlapping inputs and stays strictly immutable in raw & balanced modes', () => {
+    const badInput: AlignedLine[] = [
+      makeLine(0, -500, Number.NaN, [
+        { text: 'Broken', startMs: Number.NaN, endMs: -10, confidence: Number.NaN },
+        { text: 'times', startMs: 5000, endMs: 4000, confidence: 2.5 },
+        { text: 'overlap', startMs: 4500, endMs: Number.POSITIVE_INFINITY, confidence: -1 },
+      ]),
+      makeLine(1, 3000, 4200, [
+        { text: 'Next', startMs: 3000, endMs: 3500 },
+        { text: 'bar', startMs: 3400, endMs: 4000 },
+      ]),
+    ];
+
+    const snapshotBefore = JSON.stringify(badInput, (_k, v) =>
+      typeof v === 'number' && !Number.isFinite(v) ? String(v) : v
+    );
+
+    const balanced = paceAlignedLyrics(badInput, { mode: 'balanced' });
+    expect(balanced.stats.sanitizedItems).toBeGreaterThan(0);
+    for (let i = 0; i < balanced.lines.length; i++) {
+      const ln = balanced.lines[i]!;
+      expect(Number.isFinite(ln.startMs)).toBe(true);
+      expect(Number.isFinite(ln.endMs)).toBe(true);
+      expect(ln.startMs).toBeGreaterThanOrEqual(0);
+      expect(ln.endMs).toBeGreaterThanOrEqual(ln.startMs);
+      if (i > 0) {
+        expect(balanced.lines[i - 1]!.endMs).toBeLessThanOrEqual(ln.startMs);
+      }
+      for (let wi = 0; wi < ln.words.length; wi++) {
+        const w = ln.words[wi]!;
+        expect(Number.isFinite(w.startMs)).toBe(true);
+        expect(Number.isFinite(w.endMs)).toBe(true);
+        expect(w.endMs).toBeGreaterThan(w.startMs);
+        if (wi > 0) {
+          expect(w.startMs).toBeGreaterThanOrEqual(ln.words[wi - 1]!.endMs);
+        }
+      }
+    }
+
+    // Raw mode returns untouched values and never mutates input
+    const cleanInput = [
+      Object.freeze({
+        ...makeLine(0, 1000, 6000, [
+          { text: 'Raw', startMs: 1000, endMs: 1020 },
+          { text: 'tail', startMs: 1020, endMs: 6000 },
+        ]),
+      }),
+    ];
+    const rawRes = paceAlignedLyrics(cleanInput, { mode: 'raw' });
+    expect(rawRes.lines[0]!.words[0]!.endMs).toBe(1020);
+    expect(rawRes.lines[0]!.words[1]!.endMs).toBe(6000);
+    expect(rawRes.stats.repairedLines).toBe(0);
+    expect(formatPacingTooltip(rawRes.stats)).toContain('Raw Aligner');
+
+    const snapshotAfter = JSON.stringify(badInput, (_k, v) =>
+      typeof v === 'number' && !Number.isFinite(v) ? String(v) : v
+    );
+    expect(snapshotAfter).toBe(snapshotBefore);
+  });
+
+  it('hydrates legacy settings safely, preserves retimeDeltas order after pacing, and keeps trailing streaming lines conservative', () => {
+    // Legacy persisted settings without timingPacingMode default to 'balanced'
+    const legacy = sanitizeAiWordSyncSettings({ defaultSyncMode: 'ai', alignmentMode: 'precision' });
+    expect(legacy.timingPacingMode).toBe('balanced');
+    expect(sanitizeAiWordSyncSettings({ timingPacingMode: 'raw' }).timingPacingMode).toBe('raw');
+
+    // Streaming: line 0 (completed with successor) gets trimmed; trailing line 1 stays conservative/uncapped
+    const streamLines = [
+      makeLine(0, 1000, 7000, [
+        { text: 'Done', startMs: 1000, endMs: 1400 },
+        { text: 'tail', startMs: 1400, endMs: 6900 },
+      ]),
+      makeLine(1, 7500, 13000, [
+        { text: 'Streaming', startMs: 7500, endMs: 12900 },
+      ]),
+    ];
+    const streamRes = paceAlignedLyrics(streamLines, { mode: 'balanced', isStreaming: true });
+    expect(streamRes.lines[0]!.words[1]!.endMs).toBeLessThan(3500);
+    expect(streamRes.lines[1]!.words[0]!.endMs).toBe(12900); // untouched while trailing in-flight!
+
+    // Exact pipeline order: activeAiLines -> paceAlignedLyrics -> applyAiWordSyncToTimeline(retimeDeltas)
+    const baseTimeline = prepareKaraokeTimeline([
+      { index: 0, startMs: 1000, endMs: 7500, text: 'Done tail' },
+      { index: 1, startMs: 7500, endMs: 13000, text: 'Streaming' },
+    ]);
+    const paced = paceAlignedLyrics(streamLines, { mode: 'balanced' });
+    const withRetime = applyAiWordSyncToTimeline(baseTimeline, paced.lines, {
+      wordLeadMs: 0,
+      retimeDeltasMs: { 0: 250 },
+    });
+    expect(withRetime.lines[0]!.words[0]!.startMs).toBe(paced.lines[0]!.words[0]!.startMs + 250);
+    expect(withRetime.lines[0]!.speechEndMs).toBe(paced.lines[0]!.speechEndMs + 250);
+  });
+
+  it('computes geometry-preserving offscreen cull windows and protects userScrolled, intro, and active breaks', () => {
+    // 300-line track focused at line 150 on a 900px viewport (~50px line height)
+    const win = computeKaraokeCullWindow({
+      lineCount: 300,
+      focusLineIndex: 150,
+      userScrolled: false,
+      containerH: 900,
+      approxLineH: 50,
+    });
+    expect(win.cullEnabled).toBe(true);
+    expect(win.cullRadius).toBeGreaterThanOrEqual(16);
+    expect(isKaraokeLineCulled(150, win)).toBe(false);
+    expect(isKaraokeLineCulled(150 - win.cullRadius, win)).toBe(false);
+    expect(isKaraokeLineCulled(150 + win.cullRadius, win)).toBe(false);
+    expect(isKaraokeLineCulled(0, win)).toBe(true);
+    expect(isKaraokeLineCulled(299, win)).toBe(true);
+
+    // Active break is NEVER culled even if far away; inactive distant break IS culled
+    expect(isKaraokeBreakCulled(10, 'gap-10', null, false, win)).toBe(true);
+    expect(isKaraokeBreakCulled(10, 'gap-10', 'gap-10', false, win)).toBe(false);
+    expect(isKaraokeBreakCulled(150, 'gap-150', null, false, win)).toBe(false);
+
+    // Intro (focusLineIndex < 0): keeps >= 28 top lines visible and culls far below fold
+    const introWin = computeKaraokeCullWindow({
+      lineCount: 300,
+      focusLineIndex: -1,
+      userScrolled: false,
+      containerH: 800,
+      approxLineH: 50,
+    });
+    expect(introWin.visibleStart).toBe(0);
+    expect(introWin.visibleEnd).toBeGreaterThanOrEqual(27);
+    expect(isKaraokeLineCulled(0, introWin)).toBe(false);
+    expect(isKaraokeLineCulled(250, introWin)).toBe(true);
+    expect(isKaraokeBreakCulled(-1, 'intro', null, false, introWin)).toBe(false);
+
+    // userScrolled === true: NEVER culls ANY line or break
+    const scrolledWin = computeKaraokeCullWindow({
+      lineCount: 300,
+      focusLineIndex: 150,
+      userScrolled: true,
+      containerH: 900,
+      approxLineH: 50,
+    });
+    expect(scrolledWin.cullEnabled).toBe(false);
+    expect(isKaraokeLineCulled(0, scrolledWin)).toBe(false);
+    expect(isKaraokeLineCulled(299, scrolledWin)).toBe(false);
+    expect(isKaraokeBreakCulled(10, 'gap-10', null, true, scrolledWin)).toBe(false);
+  });
+
+  it('evaluates inter-word gaps, resting tails, playback rates, track identity, and Rules-of-Hooks invariants cleanly', async () => {
+    const baseTimeline = prepareKaraokeTimeline([
+      { index: 0, startMs: 1000, endMs: 8000, text: 'Smoke pain' },
+      { index: 1, startMs: 8000, endMs: 10000, text: 'Next bar' },
+    ]);
+    const paced = paceAlignedLyrics([
+      makeLine(0, 1000, 7000, [
+        { text: 'Smoke', startMs: 1000, endMs: 1400 },
+        { text: 'pain', startMs: 1900, endMs: 6800 }, // 500ms inter-word gap + dragged ending!
+      ]),
+      makeLine(1, 8000, 9200, [
+        { text: 'Next', startMs: 8000, endMs: 8500 },
+        { text: 'bar', startMs: 8500, endMs: 9000 },
+      ]),
+    ]);
+    const timeline = applyAiWordSyncToTimeline(baseTimeline, paced.lines, { wordLeadMs: 0 });
+
+    // Inside inter-word gap (1650ms between "Smoke" end 1400ms and "pain" start 1900ms):
+    // word 0 holds cleanly at wordProgress = 1 and inInterWordGap = true (zero snap-back to 0!)
+    const gapFrame = evaluateKaraokeFrame(timeline, 1650);
+    expect(gapFrame.activeLineIndex).toBe(0);
+    expect(gapFrame.wordIndex).toBe(0);
+    expect(gapFrame.wordProgress).toBe(1);
+    expect(gapFrame.inInterWordGap).toBe(true);
+
+    // Immediately after trimmed speechEndMs (2420ms) before any break starts: clean resting state
+    const restFrame = evaluateKaraokeFrame(timeline, 2700);
+    expect(restFrame.activeLineIndex).toBe(0);
+    expect(restFrame.isRestingAfterSpeech).toBe(true);
+    expect(restFrame.lineProgress).toBe(1);
+    expect(restFrame.wordProgress).toBe(1);
+
+    // Deeper into the 5.5s silent gap (4500ms): instrumental break activates cleanly with line complete
+    const breakFrame = evaluateKaraokeFrame(timeline, 4500);
+    expect(breakFrame.activeBreakId).toBe('gap-0');
+    expect(breakFrame.lineProgress).toBe(1);
+    expect(breakFrame.wordProgress).toBe(1);
+
+    // Same-track identity helper prevents scroll-Y hard reset on Balanced <-> Raw toggles
+    const idA = buildKaraokeTrackIdentity('trk_1', 'abc123def456', true);
+    const idASame = buildKaraokeTrackIdentity('trk_1', 'abc123def456', true);
+    const idB = buildKaraokeTrackIdentity('trk_2', 'abc123def456', true);
+    expect(shouldResetKaraokeScrollTrack(idA, idASame)).toBe(false);
+    expect(shouldResetKaraokeScrollTrack(idA, idB)).toBe(true);
+
+    // Rules-of-Hooks static regression guard (React error #310 protection)
+    const viewerSrc = await fs.readFile(path.join(process.cwd(), 'src/components/KaraokeViewer.tsx'), 'utf8');
+    const panelSrc = await fs.readFile(path.join(process.cwd(), 'src/components/LyricsPanel.tsx'), 'utf8');
+    expect(viewerSrc.indexOf('annotationsByLineIdx')).toBeGreaterThan(-1);
+    expect(viewerSrc.indexOf('annotationsByLineIdx')).toBeLessThan(
+      viewerSrc.indexOf('if (!karaokeOpen) return null;')
+    );
+    expect(panelSrc.indexOf('upNextEntries')).toBeGreaterThan(-1);
+    expect(panelSrc.indexOf('upNextEntries')).toBeLessThan(
+      panelSrc.indexOf("if (position === 'hidden') return null;")
+    );
+  });
+});
+

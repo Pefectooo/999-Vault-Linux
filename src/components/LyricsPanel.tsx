@@ -33,6 +33,12 @@ import { useTrackEnrichment } from '../hooks/useTrackEnrichment';
 import { getEraAccent, resolveCanonicalEra } from '../constants/eras';
 import { computeBaseLrcHash } from '../audio/lyricSyncTypes';
 import {
+  buildKaraokeTrackIdentity,
+  formatPacingTooltip,
+  paceAlignedLyrics,
+  shouldResetKaraokeScrollTrack,
+} from '../audio/wordTimingPacer';
+import {
   CriticallyDampedSpring,
   applyAiWordSyncToTimeline,
   computeCenteredScrollTop,
@@ -189,18 +195,20 @@ export const LyricsPanel: React.FC = () => {
     pushToast('Imported .LRC', `${parsed.lines.length} lines loaded`, 'success');
   };
 
-  const activeAiLines = useMemo(() => {
-    if (effectiveSyncMode !== 'ai') return null;
+  const activeAiSource = useMemo(() => {
+    if (effectiveSyncMode !== 'ai') return { lines: null, isStreaming: false };
     if (
       aiCacheEntry &&
       (!baseLrcHash || aiCacheEntry.lrcHash === baseLrcHash) &&
       aiCacheEntry.modelId === activeModelId &&
       aiCacheEntry.mode === lyricSyncSettings.alignmentMode
     ) {
-      return aiCacheEntry.lines;
+      return { lines: aiCacheEntry.lines, isStreaming: false };
     }
-    if (aiStreamingLines && aiStreamingLines.length > 0) return aiStreamingLines;
-    return null;
+    if (aiStreamingLines && aiStreamingLines.length > 0) {
+      return { lines: aiStreamingLines, isStreaming: true };
+    }
+    return { lines: null, isStreaming: false };
   }, [
     effectiveSyncMode,
     aiCacheEntry,
@@ -209,6 +217,16 @@ export const LyricsPanel: React.FC = () => {
     lyricSyncSettings.alignmentMode,
     aiStreamingLines,
   ]);
+
+  const pacedAiResult = useMemo(() => {
+    if (!activeAiSource.lines || activeAiSource.lines.length === 0) return null;
+    return paceAlignedLyrics(activeAiSource.lines, {
+      mode: lyricSyncSettings.timingPacingMode,
+      isStreaming: activeAiSource.isStreaming,
+    });
+  }, [activeAiSource.lines, activeAiSource.isStreaming, lyricSyncSettings.timingPacingMode]);
+
+  const activeAiLines = pacedAiResult?.lines ?? null;
 
   const timeline = useMemo(() => {
     if (sessionLyricsDisabled || !currentLyrics || currentLyrics.lines.length === 0) {
@@ -239,11 +257,17 @@ export const LyricsPanel: React.FC = () => {
     retimeDeltas,
   ]);
 
+  const trackIdentityKey = useMemo(
+    () => buildKaraokeTrackIdentity(track?.id, baseLrcHash, timeline.lines.length > 0),
+    [track?.id, baseLrcHash, timeline.lines.length]
+  );
+
   useEffect(() => {
     karaokeClock.setTrackSyncOffsetMs(track?.syncOffsetMs ?? 0);
   }, [track?.id, track?.syncOffsetMs]);
 
   const lastTimelineRef = useRef(timeline);
+  const lastTrackIdentityRef = useRef(trackIdentityKey);
 
   useLayoutEffect(() => {
     if (position === 'hidden' || !isNowPlayingView || timeline.lines.length === 0) return;
@@ -280,9 +304,12 @@ export const LyricsPanel: React.FC = () => {
     if (position === 'hidden' || !isNowPlayingView) return;
     if (lastTimelineRef.current !== timeline) {
       lastTimelineRef.current = timeline;
-      focusRef.current = { lineIndex: -1, breakId: null };
-      prewarmIdxRef.current = -1;
-      springRef.current.reset();
+      if (shouldResetKaraokeScrollTrack(lastTrackIdentityRef.current, trackIdentityKey)) {
+        lastTrackIdentityRef.current = trackIdentityKey;
+        focusRef.current = { lineIndex: -1, breakId: null };
+        prewarmIdxRef.current = -1;
+        springRef.current.reset();
+      }
     }
     const vRatio = (karaoke.verticalFocusPct ?? 46) / 100;
 
@@ -389,6 +416,7 @@ export const LyricsPanel: React.FC = () => {
     karaoke.verticalFocusPct,
     karaoke.lookaheadPrewarm,
     karaoke.showInstrumentalDots,
+    trackIdentityKey,
   ]);
 
   const upNextEntries = useMemo(() => {
@@ -682,7 +710,15 @@ export const LyricsPanel: React.FC = () => {
               <div className="flex items-center gap-2 min-w-0">
                 <span className="text-[11px] font-bold tracking-wide text-white/92">Live Lyrics</span>
                 {activeAiLines && activeAiLines.length > 0 && (
-                  <span className="px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-400/35 text-[9px] font-mono font-bold text-violet-200">
+                  <span
+                    className="px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-400/35 text-[9px] font-mono font-bold text-violet-200"
+                    title={formatPacingTooltip(
+                      pacedAiResult?.stats,
+                      focus.lineIndex >= 0
+                        ? activeAiLines.find((l) => l.lineIndex === timeline.lines[focus.lineIndex]?.index)?.timingFlags
+                        : undefined
+                    )}
+                  >
                     AI
                   </span>
                 )}

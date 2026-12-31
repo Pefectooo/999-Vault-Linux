@@ -26,6 +26,17 @@ export type AlignedLineWarning =
   | 'anchor_drift'
   | 'token_overflow';
 
+export type TimingPacingMode = 'balanced' | 'raw';
+export type TimingAnomalyFlag =
+  | 'compressed_word'
+  | 'capped_word'
+  | 'trimmed_line_end'
+  | 'line_too_fast'
+  | 'line_too_slow'
+  | 'line_skewed_words'
+  | 'line_uniform_fallback'
+  | 'line_low_confidence';
+
 export interface AlignedWord {
   text: string;
   startMs: number;
@@ -33,6 +44,9 @@ export interface AlignedWord {
   confidence: number;
   isAdlib?: boolean;
   isPunctuation?: boolean;
+  rawStartMs?: number;
+  rawEndMs?: number;
+  timingFlags?: TimingAnomalyFlag[];
 }
 
 export interface AlignedLine {
@@ -45,6 +59,11 @@ export interface AlignedLine {
   source: AlignedLineSource;
   words: AlignedWord[];
   warning?: AlignedLineWarning;
+  rawStartMs?: number;
+  rawEndMs?: number;
+  timingFlags?: TimingAnomalyFlag[];
+  repaired?: boolean;
+  alignmentSource?: LyricAudioSource;
 }
 
 /**
@@ -72,6 +91,7 @@ export interface LyricSyncCacheEntry {
 export interface AiWordSyncSettings {
   defaultSyncMode: LyricSyncDefaultMode;
   alignmentMode: LyricSyncMode;
+  timingPacingMode: TimingPacingMode;
   wordLeadMs: number;
   idleVramUnloadSec: 0 | 90 | 300;
   preCacheNextTrack: boolean;
@@ -81,6 +101,7 @@ export interface AiWordSyncSettings {
 export const DEFAULT_AI_WORD_SYNC_SETTINGS: AiWordSyncSettings = {
   defaultSyncMode: 'standard',
   alignmentMode: 'balanced',
+  timingPacingMode: 'balanced',
   wordLeadMs: -30,
   idleVramUnloadSec: 90,
   preCacheNextTrack: false,
@@ -281,6 +302,8 @@ export function sanitizeAiWordSyncSettings(raw: unknown): AiWordSyncSettings {
     obj.alignmentMode === 'fast' || obj.alignmentMode === 'precision'
       ? obj.alignmentMode
       : 'balanced';
+  const timingPacingMode: TimingPacingMode =
+    obj.timingPacingMode === 'raw' ? 'raw' : 'balanced';
   const rawLead = typeof obj.wordLeadMs === 'number' && Number.isFinite(obj.wordLeadMs)
     ? Math.round(obj.wordLeadMs)
     : DEFAULT_AI_WORD_SYNC_SETTINGS.wordLeadMs;
@@ -298,6 +321,7 @@ export function sanitizeAiWordSyncSettings(raw: unknown): AiWordSyncSettings {
   return {
     defaultSyncMode,
     alignmentMode,
+    timingPacingMode,
     wordLeadMs,
     idleVramUnloadSec,
     preCacheNextTrack,

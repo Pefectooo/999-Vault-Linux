@@ -330,10 +330,7 @@ export const KaraokeLineContent: React.FC<KaraokeLineContentProps> = React.memo(
               backgroundImage: isChromatic
                 ? `linear-gradient(${gradAngle}deg, ${wordColor} 0%, ${endStop} 52%, ${activeColor} 100%)`
                 : `linear-gradient(${gradAngle}deg, ${wordColor} 0%, ${endStop} 100%)`,
-              filter:
-                isActive && karaoke.activeGlowPx > 2
-                  ? `drop-shadow(0 0 ${Math.round(karaoke.activeGlowPx * (compact ? 0.45 : 0.6))}px var(--karaoke-glow))`
-                  : 'none',
+              filter: 'none',
             }}
           >
             {display || '♪'}
@@ -364,6 +361,7 @@ interface LineDomCache {
   lastLineP: string;
   lastWordIdx: number;
   lastWordP: string;
+  lastWordSettled: boolean;
   lastCharLeadIdx: number;
   lastActive: boolean;
 }
@@ -380,6 +378,7 @@ function getLineDomCache(lineEl: HTMLElement): LineDomCache {
       lastLineP: '',
       lastWordIdx: -2,
       lastWordP: '',
+      lastWordSettled: false,
       lastCharLeadIdx: -2,
       lastActive: false,
     };
@@ -457,18 +456,32 @@ export function applyKaraokeLineDomFrame(
         cache.lastActive = false;
         cache.lastWordIdx = -1;
         cache.lastWordP = '0';
+        cache.lastWordSettled = false;
       }
       return;
     }
 
     const activeIdx = evalFrame.wordIndex;
-    const wordPStr = evalFrame.wordProgress.toFixed(4);
+    const activeWordSettled =
+      evalFrame.wordProgress >= 0.9999 &&
+      (evalFrame.isRestingAfterSpeech || evalFrame.inInterWordGap);
+    const wordPStr = activeWordSettled ? '1' : evalFrame.wordProgress.toFixed(4);
+    const desiredActiveState = activeWordSettled ? 'passed' : 'active';
 
     // Fast path (98%+ of 144Hz–240Hz frames): active word index unchanged — touch ONLY that 1 node!
     if (cache.lastActive && cache.lastWordIdx === activeIdx) {
-      if (activeIdx >= 0 && activeIdx < total && cache.lastWordP !== wordPStr) {
-        cache.lastWordP = wordPStr;
-        wordEls[activeIdx]!.style.setProperty('--p', wordPStr);
+      if (activeIdx >= 0 && activeIdx < total) {
+        const activeEl = wordEls[activeIdx]!;
+        if (cache.lastWordSettled !== activeWordSettled) {
+          cache.lastWordSettled = activeWordSettled;
+          if (activeEl.dataset.wState !== desiredActiveState) {
+            activeEl.dataset.wState = desiredActiveState;
+          }
+        }
+        if (cache.lastWordP !== wordPStr) {
+          cache.lastWordP = wordPStr;
+          activeEl.style.setProperty('--p', wordPStr);
+        }
       }
       return;
     }
@@ -482,7 +495,7 @@ export function applyKaraokeLineDomFrame(
           el.style.setProperty('--p', '1');
         }
       } else if (i === activeIdx) {
-        if (el.dataset.wState !== 'active') el.dataset.wState = 'active';
+        if (el.dataset.wState !== desiredActiveState) el.dataset.wState = desiredActiveState;
         el.style.setProperty('--p', wordPStr);
       } else {
         if (el.dataset.wState !== 'pending') {
@@ -494,6 +507,7 @@ export function applyKaraokeLineDomFrame(
     cache.lastActive = true;
     cache.lastWordIdx = activeIdx;
     cache.lastWordP = wordPStr;
+    cache.lastWordSettled = activeWordSettled;
     return;
   }
 
@@ -518,6 +532,15 @@ export function applyKaraokeLineDomFrame(
 export function resetKaraokeLineDom(lineEl: HTMLElement | null | undefined): void {
   if (!lineEl) return;
   const cache = getLineDomCache(lineEl);
+  if (
+    !cache.lastActive &&
+    cache.lastWordIdx === -1 &&
+    cache.lastLineP === '0' &&
+    cache.lastCharLeadIdx === -1 &&
+    lineEl.dataset.resting === '0'
+  ) {
+    return;
+  }
   if (cache.lastLineP !== '0') {
     cache.lastLineP = '0';
     lineEl.style.setProperty('--line-p', '0');
@@ -528,8 +551,12 @@ export function resetKaraokeLineDom(lineEl: HTMLElement | null | undefined): voi
   const wordEls = getCachedWords(lineEl, cache);
   for (let i = 0; i < wordEls.length; i++) {
     const el = wordEls[i]!;
-    if (el.dataset.wState !== 'pending') el.dataset.wState = 'pending';
-    el.style.setProperty('--p', '0');
+    if (el.dataset.wState !== 'pending') {
+      el.dataset.wState = 'pending';
+      el.style.setProperty('--p', '0');
+    } else if (el.style.getPropertyValue('--p') !== '0') {
+      el.style.setProperty('--p', '0');
+    }
   }
   const charEls = getCachedChars(lineEl, cache);
   for (let i = 0; i < charEls.length; i++) {
@@ -539,5 +566,6 @@ export function resetKaraokeLineDom(lineEl: HTMLElement | null | undefined): voi
   cache.lastActive = false;
   cache.lastWordIdx = -1;
   cache.lastWordP = '0';
+  cache.lastWordSettled = false;
   cache.lastCharLeadIdx = -1;
 }

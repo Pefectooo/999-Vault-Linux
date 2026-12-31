@@ -108,5 +108,22 @@
      - Removed per-tick React re-renders from `KaraokeViewer` root (`KaraokeEdgeProgressBar`, `KaraokeNoteTimeLabel`, memoized `KaraokeLineRow` & Genius lookup), replaced per-frame `getBoundingClientRect()` / `scrollTop` with cached `ResizeObserver` offsets + GPU-composited `translate3d(0, -Ypx, 0)` spring track, added `WeakMap` word/char DOM caches in `KaraokeLineRenderer`, switched transitions/word glow to compositor-only `transform`/`opacity` (zero animated `filter`), promoted cover backdrops (`.karaoke-backdrop-layer`), and added `@media (prefers-reduced-motion: reduce)`.
 - **Waves 1–4 & Safety Contracts**: Preserved untouched (AI Stems pipeline, Clip Maker export layouts, `.lrc` files on disk, `ai-stems-venv`, `word-sync-venv`, `word-sync-models`, `gpuLock` exclusivity, atomic manifests, path containment).
 
+---
+
+## Wave 6 — COMPLETED
+- **Scope**:
+  1. **Safe Offscreen Line Culling & Remaining Compositor Hygiene** ([`src/audio/wordTimingPacer.ts`](src/audio/wordTimingPacer.ts), [`src/components/KaraokeViewer.tsx`](src/components/KaraokeViewer.tsx), [`src/components/KaraokeLineRenderer.tsx`](src/components/KaraokeLineRenderer.tsx), [`src/index.css`](src/index.css)):
+     - Added geometry-preserving `visibility: hidden` offscreen culling (`computeKaraokeCullWindow`, `isKaraokeLineCulled`, `isKaraokeBreakCulled`) for lyric lines and instrumental break dots outside `>= 16` lines above/below `focusLineIndex` (always disabled while `userScrolled === true`, generous intro visibility for `focusLineIndex < 0`).
+     - Replaced raw integer `distance` prop with quantized `isNear` / `isBlurRange` / `isCulled` and a custom `React.memo` comparator on `KaraokeLineRow`, preventing 250+ offscreen rows from reconciling on every line change.
+     - Scoped `.lyric-line-gpu` `will-change: transform, opacity` strictly to `[data-active="1"]` / `[data-near="1"]`, removed `.karaoke-fill-overlay` `drop-shadow` filter, gated blur strictly to `distance <= 8`, omitted `transform` transition on active `heartbeat` rows and `artworkRef`, verified `crossfadeCover.previous` unmounts cleanly after 650ms fade (`setTimeout` 680ms), and fixed same-track scroll-Y hard resets via `buildKaraokeTrackIdentity`.
+  2. **Deterministic Word & Line Timing Pacer (`Balanced` vs `Raw Aligner`)** ([`src/audio/wordTimingPacer.ts`](src/audio/wordTimingPacer.ts), [`src/audio/lyricSyncTypes.ts`](src/audio/lyricSyncTypes.ts), [`src/components/AiWordSyncSettingsTab.tsx`](src/components/AiWordSyncSettingsTab.tsx), [`src/components/KaraokeViewer.tsx`](src/components/KaraokeViewer.tsx), [`src/components/LyricsPanel.tsx`](src/components/LyricsPanel.tsx)):
+     - Pure, immutable, display-time pacer applied identically before `retimeDeltas` in both `KaraokeViewer` and `LyricsPanel` — immediately improving already-cached tracks without GPU re-alignment.
+     - Includes hip-hop/English syllable estimator, input sanitization, rushed-word expansion (preserving double-time triplets), dragged-word/line-end trimming into clean `resting` state (preserving 1–2 word melodic chorus holds), whole-line anomaly detection/repair (preserving high-confidence internal clause pauses), streaming trailing-line safety, persisted `timingPacingMode` setting (`Balanced` default vs `Raw Aligner`), and compact pacing tooltips.
+  3. **Python Worker RMS/VAD Audit**: Confirmed `python/word_aligner.py` (`compute_rms_db`, 10ms hop / 20ms window) + `src/audio/lyricSyncPostprocess.ts` (adaptive `p20` RMS onset guard & tail trim + per-word CTC confidence) already exist; no duplicate RMS/VAD logic was added.
+  4. **Frame Evaluation Audit** ([`src/utils/karaokeTiming.ts`](src/utils/karaokeTiming.ts), [`src/components/KaraokeLineRenderer.tsx`](src/components/KaraokeLineRenderer.tsx)):
+     - Added `inInterWordGap` tracking and `lastWordSettled` state transitions so finished words settle cleanly at `passed` (`--p: 1`) during inter-word gaps and `resting` tails, and dirty-checked `resetKaraokeLineDom`.
+- **Rules-of-Hooks & Safety Contracts**: Preserved `annotationsByLineIdx` above `if (!karaokeOpen) return null;` in `KaraokeViewer.tsx` and `upNextEntries` above `if (position === 'hidden') return null;` in `LyricsPanel.tsx`; Clip Maker / FFmpeg, AI Stems, `.lrc` files on disk, and user config/media directories untouched.
+
+
 
 

@@ -406,7 +406,7 @@ export const AiWordSyncSettingsTab: React.FC = () => {
 
       {/* Compact Controls */}
       <div className="rounded-2xl p-5 bg-white/[0.03] border border-white/[0.08] space-y-5">
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
           {/* Default Sync Mode */}
           <div className="space-y-2">
             <label className="block text-xs font-semibold text-white">Default Sync Mode</label>
@@ -428,6 +428,30 @@ export const AiWordSyncSettingsTab: React.FC = () => {
             </div>
             <p className="text-[11px] text-white/45">
               Switch per track anytime via the toolbar pill in Fullscreen Karaoke.
+            </p>
+          </div>
+
+          {/* Timing Pacing */}
+          <div className="space-y-2">
+            <label className="block text-xs font-semibold text-white">Timing Pacing</label>
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-black/35 border border-white/[0.08]">
+              {(['balanced', 'raw'] as const).map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => void updateSettings({ timingPacingMode: p })}
+                  className={`py-1.5 rounded-lg text-xs font-semibold transition ${
+                    settings.timingPacingMode === p
+                      ? 'bg-white text-black'
+                      : 'text-white/65 hover:text-white'
+                  }`}
+                >
+                  {p === 'balanced' ? 'Balanced' : 'Raw Aligner'}
+                </button>
+              ))}
+            </div>
+            <p className="text-[11px] text-white/45">
+              Repairs rushed words and dragged line endings live on cached tracks with zero re-alignment.
             </p>
           </div>
 

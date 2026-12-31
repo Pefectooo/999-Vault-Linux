@@ -32,7 +32,7 @@
 │   └── worklets/
 │       └── clean-vocals-processor.js # Allocation-free AudioWorkletProcessor (hysteretic expander + split-band de-esser)
 ├── python/                           # Optional offline AI Word-Sync worker (MMS-300M CTC forced aligner)
-│   ├── word_aligner.py               # Stdlib-safe CTC Viterbi aligner + --self-test / --serve JSONL loop
+│   ├── word_aligner.py               # Stdlib-safe CTC Viterbi aligner + 10ms RMS envelope + per-word CTC confidence + --self-test / --serve JSONL loop
 │   └── test_word_aligner.py          # Python unit tests for normalizer, windows, Viterbi, EOF watchdog
 ├── scripts/
 │   ├── build-electron.mjs            # esbuild bundler for dist-electron/main.mjs & preload.cjs
@@ -65,10 +65,10 @@
     ├── index.css                     # Tailwind v4 import, theme CSS variables & glass surface utilities
     ├── __tests__/
     │   ├── core.test.ts              # Vitest unit & integration suite covering Waves 1–3.2 core engines/utils/stores
-    │   ├── lyricSync.test.ts         # Wave 4–5 AI Word-Sync installer/HTTP/normalizer/postprocess/worker/dedup/batch-queue/status/store suite
+    │   ├── lyricSync.test.ts         # Wave 4–6 AI Word-Sync installer/HTTP/normalizer/postprocess/pacer/culling/frame-eval/store/hooks suite
     │   └── clipVideoWave4.test.ts    # Wave 4 wrapBalanced, \q2, AI Word-Sync ASS & animated 60fps MP4 render suite
     ├── api/                          # juicewrld.io catalog/lyrics/covers, auto-tagger & Genius API
-    ├── audio/                        # Web Audio engine, DSP, KaraokeClock, Mashup, Clip/WAV export, BPM/Key
+    ├── audio/                        # Web Audio engine, DSP, KaraokeClock, wordTimingPacer, Mashup, Clip/WAV export, BPM/Key
     ├── components/                   # All UI views, 20 modals (incl. GameStatsModal), 3 drawers, controls & components/games/*
     ├── constants/                    # 12 Era & 8 Mood radio stations, 16 Karaoke presets & 16 UI themes
     ├── hooks/                        # Adaptive theme CSS sync, global shortcuts, MPRIS/Discord, enrichment
@@ -139,16 +139,20 @@
 
 ### Lyrics, LRC, Karaoke Engine, Bar Finder & Quote Cards
 - `src/audio/KaraokeClock.ts` — `KaraokeClock`, `karaokeClock`; `requestAnimationFrame`-interpolated playback clock with synchronous `getSnapshotFrame()` pre-paint reads synced to `AudioEngine` events and per-track sync offsets.
+- `src/audio/lyricSyncTypes.ts` — AI Word-Sync domain contracts (`AlignedWord`, `AlignedLine`, `TimingPacingMode`, `TimingAnomalyFlag`, `AiWordSyncSettings`, `sanitizeAiWordSyncSettings`) incl. persisted `timingPacingMode` (`'balanced' | 'raw'`) and optional pacing diagnostics.
+- `src/audio/lyricSyncPostprocess.ts` — `postprocessAlignedLines`, `applyAiWordSyncToTimeline`; adaptive `p20` RMS onset guard & tail trimming (consuming 10ms `rmsDb` envelope + per-word CTC `confidence` already emitted by `python/word_aligner.py`), runaway cap, and timeline retime delta application.
+- `src/audio/wordTimingPacer.ts` — `paceAlignedLyrics`, `estimateSyllables`, `formatPacingTooltip`, `computeKaraokeCullWindow`, `isKaraokeLineCulled`, `isKaraokeBreakCulled`, `buildKaraokeTrackIdentity`, `shouldResetKaraokeScrollTrack`; pure immutable display-time word & line timing pacer (`Balanced` vs `Raw Aligner`) repairing ultra-short rushes, dragged endings, swallowed pauses, and skewed/too-fast/too-slow lines without mutating disk caches, plus geometry-preserving offscreen culling and track-identity helpers.
 - `src/utils/lrcParser.ts` — `isCorruptedJuiceWrldCachedLrc`, `parseLrc`, `parseJuiceWrldLyrics`, `serializeLrc`, `synthesizeWordTimings`, `findActiveLyricState`; strict verbatim `.lrc` parser/serializer preserving raw line timing and detecting corrupted cached payloads.
-- `src/utils/karaokeTiming.ts` — `prepareKaraokeTimeline`, `evaluateKaraokeFrame`, `CriticallyDampedSpring`, `countSyllables`, `getWordTimingWeight`, `applyMusicalCurve`; word/syllable interpolation, instrumental break detection, and spring physics.
+- `src/utils/karaokeTiming.ts` — `prepareKaraokeTimeline`, `evaluateKaraokeFrame`, `CriticallyDampedSpring`, `countSyllables`, `getWordTimingWeight`, `applyMusicalCurve`; word/syllable interpolation with clean `inInterWordGap` / `isRestingAfterSpeech` settling, instrumental break detection, and spring physics.
 - `src/utils/sessionEdits.ts` — `isSessionEditTrack`, `shouldShowKaraokeLyrics`, `parseRawLyricsToDraftLines`, `formatLrcTimestamp`, `buildLrcFromTimedLines`; studio session edit karaoke opt-out and LRC Creator timestamp builder.
 - `src/utils/lyricSearch.ts` — `searchLyricsContent`, `searchAllLyricsHits`, `computeLyricConcordance`, `highlightBarQuerySegments`; local + remote lyric search and Bar Finder concordance engine (`phrase`, `all-words`, `rhyme`).
-- `src/components/KaraokeViewer.tsx` — `KaraokeViewer`; 144Hz–240Hz GPU-composited fullscreen karaoke stage (`translate3d` spring track with cached `ResizeObserver` offsets, isolated edge-progress/time subscribers, memoized `KaraokeLineRow`, dynamic AI Word-Sync header badge + live status pill, `Up Next` batch alignment trigger, pre-paint `useLayoutEffect` priming, promoted dual-layer cover crossfades, right-edge docked `Style` drawer, offset retiming, and unified dock).
-- `src/components/KaraokeLineRenderer.tsx` — `KaraokeLineContent`, `resolveKaraokePalette`, `applyKaraokeLineDomFrame`, `resetKaraokeLineDom`, `stripAdlibs`, `getActiveCardStyles`; zero-re-render flicker-free `WeakMap`-cached DOM-driven word/char/fill highlight renderer.
+- `src/components/KaraokeViewer.tsx` — `KaraokeViewer`; 144Hz–240Hz GPU-composited fullscreen karaoke stage (`translate3d` spring track with cached `ResizeObserver` offsets, geometry-preserving `visibility: hidden` offscreen line/break culling disabled on manual scroll, quantized `isNear`/`isBlurRange`/`isCulled` + custom `React.memo` row comparator, scoped `.lyric-line-gpu[data-active/near]` promotion, `heartbeat` opacity-only row & box-shadow artwork transitions, same-track scroll-Y preservation via `trackIdentityKey`, display-time `paceAlignedLyrics` + diagnostic tooltip, dynamic AI Word-Sync header badge + live status pill, `Up Next` batch alignment trigger, pre-paint `useLayoutEffect` priming, self-unmounting dual-layer `crossfadeCover`, right-edge docked `Style` drawer, offset retiming, and unified dock).
+- `src/components/KaraokeLineRenderer.tsx` — `KaraokeLineContent`, `resolveKaraokePalette`, `applyKaraokeLineDomFrame`, `resetKaraokeLineDom`, `stripAdlibs`, `getActiveCardStyles`; zero-re-render flicker-free `WeakMap`-cached DOM-driven word/char/fill highlight renderer with `filter: 'none'` fill overlay, clean inter-word gap/rest settling, and dirty-checked DOM resets.
 - `src/components/KaraokeCanvasBackground.tsx` — `KaraokeCanvasBackground`; animated ambient canvas backdrop for fullscreen karaoke.
 - `src/components/KaraokeStudioControls.tsx` — `KaraokeStudioControls`; floating fullscreen studio controls (presets, typography, vocal isolator, FX).
+- `src/components/AiWordSyncSettingsTab.tsx` — `AiWordSyncSettingsTab`; AI Word-Sync engine setup, model/device status, auto-align defaults, and compact `Timing Pacing` (`Balanced` / `Raw Aligner`) control inside Settings.
 - `src/components/InstrumentalDots.tsx` — `InstrumentalDots`, `applyInstrumentalDotsFrame`; 3-dot instrumental interlude countdown indicator.
-- `src/components/LyricsPanel.tsx` — `LyricsPanel`; right-dock live lyrics panel with pre-paint priming, sync/retime triggers, quote bookmarking, and Genius drawer access.
+- `src/components/LyricsPanel.tsx` — `LyricsPanel`; right-dock live lyrics panel sharing the identical `paceAlignedLyrics` → `retimeDeltas` pipeline and tooltip diagnostics, with pre-paint priming, track-identity timeline guard, sync/retime triggers, quote bookmarking, and Genius drawer access.
 - `src/components/LyricRetimeDrawer.tsx` — `LyricRetimeDrawer`; interactive per-song `.lrc` offset (`±60s`) and line timing adjustment drawer.
 - `src/components/LyricsSyncModal.tsx` — `LyricsSyncModal`; fetch, score (title + aliases + duration guard), preview, and write synced `.lrc` from `juicewrld.io` or local file picker.
 - `src/components/LrcCreatorModal.tsx` — `LrcCreatorModal`; tap-to-time in-app `.lrc` editor from raw lyrics text.

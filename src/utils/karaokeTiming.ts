@@ -47,6 +47,8 @@ export interface KaraokeFrameEvaluation {
   prewarmLineIndex: number;
   /** True when an AI-aligned active line has finished singing (`speechEndMs`) and rests cleanly until next line. */
   isRestingAfterSpeech: boolean;
+  /** True when playhead is inside an inter-word gap after the active word's endMs and before the next word's startMs. */
+  inInterWordGap: boolean;
 }
 
 export interface WordTimingWeight {
@@ -571,6 +573,7 @@ export function evaluateKaraokeFrame(
       nextLinePrewarm: 0,
       prewarmLineIndex: -1,
       isRestingAfterSpeech: false,
+      inInterWordGap: false,
     };
   }
 
@@ -624,6 +627,7 @@ export function evaluateKaraokeFrame(
       nextLinePrewarm: prewarm,
       prewarmLineIndex: prewarm > 0 ? 0 : -1,
       isRestingAfterSpeech: false,
+      inInterWordGap: false,
     };
   }
 
@@ -647,13 +651,14 @@ export function evaluateKaraokeFrame(
 
   let wordIndex = -1;
   let wordProgress = 0;
+  let inInterWordGap = false;
   if (line.words.length > 0) {
     for (let wi = 0; wi < line.words.length; wi++) {
       const w = line.words[wi]!;
       if (currentTimeMs >= w.startMs) {
         wordIndex = wi;
-        const wDur = Math.max(40, w.endMs - w.startMs);
-        const rawWp = clamp((currentTimeMs - w.startMs) / wDur, 0, 1);
+        const rawDur = w.endMs - w.startMs;
+        const rawWp = rawDur <= 0 ? 1 : clamp((currentTimeMs - w.startMs) / rawDur, 0, 1);
         wordProgress = line.nativeWordSynced ? rawWp : applyMusicalCurve(rawWp);
       } else {
         break;
@@ -663,6 +668,15 @@ export function evaluateKaraokeFrame(
       wordIndex = 0;
       wordProgress = 0;
     } else {
+      const activeWord = line.words[wordIndex]!;
+      if (
+        wordIndex < line.words.length - 1 &&
+        currentTimeMs > activeWord.endMs &&
+        currentTimeMs < line.words[wordIndex + 1]!.startMs
+      ) {
+        inInterWordGap = true;
+        wordProgress = 1;
+      }
       // Compute character-weighted line progress anchored directly to exact word timings
       // so Fill & Letter modes stay locked to actual sung words (even across mid-line pauses)
       let totalChars = 0;
@@ -680,6 +694,22 @@ export function evaluateKaraokeFrame(
     }
   }
 
+  const isRestingAfterSpeech = Boolean(
+    line.aiAligned &&
+      typeof line.speechEndMs === 'number' &&
+      currentTimeMs > line.speechEndMs &&
+      currentTimeMs < line.rawEndMs &&
+      !activeBreak
+  );
+
+  // Ensure line progress & last word progress finish cleanly at 1.0 when resting after speechEndMs
+  if (isRestingAfterSpeech) {
+    rawLineProgress = 1;
+    if (line.words.length > 0 && wordIndex === line.words.length - 1) {
+      wordProgress = 1;
+    }
+  }
+
   const lineProgress = line.nativeWordSynced ? rawLineProgress : applyMusicalCurve(rawLineProgress);
 
   // Lookahead pre-warm next line during final 250ms before it begins
@@ -693,14 +723,6 @@ export function evaluateKaraokeFrame(
       prewarmLineIndex = activeIdx + 1;
     }
   }
-
-  const isRestingAfterSpeech = Boolean(
-    line.aiAligned &&
-      typeof line.speechEndMs === 'number' &&
-      currentTimeMs > line.speechEndMs &&
-      currentTimeMs < line.rawEndMs &&
-      !activeBreak
-  );
 
   return {
     activeLineIndex: activeIdx,
@@ -717,6 +739,7 @@ export function evaluateKaraokeFrame(
     nextLinePrewarm,
     prewarmLineIndex,
     isRestingAfterSpeech,
+    inInterWordGap,
   };
 }
 
@@ -768,7 +791,7 @@ export function applyAiWordSyncToTimeline(
       endMs: w.endMs,
     }));
     const startMs = Math.min(mapped.startMs, finalWords[0]?.startMs ?? mapped.startMs);
-    const vocalEndMs = Math.max(startMs + 120, mapped.speechEndMs);
+    const vocalEndMs = Math.max(startMs + 40, mapped.speechEndMs);
     const rawEndMs = Math.max(baseLine.rawEndMs, mapped.endMs, vocalEndMs);
 
     return {
