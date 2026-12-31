@@ -391,6 +391,18 @@ export const LyricsPanel: React.FC = () => {
     karaoke.showInstrumentalDots,
   ]);
 
+  const upNextEntries = useMemo(() => {
+    const byId = new Map(tracks.map((t) => [t.id, t]));
+    return buildAuthoritativeUpNext({
+      queueIds,
+      queueIndex,
+      forwardIds,
+      repeat,
+      tracksById: byId,
+      maxItems: 30,
+    });
+  }, [tracks, queueIds, queueIndex, forwardIds, repeat]);
+
   if (position === 'hidden') return null;
 
   const palette = resolveKaraokePalette(karaoke, true);
@@ -417,18 +429,6 @@ export const LyricsPanel: React.FC = () => {
   const altTitles = detail?.altTitles?.length ? detail.altTitles : (track?.altTitles ?? []);
   const officialNotes = detail?.notes?.length ? detail.notes : (track?.notes ?? []);
   const allSnippets = [...(track?.customSnippets ?? []), ...snippets];
-
-  const upNextEntries = useMemo(() => {
-    const byId = new Map(tracks.map((t) => [t.id, t]));
-    return buildAuthoritativeUpNext({
-      queueIds,
-      queueIndex,
-      forwardIds,
-      repeat,
-      tracksById: byId,
-      maxItems: 30,
-    });
-  }, [tracks, queueIds, queueIndex, forwardIds, repeat]);
 
   const sidebarFontScale = karaoke.sidebarFontScale ?? 1.0;
   const sidebarFontSize = Math.max(14, Math.min(24, Math.round(karaoke.fontSizePx * 0.54 * sidebarFontScale)));

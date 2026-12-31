@@ -978,6 +978,23 @@ export const KaraokeViewer: React.FC = () => {
     rightTab,
   ]);
 
+  const annotationsByLineIdx = useMemo(() => {
+    const result: Array<GeniusAnnotation | null> = new Array(timeline.lines.length).fill(null);
+    if (!geniusData || geniusData.annotations.length === 0) return result;
+    const lowered = geniusData.annotations.map((a) => ({
+      ann: a,
+      frag: a.fragment.toLowerCase(),
+    }));
+    for (let i = 0; i < timeline.lines.length; i++) {
+      const lineText = timeline.lines[i]!.text.trim();
+      if (lineText.length < 8) continue;
+      const needle = lineText.toLowerCase().slice(0, 26);
+      const hit = lowered.find((entry) => entry.frag.includes(needle));
+      if (hit) result[i] = hit.ann;
+    }
+    return result;
+  }, [timeline.lines, geniusData]);
+
   if (!karaokeOpen) return null;
 
   const coverUrl = track ? getEffectiveCoverUrl(track) : null;
@@ -1154,23 +1171,6 @@ export const KaraokeViewer: React.FC = () => {
     const out = await vaultApi.dialogs.saveLrcFile(track.title, text);
     if (out) pushToast('Exported .LRC', out, 'success');
   };
-
-  const annotationsByLineIdx = useMemo(() => {
-    const result: Array<GeniusAnnotation | null> = new Array(timeline.lines.length).fill(null);
-    if (!geniusData || geniusData.annotations.length === 0) return result;
-    const lowered = geniusData.annotations.map((a) => ({
-      ann: a,
-      frag: a.fragment.toLowerCase(),
-    }));
-    for (let i = 0; i < timeline.lines.length; i++) {
-      const lineText = timeline.lines[i]!.text.trim();
-      if (lineText.length < 8) continue;
-      const needle = lineText.toLowerCase().slice(0, 26);
-      const hit = lowered.find((entry) => entry.frag.includes(needle));
-      if (hit) result[i] = hit.ann;
-    }
-    return result;
-  }, [timeline.lines, geniusData]);
 
   const align = karaoke.alignment ?? 'center';
   const alignClass =
