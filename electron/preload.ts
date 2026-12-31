@@ -33,6 +33,18 @@ import type {
   WordSyncProgressEvent,
 } from '../src/audio/lyricSyncTypes.js';
 
+// =========================================================================
+//  PRELOAD DMZ — STRICT BORDER PATROL (RENDERER <-> NODE PRIVILEGES)
+// =========================================================================
+//  Expose narrow, boring, explicit functions — NEVER hand raw `ipcRenderer`
+//  or `fs` to the renderer unless you want one sketchy track tag turning
+//  your music player into a remote code execution festival.
+//
+//  WARNING: Every single IPC channel string below must match `electron/main.ts`
+//  BYTE-FOR-BYTE. Rename `'dialog:pickLrcFile'` on one side and forget the
+//  other, and Electron rewards you with an unhelpful silent Promise rejection
+//  at 3:45 AM when you're already out of patience and tea.
+// =========================================================================
 const vaultApi = {
   isElectron: true,
   platform: process.platform,
@@ -41,6 +53,7 @@ const vaultApi = {
   toRemoteAudioProxyUrl: (remoteUrl: string): string =>
     `vault-media://proxy?url=${encodeURIComponent(remoteUrl)}`,
 
+  // Native OS file/folder pickers and save dialogs (main process owns the paths).
   dialogs: {
     pickFolders: (): Promise<string[]> => ipcRenderer.invoke('dialog:pickFolders'),
     pickImageFile: (): Promise<{ cacheKey: string; mediaUrl: string; filePath: string } | null> =>
@@ -70,11 +83,13 @@ const vaultApi = {
       ipcRenderer.invoke('dialog:saveM3u8File', payload),
   },
 
+  // Loudness / LUFS probe offloaded so we don't block the UI thread decoding audio.
   audio: {
     measureLoudness: (filePath: string): Promise<{ lufs: number | null; gainDb: number }> =>
       ipcRenderer.invoke('audio:measureLoudness', filePath),
   },
 
+  // JSON store bridge backed by atomic temp->rename writes in `electron/storage.ts`.
   storage: {
     read: <T>(name: string, fallback: T): Promise<T> =>
       ipcRenderer.invoke('storage:read', name, fallback),
@@ -83,6 +98,7 @@ const vaultApi = {
     getDbPath: (): Promise<string> => ipcRenderer.invoke('storage:getDbPath'),
   },
 
+  // Export/import snapshots of user library state and playlists.
   backup: {
     export: (): Promise<{ ok: boolean; filePath?: string; cancelled?: boolean; error?: string }> =>
       ipcRenderer.invoke('backup:export'),

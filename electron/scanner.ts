@@ -7,6 +7,20 @@ import { AUDIO_EXTENSIONS } from './protocol.js';
 import { saveCoverBuffer } from './diskCache.js';
 import type { AudioTrack, ScanProgress } from './types.js';
 
+// =========================================================================
+//  LIBRARY SCANNER — ABYSS OF CURSED FILENAMES & 2019 DISCORD LEAKS
+// =========================================================================
+//  Every audio archive eventually becomes a museum of crimes against
+//  filesystems: trailing spaces, nested brackets `[V3][OG][PROD X]`,
+//  emoji, zero-byte corrupted downloads, duplicate symlinks, smart quotes,
+//  half-written downloads, and MP3s with ID3 tags written by a blindfolded
+//  raccoon in Windows Media Player 9.
+//
+//  Dev A: Can we assume files are cleanly tagged in `Artist - Title.flac`?
+//  Dev B: Mate, have you ever actually looked inside a music folder?
+//         Assume every single file on disk is actively trying to crash us.
+// =========================================================================
+
 let activeScanCancelled = false;
 
 export function cancelActiveScan(): void {
@@ -22,6 +36,17 @@ function inferMimeExt(format?: string): string {
   return 'jpg';
 }
 
+// =========================================================================
+//  ABANDON ALL READABILITY — THE GRAVEYARD OF OPTIMISTIC REGEXES
+// =========================================================================
+//  Every time you think you covered every bracket convention, someone drops
+//  `track_FINAL_v2_REALLYFINAL_(og_mix)_[128kbps] (1).mp3` and laughs
+//  directly at your unit tests.
+//
+//  Dev A: Let's simplify this regex so it's easier to read.
+//  Dev B: Touch a single quantifier without running it against 2,500 real
+//         filenames and I will revoke your keyboard privileges.
+// =========================================================================
 export function cleanFileTitle(fileName: string): string {
   return fileName
     .replace(/\.[^/.]+$/, '')
@@ -33,6 +58,9 @@ export function cleanFileTitle(fileName: string): string {
     .trim();
 }
 
+// Best-effort era guess from folder/album/filename hints when no remote API
+// metadata has been applied yet. Word boundaries (`\b`) keep substrings like
+// "out" from falsely tagging "Without Me" as Outsiders era.
 function inferEraHint(text: string): { code: string; name: string } | null {
   const s = text.toLowerCase();
   if (/\b(what is love|early juicethekidd|2015)\b/.test(s)) return { code: 'WIL', name: 'What Is Love? / Early JuicetheKidd' };
@@ -50,6 +78,10 @@ function inferEraHint(text: string): { code: string; name: string } | null {
   return null;
 }
 
+// Guard against unreadable permission-denied folders (`EACCES`), symlink
+// shenanigans, and stray dotfiles (`.DS_Store`, `._*`, `.thumbnails`) sitting
+// beside real audio files. Without error isolation per directory, one locked
+// subfolder aborts the entire scan and leaves the user staring at zero tracks.
 async function discoverAudioFiles(roots: string[]): Promise<string[]> {
   const discovered: string[] = [];
   const seen = new Set<string>();
@@ -84,6 +116,9 @@ async function discoverAudioFiles(roots: string[]): Promise<string[]> {
   return discovered;
 }
 
+// Exact basename sibling lookup (`song.wav` -> `song.lrc`). Case-sensitive
+// on Linux filesystems, so don't expect `Song.LRC` to magically match unless
+// we ever grow a case-insensitive directory scan fallback.
 async function findSidecarLrc(audioPath: string): Promise<string | null> {
   const parsed = path.parse(audioPath);
   const candidate = path.join(parsed.dir, `${parsed.name}.lrc`);
@@ -114,6 +149,9 @@ export async function parseSingleAudioFile(
   }
 
   const sidecarLrc = await findSidecarLrc(resolvedPath);
+  // Fast path: skip cracking open a 100MB WAV header again if `mtimeMs` and
+  // `fileSize` haven't budged. Tolerance `< 1ms` absorbs float rounding across
+  // ext4/btrfs/FAT32 mounts without skipping real edits.
   if (existing && Math.abs(existing.mtimeMs - stat.mtimeMs) < 1 && existing.fileSize === stat.size) {
     return {
       ...existing,
@@ -134,6 +172,10 @@ export async function parseSingleAudioFile(
   let lossless = ['.wav', '.flac'].includes(ext);
   let embeddedCoverKey: string | null = null;
 
+  // Isolate parsing errors per track! One busted header, Windows-1252 mojibake
+  // tag, or cursed MP3 with `main_data_begin` underflow bytes MUST fall back
+  // gracefully to filename parsing instead of blowing up the entire batch scan
+  // at file #2,187 out of 2,400.
   try {
     const metadata = await parseFile(resolvedPath, { duration: true, skipCovers: false });
     if (metadata.common.title?.trim()) title = metadata.common.title.trim();
@@ -147,6 +189,10 @@ export async function parseSingleAudioFile(
     if (metadata.format.numberOfChannels) channels = metadata.format.numberOfChannels;
     if (typeof metadata.format.lossless === 'boolean') lossless = metadata.format.lossless;
 
+    // Watch out for embedded artwork bombs: yes, someone really DID embed an
+    // uncompressed 14MB 6000x6000 PNG inside a 6MB MP3 file. Cache externally
+    // on disk and keep only the tiny cache key in memory instead of stuffing
+    // raw base64 album art blobs into every library row in JSON.
     const pic = metadata.common.picture?.[0];
     if (pic && pic.data && pic.data.length > 0) {
       const buf = Buffer.from(pic.data);
@@ -281,6 +327,10 @@ export async function scanLibraryFolders(
   let scanned = 0;
   let added = 0;
   let updated = 0;
+  // Batch/throttle filesystem reads (`concurrency = 6`) instead of firing
+  // `parseFile` on 2,500 tracks at once like an amateur. Exhausting Linux
+  // file descriptors (`EMFILE`) or thrashing a spinning HDD into orbit is a
+  // hilarious way to turn a 4-second scan into a kernel panic simulator.
   const concurrency = 6;
   let cursor = 0;
 

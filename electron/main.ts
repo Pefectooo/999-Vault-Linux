@@ -79,7 +79,28 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const APP_ROOT = path.resolve(__dirname, '..');
 
+// =========================================================================
+//  ELECTRON MAIN PROCESS — ABANDON SANITY, WELCOME TO LINUX DESKTOPS
+// =========================================================================
+//  Target environment: Wayland, X11, XWayland, PipeWire, PulseAudio, ALSA,
+//  and whatever window manager the user compiled at 2 AM with zero docs.
+//
+//  Dev A: Why do we need six separate Chromium switches before calling
+//         `app.whenReady()`?
+//  Dev B: Because Wayland, GPU compositors, and Electron treat startup
+//         flags like ancient blood sacrifices. Set them late and Chromium
+//         politely ignores you and renders a flickering trapezoid.
+//  Dev A: Should we clean up the old ones?
+//  Dev B: Remove one and test on X11, Wayland, and a fresh install first.
+//         Yeah, didn't think so. Leave them alone.
+// =========================================================================
+
 // Configure Linux Wayland/X11 compatibility, uninterrupted audio scheduling & active GC
+// WARNING: Keep ALL `appendSwitch` calls strictly BEFORE `app.whenReady()`.
+// Calling them afterward does precisely fuck-all and makes you stare at
+// `chrome://gpu` wondering why nothing changed for forty bloody minutes.
+// Also do NOT drop `disable-background-timer-throttling` unless you enjoy
+// audio/lyric timers getting strangled when the window sits on workspace 2.
 app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
 app.commandLine.appendSwitch('enable-features', 'WaylandWindowDecorations');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -92,6 +113,8 @@ registerVaultScheme();
 let mainWindow: BrowserWindow | null = null;
 const activeExportProcesses = new Set<ChildProcess>();
 
+// Politely SIGTERM any in-flight export helper on quit so we don't leave
+// orphaned encoders pegging a CPU core after the window vanishes.
 function stopActiveExportProcesses(): void {
   for (const child of Array.from(activeExportProcesses)) {
     try {
@@ -154,6 +177,9 @@ function getRendererUrl(query?: Record<string, string>): { isDev: boolean; url?:
 }
 
 function createMainWindow(): void {
+  // Dark `backgroundColor` set up front so the app doesn't flashbang the
+  // user's retinas with a pure white Chromium rectangle at 3 AM while the
+  // renderer bundle finishes waking up.
   mainWindow = new BrowserWindow({
     width: 1420,
     height: 890,
@@ -1527,10 +1553,16 @@ function registerIpcHandlers(): void {
 }
 
 // Single-instance lock
+// Because launching two copies of the player at once means two audio
+// engines screaming over each other, two MPRIS services fighting over D-Bus,
+// two RPC sockets fighting for custody of Discord, and two scanners thrashing
+// the exact same cache file into confetti.
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
+  // User clicked the desktop icon again — surface the living window instead
+  // of spawning a twin that loses its single-instance lock and sulks off.
   app.on('second-instance', () => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -1538,6 +1570,9 @@ if (!gotLock) {
     }
   });
 
+  // Order matters here: hydrate `allowedLibraryRoots` and custom snippet
+  // paths BEFORE registering protocol handlers or creating the window, so
+  // the renderer's very first `vault-audio://` request doesn't catch a 403.
   void app.whenReady().then(async () => {
     setStorageRootDir(app.getPath('userData'));
     await ensureAppDirs();
@@ -1571,6 +1606,13 @@ if (!gotLock) {
     });
   });
 
+  // =========================================================================
+  //  SUBPROCESS TEARDOWN — LEAVE NO ZOMBIES BEHIND
+  // =========================================================================
+  //  Tear down watchers, export helpers, AI workers, MPRIS D-Bus, and Discord
+  //  RPC cleanly on exit. Linux task managers never forget an orphaned helper
+  //  quietly munching CPU in the background after you swore you closed the app.
+  // =========================================================================
   const teardownAllSubprocesses = () => {
     folderWatcher.stop();
     stopActiveExportProcesses();
@@ -1593,6 +1635,8 @@ if (!gotLock) {
     process.exit(0);
   });
 
+  // Hard-mute the renderer before tearing down windows so PipeWire doesn't
+  // emit a parting quarter-second audio pop while Chromium kills the graph.
   app.on('before-quit', () => {
     isQuitting = true;
     if (mainWindow && !mainWindow.isDestroyed()) {

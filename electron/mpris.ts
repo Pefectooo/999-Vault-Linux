@@ -17,6 +17,14 @@ export type MprisCommand =
   | { type: 'raise' }
   | { type: 'quit' };
 
+// =========================================================================
+//  MPRIS2 D-BUS BRIDGE — LINUX MEDIA KEYS & DESKTOP WIDGETS
+// =========================================================================
+//  Exposes `org.mpris.MediaPlayer2.vault999` so GNOME/KDE/Hyprland/Waybar
+//  and Bluetooth headset play/pause buttons actually talk to us.
+//  Rule #1: Headless/SSH/minimal WM sessions often lack D-Bus completely —
+//  degrade quietly instead of throwing an unhandled rejection on startup.
+// =========================================================================
 const BUS_NAME = 'org.mpris.MediaPlayer2.vault999';
 const OBJECT_PATH = '/org/mpris/MediaPlayer2';
 
@@ -70,6 +78,8 @@ export class MprisService {
 
   public async start(): Promise<void> {
     if (process.platform !== 'linux' || !this.enabled || this.active) return;
+    // Bail out calmly when `DBUS_SESSION_BUS_ADDRESS` is absent (TTY launch,
+    // container, stripped session). Audio playback matters more than Waybar.
     if (!process.env.DBUS_SESSION_BUS_ADDRESS) {
       this.error = 'No D-Bus session bus detected (DBUS_SESSION_BUS_ADDRESS unset)';
       return;

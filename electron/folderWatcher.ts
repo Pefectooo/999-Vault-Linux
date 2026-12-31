@@ -5,6 +5,17 @@ import { AUDIO_EXTENSIONS } from './protocol.js';
 import { parseSingleAudioFile } from './scanner.js';
 import type { AudioTrack, FolderWatcherDelta } from './types.js';
 
+// =========================================================================
+//  FOLDER WATCHER — BABYSITTING `fs.watch` LIKE A FERAL TODDLER
+// =========================================================================
+//  Linux inotify watches are a finite kernel resource, and `fs.watch`
+//  happily sprays three `change` events per file before a browser download
+//  or `cp` even finishes flushing bytes to disk.
+//
+//  Keep `MAX_WATCHED_DIRS` capped at 256 so pointing the app at `$HOME` by
+//  accident doesn't eat every inotify descriptor on the machine and brick
+//  VS Code's file watcher for the rest of the session.
+// =========================================================================
 const MAX_WATCHED_DIRS = 256;
 const DEBOUNCE_MS = 1500;
 
@@ -150,6 +161,9 @@ export class LibraryFolderWatcher {
         }
       });
 
+      // If a watched directory gets unmounted, deleted, or loses permissions,
+      // close and evict the dead handle immediately instead of letting it emit
+      // phantom errors until the app restarts.
       watcher.on('error', (err) => {
         this.lastError = err.message;
         try {
@@ -178,6 +192,11 @@ export class LibraryFolderWatcher {
     }
   }
 
+  // Filesystem watchers fire like feral toddlers whenever a file is copied
+  // or renamed — three `change` events before a download even finishes.
+  // Debounce hard (`DEBOUNCE_MS = 1500`) before triggering a rescan or you
+  // will chew SSD I/O alive — and whatever you do, NEVER write cache files
+  // inside the watched library root or you build a self-feeding infinite loop.
   private enqueuePath(filePath: string): void {
     this.pendingPaths.add(path.resolve(filePath));
     if (this.debounceTimer) {
@@ -189,6 +208,9 @@ export class LibraryFolderWatcher {
     }, DEBOUNCE_MS);
   }
 
+  // Stat each queued path strictly at flush time. Half of them will have
+  // vanished (`ENOENT`) because the user renamed a file or cleared a temp
+  // `.part` download during the 1500ms settle window — treat those as removals.
   private async flushPending(): Promise<void> {
     if (!this.enabled || this.pendingPaths.size === 0) return;
     const batch = Array.from(this.pendingPaths);

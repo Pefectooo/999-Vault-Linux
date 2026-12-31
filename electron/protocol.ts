@@ -68,6 +68,18 @@ export function allowExtraAudioFile(filePath: string): void {
   allowedExtraFiles.add(path.resolve(filePath));
 }
 
+// =========================================================================
+//  PATH ALLOWLIST — BECAUSE `decodeURIComponent` CANNOT BE TRUSTED
+// =========================================================================
+//  Track filenames in the wild contain `%25`, literal `?`, `#fragments`,
+//  parentheses, apostrophes, emoji, and occasionally someone's attempt at
+//  path traversal (`../../etc/passwd`).
+//
+//  Always resolve against `allowedRoots`, `allowedExtraFiles`, or the read-only
+//  `STEMS_CACHE_ROOT` with a trailing `path.sep` check — otherwise a sibling
+//  directory like `/home/user/Music-evil` matches `/home/user/Music` via
+//  naive `startsWith()` and everyone has a very bad afternoon.
+// =========================================================================
 export function isPathAllowed(targetPath: string): boolean {
   const resolved = path.resolve(targetPath);
   if (allowedExtraFiles.has(resolved)) return true;
@@ -105,6 +117,9 @@ export function getAudioMimeType(filePath: string): string {
   return AUDIO_MIME[path.extname(filePath).toLowerCase()] ?? 'application/octet-stream';
 }
 
+// MUST execute BEFORE `app.whenReady()`. Call this too late and Electron
+// treats `vault-audio://` as an opaque untrusted origin — cue CORS failures,
+// broken `Range` seeking, and Web Audio refusing to read a single sample.
 export function registerVaultScheme(): void {
   protocol.registerSchemesAsPrivileged([
     {
@@ -130,6 +145,11 @@ export function registerVaultScheme(): void {
   ]);
 }
 
+// Convert Node ReadStream (512KB highWaterMark) to Web ReadableStream AND wire
+// `AbortSignal` cleanup. Chromium fires and aborts dozens of byte-range
+// probes every time you scrub a track — forget to `destroy()` the underlying
+// Node stream on abort and Linux quietly leaks file descriptors until your
+// process hits `EMFILE` and refuses to play anything at all.
 function createAbortableWebStream(
   filePath: string,
   options: { start?: number; end?: number },
@@ -192,6 +212,18 @@ async function handleAudioFileStream(
     });
   }
 
+  // =========================================================================
+  //  RFC 7233 HTTP `Range: bytes=start-end` — OFF BY ONE = DEAD SEEKBAR
+  // =========================================================================
+  //  Get this wrong by even ONE byte and Chromium either refuses to seek
+  //  completely, hangs buffering at 0:00, or reads past EOF into silence:
+  //    - `end` is INCLUSIVE, so `chunkSize = end - start + 1` (NOT end - start).
+  //    - Status MUST be `206` for partial slices and `200` for full files.
+  //    - Out-of-bounds slices MUST return `416` with `bytes */${totalSize}`.
+  //    - Always send `Accept-Ranges: bytes` or seeking gets disabled silently.
+  //
+  //  Test seeking to 99% of a massive WAV before ever claiming this works.
+  // =========================================================================
   if (rangeHeader) {
     const match = /bytes=(\d*)-(\d*)/.exec(rangeHeader);
     if (match) {
@@ -237,6 +269,10 @@ async function handleAudioFileStream(
   });
 }
 
+// Prefer `?path=` query param over raw pathname because Linux filenames
+// regularly contain `#`, `?`, spaces, brackets, and Unicode that `new URL()`
+// otherwise eats as fragments or query delimiters. Keep the legacy pathname
+// fallback strictly for older cached URLs.
 export function extractVaultAudioPath(rawUrl: string): string | null {
   try {
     const parsed = new URL(rawUrl);

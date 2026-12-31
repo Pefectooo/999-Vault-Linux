@@ -58,8 +58,53 @@ function createTapeSaturationCurve(amount: number): Float32Array<ArrayBuffer> {
 export type ClockEventKind = 'play' | 'pause' | 'seeked' | 'ratechange' | 'load';
 export type ClockEventListener = (kind: ClockEventKind, timeSec: number, playbackRate: number) => void;
 
+// =========================================================================
+//  AUDIO ENGINE — ABANDON ALL HOPE, YE WHO CALL `ctx.resume()` HERE
+// =========================================================================
+//  Web Audio API was designed by committees who clearly never had to play
+//  an 18-minute lossless WAV leak on Linux without PipeWire, Chromium,
+//  and the playback clock getting into a three-way knife fight.
+//
+//  Life cycle of an AudioContext in the wild (5 stages of grief):
+//    1. `suspended`   — born asleep because Chromium thinks a desktop music
+//                       player is a scammy casino pop-up ad.
+//    2. `running`     — glorious sound for 4 minutes until a Bluetooth
+//                       headset disconnects and ruins everyone's evening.
+//    3. `interrupted` — rare OS audio-session ambush; treated like suspended.
+//    4. `closed`      — dead forever. Do not attempt CPR, build a new one.
+//    5. `phantom`     — state says `running`, ears hear sweet fuck-all.
+//
+//  INCIDENT LOG:
+//    2026-03-02: Pressed Play on first boot. Zero sound, zero errors.
+//                Chromium happily ate every sample while `ctx.state` sat on
+//                `suspended`. Fixed by resuming on gesture AND on play.
+//    2026-04-19: AudioContext paused silently after suspend/resume cycle.
+//                Wired `statechange` recovery timer below.
+//
+//  Dev A: Why is audio completely silent after pressing Play the first time?
+//  Dev B: Because Chromium treats a desktop music player the same as a
+//         scammy pop-up ad and suspends AudioContext out of pure spite.
+//  Dev A: Should we resume it on user gesture?
+//  Dev B: Resume it on gesture, resume it on play, and pray to God the
+//         browser doesn't invent a fourth autoplay policy next Tuesday.
+// =========================================================================
 export const EQ_FREQUENCIES = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;
 
+// =========================================================================
+//  DSP / EQ CHAIN — WHERE AUDIO ENGINEERING MEETS POOR DECISIONS
+// =========================================================================
+//  WARNING: Someone WILL eventually drag every single bass slider to +12dB
+//  simultaneously, crank preamp to max, and blame us when their headphones
+//  start vibrating like a broken washing machine.
+//
+//  Quick physics reminder for whoever gets tempted to remove headroom:
+//    +6 dB  = ~2x voltage amplitude
+//    +12 dB = ~4x voltage amplitude (hello, instant square-wave clipping)
+//    -5 dB  = our safety blanket so modern brickwalled masters survive.
+//
+//  Keep the headroom/limiter intact unless you enjoy explaining digital
+//  clipping to people who think red meters mean "extra loud mode".
+// =========================================================================
 export const EQ_PRESETS: Array<{ id: string; name: string; bands: number[]; bassBoost?: number; preamp?: number }> = [
   { id: 'flat', name: 'Flat', bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], bassBoost: 0, preamp: 0 },
   { id: 'bass-boost', name: 'Bass Boost', bands: [6, 5.5, 4, 2, 0, 0, 0.5, 1, 1.5, 2], bassBoost: 4, preamp: -1.5 },
@@ -526,6 +571,14 @@ class AudioEngineImpl {
     });
 
     // Dual Deck sources -> per-deck low-pass filter (for DJ Filter Sweep) -> per-deck gain
+    // WARNING: You can only call `createMediaElementSource(el)` ONCE per
+    // media element in its entire miserable lifetime. Call it twice during
+    // a React StrictMode double-mount and Web Audio throws a tantrum,
+    // detaches the output, and mutes your graph straight into the shadow realm.
+    //
+    // Dev A: Cool, I'll wrap it in a try/catch and call it again on reconnect.
+    // Dev B: No, you absolute walnut — the spec literally forbids a second
+    //        source node for the same `<audio>` element. Wire once, keep it.
     const wireDeck = (deck: DeckSlot, initialGain: number) => {
       deck.source = ctx.createMediaElementSource(deck.audio);
       deck.filter = ctx.createBiquadFilter();
@@ -682,6 +735,14 @@ class AudioEngineImpl {
     this.preampNode.connect(this.eqBypassGain);
     this.eqBypassGain.connect(this.postEqBus);
 
+    // Clamp `frequency` safely below Nyquist (`sampleRate / 2`) and guard `Q`
+    // and `gain` against NaN. Hand a biquad filter a frequency above Nyquist
+    // or a wild coefficient and Web Audio will happily blast white-noise hell
+    // straight into your eardrums at 0 dBFS.
+    //
+    //   2026-02-18: Somebody fed `Q = 0` during a slider reset.
+    //               Result: silence followed by a tiny pop of pure rage.
+    //               Keep the shelf/peaking Q constants sane (0.7 / 1.35).
     this.eqNodes = EQ_FREQUENCIES.map((freq, idx) => {
       const filter = ctx.createBiquadFilter();
       if (idx === 0) filter.type = 'lowshelf';
@@ -1131,6 +1192,13 @@ class AudioEngineImpl {
     }
   }
 
+  // Parameter smoothing = anti-zipper-noise shield.
+  //
+  // Dev A: Why not just write `param.value = nextValue` on slider drag?
+  // Dev B: Because writing a step change straight onto an active AudioParam
+  //        sounds like ripping Velcro off a live stage microphone.
+  // Always cancel any pending linearRamp/curve first so an old fade-out
+  // cannot hijack the new target three seconds later and mute the deck.
   private safeSetTarget(param: AudioParam, value: number, now: number, timeConstant: number): void {
     const v = Number.isFinite(value) ? value : 0;
     const tc = Number.isFinite(timeConstant) && timeConstant > 0.001 ? timeConstant : 0.015;
@@ -1834,6 +1902,12 @@ class AudioEngineImpl {
     return this.slowedReverb.enabled ? Math.max(0.5, Math.min(1.25, this.slowedReverb.speed)) : 1.0;
   }
 
+  // Note: toggling `preservesPitch` at weird moments on huge streams can make
+  // Chromium briefly sound like it's chewing a thrift-store cassette tape.
+  // Keep `playbackRate` applied before flipping the vendor-prefixed flag, and
+  // remember: `preservesPitch = false` turns Slowed+Reverb into genuine vinyl
+  // drop while `true` keeps vocals natural (until you push past 0.70x and
+  // start summoning haunted underwater demons).
   private applyDeckPlaybackRate(audio: HTMLAudioElement): void {
     const rate = this.getTargetPlaybackRate();
     audio.playbackRate = rate;
@@ -1862,6 +1936,9 @@ class AudioEngineImpl {
     const now = this.ctx.currentTime;
 
     // Preamp ALWAYS applies (even when 10-band EQ is bypassed) so -5 dB headroom stays intact
+    // Decibels are logarithmic, human ears are weird, and digital full scale
+    // has ZERO chill past 0 dBFS. Preamp headroom stops a +10dB bass boost
+    // from turning snare hits into square-wave chainsaw audio.
     const preampLinear = computeEffectivePreampLinear(this.eqConfig);
     this.safeSetTarget(this.preampNode.gain, preampLinear, now, DSP_PARAM_TC_SEC);
 
@@ -2229,6 +2306,9 @@ class AudioEngineImpl {
       if (this.transportGain && this.ctx) {
         this.safeSetTarget(this.transportGain.gain, 1, this.ctx.currentTime, CLICK_FREE_RAMP_SEC);
       }
+      // Yes, `media.play()` rejects with AbortError whenever the user clicks
+      // Next before the previous promise resolves. No, that is not a real crash.
+      // Swallow AbortError quietly; log actual decode failures loudly.
       if (err instanceof DOMException && err.name === 'AbortError') return;
       this.callbacks.onError?.(err instanceof Error ? err.message : 'Playback failed');
     }
@@ -2381,6 +2461,14 @@ class AudioEngineImpl {
     const now = ctx.currentTime;
 
     try {
+      // =====================================================================
+      //  CROSSFADING — TWO TURNTABLES, ONE PRAYER, ZERO EXCUSES
+      // =====================================================================
+      //  Crossfading two 200MB lossless WAV files simultaneously looks
+      //  gorgeous on a whiteboard. In practice, one tiny timer drift turns
+      //  the beat transition into two drunk DJs arguing over the same deck.
+      //  Equal-power curves keep the midpoint from dipping -3 dB into a
+      //  sad hole; keep teardown tight and release the outgoing deck fast.
       if (style === 'crossfade') {
         const { fadeIn, fadeOut } = createEqualPowerCurves(128);
         if (incoming.gain) {
@@ -2673,6 +2761,10 @@ class AudioEngineImpl {
     this.callbacks.onTimeUpdate?.(0, 0);
   }
 
+  // Clamp seek targets inside [0, duration] and guard against `NaN`/`Infinity`
+  // because HTMLMediaElement loves reporting `duration === NaN` while loading
+  // and then throwing an InvalidStateError directly at your forehead when
+  // you dare drag the progress bar 12ms too early.
   public seek(seconds: number): void {
     if (this.ctx && this.ctx.state === 'suspended') {
       void this.ctx.resume().catch(() => {});
@@ -3029,6 +3121,10 @@ class AudioEngineImpl {
     return out;
   }
 
+  // Hot path. Called at 144Hz–240Hz by the karaoke clock AND any visualizers.
+  // Reuse the pre-allocated Uint8Array buffer instead of calling `new` every
+  // frame, unless you personally enjoy inviting the garbage collector to
+  // kick your frame pacing in the teeth.
   public getAudioBands(): AudioBands {
     if (!this.analyser || this.getMasterAudio().paused) {
       return { bass: 0, mid: 0, high: 0, energy: 0 };

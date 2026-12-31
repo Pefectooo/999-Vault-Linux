@@ -50,6 +50,10 @@ export const useEqStore = create<EqState>((set, get) => ({
   activeDeviceProfileLabel: null,
   hydrated: false,
 
+  // Defensive hydration: merge persisted fields over `DEFAULT_EQ_CONFIG` and
+  // verify `bandsDb.length === 10` strictly. An older schema or half-edited
+  // settings JSON with 5 or 12 EQ bands will leave the AudioEngine biquad
+  // array out of sync and crash the EQ modal on render.
   hydrate: async () => {
     const saved = await vaultApi.storage.read<{
       eq?: Partial<EqualizerConfig> & {

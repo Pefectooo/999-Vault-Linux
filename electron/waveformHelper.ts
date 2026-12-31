@@ -4,6 +4,18 @@ import { getAudioMimeType, isPathAllowed } from './protocol.js';
 import { readWaveformCache, writeWaveformCache } from './diskCache.js';
 import type { WaveformSamplePayload } from './types.js';
 
+// =========================================================================
+//  MAIN-PROCESS WAVEFORM HELPER — FAST PCM STRIDING & 28MB SANITY CEILING
+// =========================================================================
+//  When the renderer asks for waveform data on a 200MB studio-session WAV,
+//  reading the whole file over IPC just to paint 160 tiny scrub bars is
+//  absolute madness. So we sniff the RIFF header, stride-read <= 256 frames
+//  per bar (~256KB total disk I/O), and hand back normalized floats.
+//
+//  Anything compressed over MAX_DIRECT_DECODE_BYTES (28MB) drops to a
+//  strided byte-envelope fallback so we don't blow IPC message limits or
+//  make the renderer allocate half a gigabyte to draw a progress bar.
+// =========================================================================
 const BAR_COUNT = 160;
 const MAX_DIRECT_DECODE_BYTES = 28 * 1024 * 1024;
 
@@ -15,6 +27,12 @@ interface WavInfo {
   dataSize: number;
 }
 
+// Walk RIFF/WAVE chunks like it's 1991. Do NOT assume `data` starts at byte
+// 44 — DAWs love shoving `LIST`, `JUNK`, `bext`, and `id3 ` chunks right
+// between `fmt ` and `data`, and odd-length chunks include a secret padding
+// byte (`chunkSize % 2`) that will completely scramble your offsets if you
+// forget it. Also bail on `chunkSize === 0` so corrupt headers don't spin
+// this loop into the heat death of the universe.
 async function parseWavHeader(fh: fsp.FileHandle, fileSize: number): Promise<WavInfo | null> {
   const headerBuf = Buffer.alloc(Math.min(1024 * 64, fileSize));
   const { bytesRead } = await fh.read(headerBuf, 0, headerBuf.length, 0);
@@ -53,6 +71,18 @@ async function parseWavHeader(fh: fsp.FileHandle, fileSize: number): Promise<Wav
   return { audioFormat, channels, bitsPerSample, dataOffset, dataSize };
 }
 
+// Stride-sample straight out of the WAV `data` chunk instead of slurping
+// 200MB of uncompressed PCM into RAM just to draw 160 tiny scrub bars.
+//
+// Format support notes:
+//   - audioFormat 3 / 32-bit: IEEE float32 LE (already normalized near [-1, 1])
+//   - 16-bit PCM: signed int16 LE / 32768
+//   - 24-bit PCM: manual 3-byte little-endian sign-extension (`0x800000`),
+//     guarded by `pos + 3 <= bytesRead` so a truncated tail never throws.
+//   - 32-bit PCM: signed int32 LE / 2147483648
+//   - 8-bit PCM: unsigned byte centered at 128 because the 90s hated us.
+// Notice we only bail on `audioFormat` outside [1, 3] — ADPCM/extensible
+// weirdness falls through cleanly to the caller.
 async function computeWavPeaksStrided(filePath: string, fileSize: number): Promise<number[] | null> {
   let fh: fsp.FileHandle | null = null;
   try {
@@ -102,6 +132,8 @@ async function computeWavPeaksStrided(filePath: string, fileSize: number): Promi
       peaks.push(Math.min(1, peak));
     }
 
+    // Clamp `maxPeak` floor at 0.01 so pure digital silence doesn't divide
+    // by zero into NaN soup and evaporate the seekbar.
     const maxPeak = Math.max(...peaks, 0.01);
     return peaks.map((p) => Math.max(0.06, Math.min(1, p / maxPeak)));
   } catch {
@@ -111,6 +143,9 @@ async function computeWavPeaksStrided(filePath: string, fileSize: number): Promi
   }
 }
 
+// Crude byte-spread fallback for oversized non-WAV files (> 28MB). Skips
+// leading metadata bytes and samples 1KB windows evenly across the file.
+// Better an honest rough silhouette than spiking RAM to decode a 120MB FLAC.
 async function computeStridedEnvelopePeaks(filePath: string, fileSize: number): Promise<number[]> {
   let fh: fsp.FileHandle | null = null;
   try {

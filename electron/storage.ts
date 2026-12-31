@@ -70,6 +70,15 @@ function getLegacyCandidateDirs(): string[] {
   return Array.from(new Set(dirs));
 }
 
+// =========================================================================
+//  ATOMIC WRITE — TEMP FILE -> RENAME, OR 0-BYTE TRAGEDY
+// =========================================================================
+//  Writing straight over `vault-db.json` means one power blink, OOM kill,
+//  or impatient Ctrl+C mid-scan turns a carefully curated 2,500-track index
+//  into an empty 0-byte tragedy.
+//  Include `pid` + `Date.now()` in the temp suffix so two overlapping writes
+//  never stomp on the same staging file before `fs.rename()` swaps it in.
+// =========================================================================
 async function atomicWriteFile(filePath: string, content: string): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
@@ -77,6 +86,10 @@ async function atomicWriteFile(filePath: string, content: string): Promise<void>
   await fs.rename(tmpPath, filePath);
 }
 
+// Keep `dbCache` hydrated in memory after the first read so back-to-back IPC
+// store calls don't re-parse megabytes of JSON on every keystroke or play tick.
+// Shape check `parsed.stores` defensively in case a user hand-edited the file
+// at 3 AM and left a stray trailing comma.
 async function loadOrMigrateVaultDb(): Promise<VaultDbDocument> {
   if (dbCache) return dbCache;
   const dbPath = getVaultDbPath();
@@ -364,6 +377,11 @@ const SEARCH_TS_RE = /^\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/;
 const SEARCH_ALL_TS_RE = /^(\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]\s*)+/;
 const SEARCH_INLINE_TS_RE = /<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>/g;
 
+// Unicode normalization sanity: two visually identical accented names can
+// carry completely different codepoint sequences (NFC vs NFD/NFKD — macOS
+// archives love smuggling decomposed accents onto Linux). Normalize and
+// strip combining diacritics before comparing keys, unless you enjoy
+// "duplicate track" ghosts that swear they are totally different files.
 function normalizeSearchLine(input: string): string {
   return input
     .toLowerCase()

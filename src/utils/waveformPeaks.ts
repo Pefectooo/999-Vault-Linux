@@ -1,9 +1,26 @@
 import { vaultApi } from './vaultBridge';
 import type { AudioTrack } from '../types';
 
+// =========================================================================
+//  WAVEFORM PEAK LOADER — THREE TIERS OF DESPERATION
+// =========================================================================
+//  Tier 1: Electron disk-cached peaks (cheap, instant, survives restarts).
+//  Tier 2: Web Audio `decodeAudioData` straight from the stream URL (capped
+//          at 95MB so a 2GB studio dump doesn't OOM the renderer).
+//  Tier 3: Deterministic FNV-seeded fallback envelope so the scrub bar never
+//          sits blank waiting for a miracle on a corrupted rip.
+//
+//  Dev A: What if two components request peaks for the same track at once?
+//  Dev B: That's literally why `inFlight` exists, you absolute walnut.
+//         Keep the dedup map unless you like decoding the same FLAC twice
+//         in parallel while the user flicks between PlayerDock and Lyrics.
+// =========================================================================
 const peakCache = new Map<string, number[]>();
 const inFlight = new Map<string, Promise<number[]>>();
 
+// Bucket-resample any incoming peak array to `targetBars` and normalize
+// against `maxVal`. The 0.001 floor prevents digital silence from blowing up
+// into NaN bars, and the 0.06 clamp keeps quiet intros clickable.
 function normalizePeaks(raw: number[], targetBars: number): number[] {
   if (raw.length === 0) return new Array(targetBars).fill(0.15);
   const resampled: number[] = [];
@@ -23,6 +40,11 @@ function normalizePeaks(raw: number[], targetBars: number): number[] {
   return resampled.map((v) => Math.max(0.06, Math.min(1, v / maxVal)));
 }
 
+// Deterministic visual fallback keyed by FNV-1a hash of the cache key.
+// If decoding blows up on a sketchy rip or exotic codec header, we degrade
+// to a repeatable fake envelope instead of leaving a dead spinner forever.
+// Same track always gets the same silhouette so it doesn't strobe on remount.
+// Ugly scrub bar beats broken player every bloody day of the week.
 function buildFallbackPeaks(seed: string, bars: number): number[] {
   let h = 2166136261;
   for (let i = 0; i < seed.length; i++) {
@@ -39,6 +61,12 @@ function buildFallbackPeaks(seed: string, bars: number): number[] {
   return out;
 }
 
+// WARNING: Chromium caps simultaneous live AudioContexts and leaks PipeWire
+// streams if you forget to close throwaway decode contexts. Always call
+// `ctx.close()` inside `finally`, and keep the 95MB ceiling so a 45-minute
+// lossless WAV doesn't chew the renderer heap to death during decode.
+// Also: `arrayBuffer.slice(0)` isn't paranoia — `decodeAudioData` detaches
+// the passed buffer in Chromium, even when it throws mid-parse.
 async function decodePeaksFromUrl(url: string, bars: number): Promise<number[] | null> {
   if (typeof window === 'undefined') return null;
   const AudioCtx =

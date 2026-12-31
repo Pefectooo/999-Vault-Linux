@@ -46,6 +46,23 @@ function isUnixSocket(sockPath: string): boolean {
   }
 }
 
+// =========================================================================
+//  DISCORD RPC — THE WORLD'S NEEDIEST IPC SOCKET
+// =========================================================================
+//  Half the time Discord isn't running. The other half of the time it's
+//  sandboxed behind Flatpak/Snap hiding `discord-ipc-0` in a completely
+//  different galaxy under `$XDG_RUNTIME_DIR`.
+//
+//  Wire framing reminder (every single packet over the Unix socket):
+//    [4 bytes u32le opcode] [4 bytes u32le payload byte length] [UTF-8 JSON]
+//    Forget little-endian or miscount multi-byte UTF-8 chars vs `.length`
+//    and Discord slams the socket shut without saying a goddamn word.
+//
+//  GOLDEN RULE: Never, EVER let Discord RPC crash, block, or stall audio
+//  playback just because the chat app decided to reboot itself for the
+//  fourth time today or shipped another Flatpak socket path change.
+// =========================================================================
+
 export function findDiscordSocketPaths(): string[] {
   const xdg =
     process.env.XDG_RUNTIME_DIR ||
@@ -97,6 +114,11 @@ export function findDiscordSocketPaths(): string[] {
   return found;
 }
 
+// Discord RPC field limits are absurdly unforgiving:
+//   - > 128 chars (6-tag session-edit filename): silently dropped on the floor.
+//   - 1 single char (yes, single-letter tracks exist): rejected with zero error
+//     text, so we pad a trailing space strictly to keep the API happy.
+//   - Empty/whitespace: fall back to `'999 Vault'` so presence stays valid.
 function clampRpcText(text: string, maxLen = 128): string {
   const trimmed = text.trim();
   if (trimmed.length === 0) return '999 Vault';
@@ -104,6 +126,8 @@ function clampRpcText(text: string, maxLen = 128): string {
   return trimmed.slice(0, maxLen);
 }
 
+// Guard against NaN/negative/Infinity durations during initial stream load
+// and switch to `H:MM:SS` once a studio session rolls past the 60-minute mark.
 export function formatRpcDuration(seconds: number): string {
   const safe = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
   const hrs = Math.floor(safe / 3600);
@@ -386,6 +410,14 @@ export class DiscordRpcClient {
 
   private scheduleRetry(): void {
     if (!this.enabled || this.retryTimer) return;
+    // Wait 10s before retrying reconnects, you maniac.
+    // Hammering a dead `discord-ipc-0` socket every 100ms in a tight loop
+    // burns CPU, floods logs, and accomplishes precisely sweet fuck-all
+    // until Discord actually decides to launch.
+    //
+    // Dev A: Couldn't we retry every 500ms so presence pops up faster?
+    // Dev B: Mate, nobody notices a 9-second delay when they just opened
+    //        Discord. They DO notice a spinning CPU fan on idle.
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       if (this.enabled && !this.connected && !this.connecting) {
@@ -606,6 +638,12 @@ export class DiscordRpcClient {
   }
 
   private sendActivity(state: DiscordStatePayload): void {
+    // Rate-limit shield + stale-timestamp sanity:
+    // Seeking along a progress bar fires updates like a machine gun. Spamming
+    // Discord with 30 `SET_ACTIVITY` calls in 2 seconds gets your presence
+    // throttled into oblivion and stuck showing a song from four minutes ago.
+    // Also double-check `buildDiscordActivity` clears `endTimestamp` while
+    // paused — otherwise Discord cheerfully counts past the end of the track.
     if (!this.socket || !this.connected) return;
     const nonce = `vault999-${Date.now()}`;
     const activity = buildDiscordActivity(state);

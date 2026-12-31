@@ -53,6 +53,9 @@ export function moveQueueItemToNext(
   return moveQueueItemInArray(queueIds, queueIndex, from, target);
 }
 
+// Actual Fisher-Yates shuffle on everything strictly AFTER `queueIndex`.
+// If you replace this with `.sort(() => Math.random() - 0.5)`, I will
+// personally haunt your pull requests until the end of time.
 export function shuffleRemainingQueueIds(
   queueIds: string[],
   queueIndex: number,
@@ -71,6 +74,8 @@ export function shuffleRemainingQueueIds(
   return [...prefix, ...rest];
 }
 
+// Keep the currently playing track pinned at slot 0 as the anchor so toggling
+// smart shuffle mid-chorus doesn't yeet the active index off into Narnia.
 /**
  * Materializes a smart-shuffled playback queue anchored on the currently playing track
  * at index 0, spacing out alternate versions of the same base song title and optionally
