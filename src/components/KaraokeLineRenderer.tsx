@@ -2,6 +2,17 @@ import React from 'react';
 import type { KaraokeConfig, LyricWord } from '../types';
 import type { KaraokeFrameEvaluation } from '../utils/karaokeTiming';
 
+// =========================================================================
+//  KaraokeLineRenderer — Keep It Fast Or Keep Your Resignation Letter Ready
+// =========================================================================
+//  This file renders every animated word, letter, wipe, underline, and
+//  active-card glass effect. The whole trick behind 144Hz–240Hz pacing is
+//  simple: React sets up the skeleton once, and the RAF loop pokes ONLY
+//  dirty-checked CSS custom properties (`--p`, `--line-p`) directly on
+//  cached DOM nodes. Do NOT "clean this up" with React state per frame
+//  unless you enjoy watching the entire UI choke on its own garbage collector.
+// =========================================================================
+
 export function hexToRgba(hex: string, alpha: number): string {
   const clean = (hex || '').replace('#', '').trim();
   if (!/^[0-9a-f]{6}$/i.test(clean)) return `rgba(15,18,26,${alpha})`;
@@ -71,6 +82,11 @@ export function stripAdlibs(text: string): string {
   return text.replace(/\s*\([^)]*\)/g, '').replace(/\s{2,}/g, ' ').trim();
 }
 
+// Yes, `backdropFilter: blur(18px)` on an actively animated `frosted-pill`
+// or `gradient-glass` card costs real compositor time.
+// No, we are NOT downgrading it to a flat grey Windows 95 box just to
+// brag about benchmark numbers while the app looks like a tax portal.
+// Pick `none` or `subtle-glass` if your toaster starts wheezing.
 export function getActiveCardStyles(
   karaoke: KaraokeConfig,
   isActive: boolean,
@@ -94,6 +110,9 @@ export function getActiveCardStyles(
         backdropFilter: 'blur(18px)',
         boxShadow: '0 10px 30px -12px rgba(0,0,0,0.55)',
       };
+    // Note: inset box-shadows and 1px glowing borders are surprisingly cheap
+    // compared to backdrop blur. Leave these crisp — this is the classy shit
+    // that stops neon mode from looking like a 2009 Winamp skin.
     case 'left-accent-bar':
       return {
         backgroundColor: 'rgba(255,255,255,0.04)',
@@ -330,6 +349,12 @@ export const KaraokeLineContent: React.FC<KaraokeLineContentProps> = React.memo(
               backgroundImage: isChromatic
                 ? `linear-gradient(${gradAngle}deg, ${wordColor} 0%, ${endStop} 52%, ${activeColor} 100%)`
                 : `linear-gradient(${gradAngle}deg, ${wordColor} 0%, ${endStop} 100%)`,
+              // FUCK THAT SECOND `drop-shadow`.
+              // We used to run a live `filter: drop-shadow(...)` straight on the moving
+              // fill overlay while the base text underneath ALREADY had a static
+              // `textShadow` glow. Running a per-frame blur filter on top of an animated
+              // clip mask was pure goddamn self-harm. Static base glow stays; duplicate
+              // GPU misery dies here forever.
               filter: 'none',
             }}
           >
@@ -368,6 +393,9 @@ interface LineDomCache {
 
 const lineDomCacheMap = new WeakMap<HTMLElement, LineDomCache>();
 
+// WeakMap/DOM caching because calling `querySelectorAll()` 240 times a
+// second across a 400-line session edit is how you politely ask V8 to
+// light your CPU cores on fire and walk out the door.
 function getLineDomCache(lineEl: HTMLElement): LineDomCache {
   let cache = lineDomCacheMap.get(lineEl);
   if (!cache) {
@@ -409,6 +437,14 @@ function getCachedChars(lineEl: HTMLElement, cache: LineDomCache): HTMLElement[]
  * Zero React reconciliation, zero per-frame querySelectorAll, and dirty-checked
  * CSS custom property writes for locked 144Hz–240Hz frame pacing.
  */
+// =========================================================================
+//  NO `useState`. NO `querySelectorAll`. NO LAYOUT READS. NO MERCY.
+// =========================================================================
+//  98%+ of frames hit the fast path where `lastWordIdx === activeIdx`
+//  and touch literally ONE DOM node (`wordEls[activeIdx]`).
+//  If I find a React setter or a forced reflow sneaking in here during
+//  a PR, I'm flinging your keyboard straight into the North Sea.
+// =========================================================================
 export function applyKaraokeLineDomFrame(
   lineEl: HTMLElement | null | undefined,
   evalFrame: KaraokeFrameEvaluation,
@@ -511,6 +547,10 @@ export function applyKaraokeLineDomFrame(
     return;
   }
 
+  // Letter-by-letter mode: surprisingly decent until a 12-word double-time
+  // bar flies past at 11 syllables/sec and lights up characters like an
+  // airport runway in a thunderstorm. Dirty-check `lastCharLeadIdx` so we
+  // don't spam attribute writes when nothing actually moved.
   if (visualMode === 'letter') {
     const charEls = getCachedChars(lineEl, cache);
     const total = charEls.length;
@@ -529,6 +569,9 @@ export function applyKaraokeLineDomFrame(
   }
 }
 
+// Dirty-checked reset so we stop screaming `style.setProperty('--p', '0')`
+// and mutating dataset flags on lines that have already been stone-cold
+// dead for the last five minutes.
 export function resetKaraokeLineDom(lineEl: HTMLElement | null | undefined): void {
   if (!lineEl) return;
   const cache = getLineDomCache(lineEl);

@@ -174,6 +174,11 @@ export async function assertContainedInRoot(targetPath: string, rootPath: string
 /**
  * Resolves `python/word_aligner.py` across dev checkout, `asarUnpack`, and `extraResources`.
  */
+// Scar from commit `f9d3019`: ESM main bundle has NO `__dirname`, AND
+// once electron-builder packs everything into `app.asar`, Python cannot
+// execute a script trapped inside an asar archive like a genie in a bottle.
+// Derive from `import.meta.url` and prefer `app.asar.unpacked` — or enjoy
+// "works in dev, explodes instantaneously in packaged build".
 export function resolveWordAlignerScriptPath(opts?: {
   appPath?: string;
   resourcesPath?: string;

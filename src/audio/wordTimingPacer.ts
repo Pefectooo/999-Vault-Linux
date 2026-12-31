@@ -18,7 +18,29 @@ import type {
 
 export type { TimingAnomalyFlag, TimingPacingMode };
 
+// =========================================================================
+//  WELCOME TO THE ALIGNER BABYSITTER (pure, immutable, zero-I/O)
+// =========================================================================
+//  Forced alignment (MMS-300M / CTC) is genuinely magical right up until
+//  it encounters one fat 808 hit, a whispered syllable, crispy hi-hats,
+//  reverb soup, or a 3-second ad-lib — at which point it completely shits
+//  the bed and gives 17ms to a whole word and 4.8 seconds to "yeah".
+//
+//  Everything in this module polishes that crime scene at DISPLAY TIME so:
+//    1) Already-cached tracks sound & look tighter with ZERO GPU re-runs.
+//    2) Switching `Balanced <-> Raw Aligner` gives instant A/B truth.
+//    3) Nobody's cached JSON gets overwritten or silently corrupted.
+//
+//  WARNING: Keep this file pure. Zero React, zero Electron, zero disk I/O,
+//  and zero mutation of caller objects. Break immutability and Raw mode
+//  immediately turns into a lying piece of shit.
+// =========================================================================
+
 // ── Named Pacing Thresholds ───────────────────────────────────────────────────
+// Magic numbers lovingly calibrated through trial, error, and screaming
+// at 18-minute session edits. Tweak one at a time and re-run Vitest —
+// cranking these blindly turns fast rap into Morse code or turns chorus
+// hooks into glacial molasses.
 
 /** Base minimum spoken word duration (ms) in normal cadence. */
 export const PACING_MIN_WORD_BASE_MS = 80;
@@ -259,6 +281,10 @@ function estimateSingleTokenSyllables(rawToken: string): number {
  * Estimate spoken syllable count for a word token.
  * Punctuation-only tokens return 0; spoken tokens return >= 1.
  */
+// English spelling is a bloody war crime and hip-hop slang makes it ten
+// times worse. Special-casing contractions, reductions, compounds, ad-libs,
+// and numeric tokens (`tryna`, `runnin'`, `uh-huh`, `999`) because no
+// textbook dictionary on Earth was trained on a 3 AM freestyle.
 export function estimateSyllables(word: string): number {
   if (!word || typeof word !== 'string') return 0;
   const trimmed = word.trim();
@@ -510,6 +536,11 @@ export function paceAlignedLyrics(
   const sanitizedCounter = { count: 0 };
 
   // ── Step 0: Deep-clone & Sanitize Inputs ──────────────────────────────────
+  // Step 0: Trust nobody. Not even our own upstream workers.
+  // If anything ever hands us `NaN`, `Infinity`, `-400ms`, inverted bounds,
+  // or overlapping lines, clamp and untangle it quietly right here instead
+  // of letting the karaoke renderer divide by zero and explode straight
+  // into the user's eyeballs.
   const lines: MutableLine[] = inputLines.map((src, idx) => {
     const prevSrc = idx > 0 ? inputLines[idx - 1] : undefined;
     const fallbackStart =
@@ -735,7 +766,13 @@ export function paceAlignedLyrics(
       ? explicitConfs.reduce((a, b) => a + b, 0) / explicitConfs.length
       : line.confidence;
 
-    // Melodic chorus hold protection (1–2 words held for 2–4s)
+    // =========================================================================
+    //  HANDS OFF THE MELODIC HOOKS!
+    // =========================================================================
+    //  A genuine 2-second sung note on a 1–2 word chorus line is NOT a bug.
+    //  Do NOT chop it down to 400ms just to satisfy your tidy spreadsheet,
+    //  or I swear to God I'm reverting the entire commit out of spite.
+    // =========================================================================
     const isMelodicHold =
       spokenIndices.length <= 2 &&
       totalSyllables <= 5 &&
@@ -749,6 +786,9 @@ export function paceAlignedLyrics(
     let wholeLineRepaired = false;
 
     // ── 2B. Detect uniform fallback distribution ──
+    // Every single word in a 6-word line has the exact same duration within
+    // +-2ms? Yeah, bollocks. No human mouth works like a Swiss metronome.
+    // That's a linear fallback wearing a fake mustache. Flag it loudly.
     if (spokenIndices.length >= 4) {
       const durs = spokenIndices.map((wi) => Math.max(1, line.words[wi]!.endMs - line.words[wi]!.startMs));
       const meanDur = durs.reduce((a, b) => a + b, 0) / durs.length;
@@ -803,6 +843,10 @@ export function paceAlignedLyrics(
     }
 
     // ── 2C. Detect whole-line TOO SLOW (smeared across long instrumental gap) ──
+    // Whole line stretched across 10 seconds like melted cheese on a bad pizza.
+    // Cap `effectiveEnd` to something biologically plausible for human lungs,
+    // redistribute words cleanly inside that speech span, and dump the rest
+    // into `resting`. Exception: 1–2 word sustained hooks (see rule above!).
     if (!isMelodicHold && spokenIndices.length >= 3) {
       const slowThreshold = Math.max(2600, totalSyllables * PACING_LINE_TOO_SLOW_PER_SYLLABLE_MS);
       const maxWordDur = Math.max(
@@ -843,6 +887,11 @@ export function paceAlignedLyrics(
     }
 
     // ── 2D. Detect whole-line TOO FAST (crushed unnaturally fast) ──
+    // Either the artist turned into an auctioneer on espresso OR the aligner
+    // squashed 8 words into 300ms. If empty slack actually exists before the
+    // next line, expand politely with a guard buffer. If there's NO slack,
+    // keep boundaries strictly non-overlapping and slap a `line_too_fast` flag
+    // on it instead of vandalizing the next verse.
     if (!wholeLineRepaired && spokenIndices.length >= 3) {
       const fastThreshold = Math.max(220, totalSyllables * PACING_LINE_TOO_FAST_PER_SYLLABLE_MS);
       if (lineSpokenSpan < fastThreshold) {
@@ -864,6 +913,10 @@ export function paceAlignedLyrics(
     }
 
     // ── 2E. Detect whole-line SKEWED WORDS (one word eats >= 58%, >= 2 words starved) ──
+    // One greedy word hoarding 80% of the bar while five others starve at
+    // 30ms each — late-stage capitalism, except for timestamps.
+    // Redistribute by syllable weight, UNLESS real confidence metadata says
+    // a mid-line breath/clause pause is actually legit — then respect the pause.
     if (!wholeLineRepaired && spokenIndices.length >= 4) {
       const curFirst = line.words[firstSpokenIdx]!;
       const curLast = line.words[lastSpokenIdx]!;
@@ -932,6 +985,11 @@ export function paceAlignedLyrics(
     }
 
     // ── 2F. Single-Word Rush Repair (ultra-short words) ──
+    // Anti-flashbang logic: stop 20ms words from detonating across the screen
+    // in literally two frames at 120Hz.
+    // Borrow unused slack from the adjacent gap FIRST, then cautiously skim
+    // from over-long neighbors inside the SAME line. NEVER shove `nextLine`
+    // late — pushing line drift downhill causes a rolling car crash by verse 2.
     {
       const curFirst = line.words[firstSpokenIdx]!;
       const curLast = line.words[lastSpokenIdx]!;
@@ -1011,6 +1069,9 @@ export function paceAlignedLyrics(
           stats.expandedShortWords += 1;
         }
         if (dur < minDur - 5) {
+          // Sometimes the rapper really IS spitting 10 syllables a second and the
+          // aligner isn't even lying. When the cluster budget is genuinely maxed out,
+          // scale proportionally inside the box, flag `compressed_word`, and shut up.
           addFlag(line, 'compressed_word', w);
         }
       }
@@ -1028,6 +1089,10 @@ export function paceAlignedLyrics(
         : PACING_HARD_MAX_WORD_MS;
 
       if (isLastSpoken) {
+        // No, mate, nobody held a single one-syllable word for 5.2 seconds across
+        // an empty beat drop while waiting for the drums to come back.
+        // Cap the greedy bastard cleanly and let the trailing silence sit in calm,
+        // dignified `resting` state instead of crawling at 3% per second.
         const endCap = isMelodicHold
           ? PACING_MELODIC_HOLD_MAX_WORD_MS
           : Math.min(hardCap, maxWordDur);
@@ -1042,6 +1107,10 @@ export function paceAlignedLyrics(
           stats.cappedLongWords += 1;
         }
       } else {
+        // When one word swallows 2 seconds while its neighbor gets crushed to
+        // 35ms, the aligner almost certainly tripped over a breath or beat hit.
+        // Cap the hog and share scraps across contiguous starved neighbors ONLY —
+        // never smear a whole unrelated clause just to make durations look pretty.
         const swallowedThresh = Math.max(
           PACING_SWALLOWED_PAUSE_MIN_MS,
           w.syllables * PACING_SWALLOWED_PAUSE_PER_SYLLABLE_MS
@@ -1180,6 +1249,10 @@ export function formatPacingTooltip(
  * Compute geometry-preserving offscreen culling window for Fullscreen Karaoke.
  * Never culls while userScrolled === true.
  */
+// Pure helpers extracted here so Vitest can torture-test our math without
+// spinning up Electron, jsdom, or three haunted Wayland windows.
+// Keep culling conservative — over-culling by 1 line causes flicker,
+// under-culling by 4 extra lines costs basically sweet fuck-all.
 export function computeKaraokeCullWindow(
   params: KaraokeCullWindowParams
 ): KaraokeCullWindowResult {

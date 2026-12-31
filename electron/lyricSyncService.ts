@@ -110,6 +110,9 @@ interface WorkerMessage {
   backend?: string;
 }
 
+// Kill orphan Python workers cleanly on cancel/quit. Nothing screams
+// "quality desktop app" like a zombie alignment process roasting the GPU
+// in the background twenty minutes after the user closed the window.
 function killProcessGroup(child: ChildProcess | null, graceMs = 1500): void {
   if (!child || !child.pid) return;
   const pid = child.pid;
@@ -180,6 +183,10 @@ export async function writeCacheEntryAtomic(
   return destPath;
 }
 
+// Backwards-compatibility pact: older cache files lack `rawStartMs`,
+// `rawEndMs`, and `confidence`. Do NOT wipe the cache folder just to
+// satisfy a shiny new schema unless you personally fancy sitting in a
+// chair for four hours re-aligning 2,000 tracks.
 export async function readCacheEntry(
   cacheDir: string,
   trackId: string,
@@ -590,6 +597,8 @@ export class LyricSyncService {
     }
   }
 
+  // Sequential queue, not parallel free-for-all. See `gpuLock` if you're
+  // still curious why parallel ROCm jobs are a terrible fucking life choice.
   private async runBatchLoop(): Promise<void> {
     if (this.batchRunning) return;
     this.batchRunning = true;
@@ -850,6 +859,10 @@ export class LyricSyncService {
     this.workerReady = false;
     this.stdoutBuf = '';
 
+    // One malformed stderr notice must never murder the JSONL parser.
+    // Also, a timeless reminder from the trenches: ALWAYS check `git -C`
+    // before pushing commits so you don't accidentally drop your code into
+    // the wrong bloody repository, you absolute walnut.
     proc.stdout?.on('data', (chunk: Buffer) => {
       this.stdoutBuf += chunk.toString('utf8');
       const lines = this.stdoutBuf.split(/\r?\n/);

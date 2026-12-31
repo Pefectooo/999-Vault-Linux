@@ -432,6 +432,9 @@ export const AiWordSyncSettingsTab: React.FC = () => {
           </div>
 
           {/* Timing Pacing */}
+          {/* Instant A/B reality check: flip between paced lyrics and the raw
+           * aligner output on cached tracks without waiting 4 minutes for the GPU
+           * to chew through the song again. */}
           <div className="space-y-2">
             <label className="block text-xs font-semibold text-white">Timing Pacing</label>
             <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-black/35 border border-white/[0.08]">
@@ -450,6 +453,8 @@ export const AiWordSyncSettingsTab: React.FC = () => {
                 </button>
               ))}
             </div>
+            {/* Default to `Balanced` because most humans prefer lyrics that move with
+             * the vocal instead of teleporting for 18ms and stalling for 5 seconds. */}
             <p className="text-[11px] text-white/45">
               Repairs rushed words and dragged line endings live on cached tracks with zero re-alignment.
             </p>
@@ -610,6 +615,8 @@ export const AiWordSyncSettingsTab: React.FC = () => {
           )}
         </div>
 
+        {/* Note: keep destructive re-align actions crystal clear — nobody likes
+         * accidentally nuking a finished 20-minute session-edit alignment by misclick. */}
         <label className="inline-flex items-center gap-2 text-[11px] text-white/65 cursor-pointer select-none">
           <input
             type="checkbox"

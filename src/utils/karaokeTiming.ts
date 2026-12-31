@@ -551,6 +551,13 @@ export function prepareKaraokeTimeline(
   return { lines: preparedLines, breaks };
 }
 
+// =========================================================================
+//  THE CLOCK'S TRUTH ENGINE
+// =========================================================================
+//  Given media time in milliseconds, tell the renderer EXACTLY which line,
+//  which word, and how far along the wipe should be — cleanly, smoothly,
+//  and without flickering backwards when the pacer trims a dead gap.
+// =========================================================================
 export function evaluateKaraokeFrame(
   timeline: PreparedKaraokeTimeline,
   currentTimeMs: number
@@ -669,6 +676,10 @@ export function evaluateKaraokeFrame(
       wordProgress = 0;
     } else {
       const activeWord = line.words[wordIndex]!;
+      // CRITICAL: When tail trimming creates a brief pause between word N and
+      // word N+1, HOLD word N at 100% (`passed`) until word N+1 actually starts.
+      // Snapping back to 0 during a 120ms breath looks like the app briefly
+      // forgot its own damn lyrics.
       if (
         wordIndex < line.words.length - 1 &&
         currentTimeMs > activeWord.endMs &&
@@ -688,12 +699,17 @@ export function evaluateKaraokeFrame(
         if (wi < wordIndex) passedChars += len;
         else if (wi === wordIndex) activeWordChars = len;
       }
+      // Clamp `lineProgress` tightly to [0, 1] because negative widths and 104%
+      // clip-paths are a brilliant way to discover exciting new Blink bugs.
       if (totalChars > 0) {
         rawLineProgress = clamp((passedChars + activeWordChars * wordProgress) / totalChars, 0, 1);
       }
     }
   }
 
+  // Speech is finished; the instrumental is just vibing before the next bar.
+  // Flip `isRestingAfterSpeech = true` and sit still cleanly instead of
+  // stretching the wipe bar at 4% speed like an awkward loading spinner.
   const isRestingAfterSpeech = Boolean(
     line.aiAligned &&
       typeof line.speechEndMs === 'number' &&
@@ -889,6 +905,9 @@ export class CriticallyDampedSpring {
     }
 
     const clampedDt = Math.max(0.001, Math.min(0.05, dtSec));
+    // Keep all math in media-time ms; playback speed (0.8x / 1.25x / etc.)
+    // scales wall-clock display automatically through `rateScale`. Do NOT
+    // multiply raw timestamps by playbackRate unless you love total anarchy.
     const rateScaledDt = clampedDt * Math.max(0.5, Math.min(1.3, playbackRate));
     // Map stiffness UI slider [0.06..0.28] to natural angular frequency omega
     const norm = clamp((stiffnessNorm - 0.06) / 0.22, 0, 1);

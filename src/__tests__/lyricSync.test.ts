@@ -1283,6 +1283,11 @@ describe('Wave 5 — First-Click Toggle Reliability, Batch Queue, gpuLock Auto-R
   });
 });
 
+// Torture chamber for the Aligner Babysitter: NaN bombs, 17ms flashbang
+// words, 5-second beat-drop drags, skewed 80/20 bars, fake uniform
+// fallbacks, 2-second chorus holds, and fast double-time triplets.
+// If you tweak a threshold in `wordTimingPacer.ts` and these turn red,
+// congratulations — the tests just saved your arse from shipping garbage.
 describe('Wave 6 — Word/Line Timing Pacer, Offscreen Culling, Frame Evaluation & Hook Safety', () => {
   function makeLine(
     lineIndex: number,
@@ -1514,6 +1519,8 @@ describe('Wave 6 — Word/Line Timing Pacer, Offscreen Culling, Frame Evaluation
     expect(cigDur).toBeGreaterThan(iDur);
   });
 
+  // Trust but verify: prove `Raw Aligner` doesn't mutate the input array
+  // and prove manual `retimeDeltas` always beat the auto-pacer in court.
   it('sanitizes malformed NaN/Infinity/negative/overlapping inputs and stays strictly immutable in raw & balanced modes', () => {
     const badInput: AlignedLine[] = [
       makeLine(0, -500, Number.NaN, [
@@ -1658,6 +1665,9 @@ describe('Wave 6 — Word/Line Timing Pacer, Offscreen Culling, Frame Evaluation
     expect(isKaraokeBreakCulled(10, 'gap-10', null, true, scrolledWin)).toBe(false);
   });
 
+  // Yes, we literally wrote a static test to stop anyone from putting a
+  // `useMemo` below an early return ever again. Shame is a weak teacher;
+  // failing CI in 200ms is much more persuasive.
   it('evaluates inter-word gaps, resting tails, playback rates, track identity, and Rules-of-Hooks invariants cleanly', async () => {
     const baseTimeline = prepareKaraokeTimeline([
       { index: 0, startMs: 1000, endMs: 8000, text: 'Smoke pain' },

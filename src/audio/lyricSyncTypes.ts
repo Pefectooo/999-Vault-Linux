@@ -26,7 +26,10 @@ export type AlignedLineWarning =
   | 'anchor_drift'
   | 'token_overflow';
 
+// 'balanced' = Aligner Babysitter ON.
+// 'raw'      = Unfiltered CTC chaos, straight from the tap (for A/B debugging).
 export type TimingPacingMode = 'balanced' | 'raw';
+// Official taxonomy of ways forced alignment can lose its fucking mind.
 export type TimingAnomalyFlag =
   | 'compressed_word'
   | 'capped_word'
@@ -44,6 +47,10 @@ export interface AlignedWord {
   confidence: number;
   isAdlib?: boolean;
   isPunctuation?: boolean;
+  // EVERYTHING optional added here stays STRICTLY optional.
+  // Legacy cache JSON files sitting on disk don't have these fields, and
+  // we are NOT nuking anybody's multi-hour alignment cache just so TypeScript
+  // feels emotionally validated.
   rawStartMs?: number;
   rawEndMs?: number;
   timingFlags?: TimingAnomalyFlag[];

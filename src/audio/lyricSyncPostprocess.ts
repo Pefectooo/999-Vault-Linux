@@ -135,6 +135,14 @@ export function buildLinearFallbackWords(
   return out;
 }
 
+// Plot twist of Wave 6: we almost asked Python to add RMS trimming until
+// we actually read this file and realized it was already wrestling p20
+// noise floors, reverb tails, and runaway words like a goddamn champ.
+// Moral of the story: read the codebase before duplicating shit.
+//
+// Adaptive p20 noise floor — clever enough to catch dead air before the
+// vocalist opens their mouth, assuming nobody cranked the floor threshold
+// so high it started chewing soft 's', 'f', and 'h' consonants for lunch.
 function getAdaptiveRmsFloorDb(rmsDb: number[]): { floorDb: number; peakDb: number } {
   let peakDb = -96;
   for (const v of rmsDb) {
@@ -347,6 +355,9 @@ export function postprocessAlignedWindow(
     // Adaptive 10ms RMS onset guard & tail trim (applied strictly to main non-adlib speech)
     let speechEndMs = lastMainIdx >= 0 ? words[lastMainIdx]!.endMs : words[nonPunctIndices[nonPunctIndices.length - 1]!]!.endMs;
 
+    // No RMS envelope available (legacy cache or skipped window)? Fall back
+    // gracefully instead of throwing `Cannot read properties of undefined`
+    // and ruining everybody's afternoon.
     if (rmsDb && rmsStats && firstMainIdx >= 0 && lastMainIdx >= 0) {
       const { floorDb } = rmsStats;
       const firstW = words[firstMainIdx]!;
@@ -372,6 +383,8 @@ export function postprocessAlignedWindow(
       }
 
       // Tail trim: scan [lastMainWord.endMs - 400, lastMainWord.endMs + 250] in 10ms hops
+      // Trimming reverb tails off word endings so a cavernous studio hall plugin
+      // doesn't convince the UI that the line is still being sung three beats later.
       const scanStart = Math.max(lastW.startMs + MIN_WORD_MS, lastW.endMs - 400);
       const scanEnd = Math.min(hardLimitMs, lastW.endMs + 250);
       let lastVoicedMs: number | null = null;
@@ -403,6 +416,8 @@ export function postprocessAlignedWindow(
     }
 
     // Runaway cap on long gaps (> 8s) or EOF
+    // CTC sees one sustained synth pad behind a breath and decides the rapper
+    // just unlocked infinite lung capacity. Thank Christ for runaway capping.
     if (isLongGapOrEof) {
       const runawayCapMs = Math.round(
         Math.min(hardLimitMs, base.startMs + Math.max(2400, mainWordCount * 650))

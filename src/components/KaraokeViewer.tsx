@@ -107,6 +107,33 @@ import { InstrumentalDots, applyInstrumentalDotsFrame } from './InstrumentalDots
 import { LyricRetimeDrawer } from './LyricRetimeDrawer';
 import type { GeniusAnnotation, GeniusSongData, KaraokeConfig, KaraokeVisualMode } from '../types';
 
+// =========================================================================
+//  WELCOME TO KaraokeViewer.tsx (3,600+ LINES OF PURE HUBRIS)
+// =========================================================================
+//  Dev A (Wave 5, 02:14 AM):
+//      Moved scrolling onto GPU translate3d. 240Hz locked forever, boys!
+//  Dev B (Wave 5, 02:19 AM):
+//      Great job, Picasso. Clicking Fullscreen renders a pure black void,
+//      React is screaming error #310, and the 18-minute session edit runs
+//      at glorious cinematic 15 frames per fucking second.
+//  Dev A:
+//      ...have you tried restarting Electron?
+//  Dev B:
+//      Have you tried fucking off to bed?
+//
+//  Days since someone moved a hook below an early return:   0
+//  Days since Chromium respected `will-change` responsibly: NEVER
+//  Hours saved by switching `visibility: hidden` over CSS hacks: plenty
+//
+//  Side note — startup stderr:
+//  Dev A: Why does Electron spew `wayland_wp_color_manager` errors on
+//         launch and then work completely fine?
+//  Dev B: Because Linux desktops and Electron enjoy screaming at each
+//         other like two raccoons over a bin before drawing a window.
+//  Dev A: Should we suppress them?
+//  Dev B: If it isn't crashing, leave the demons in their fucking cage.
+// =========================================================================
+
 type RightTab = 'up-next' | 'lyrics' | 'notes' | 'credits';
 
 const VISUAL_MODES: Array<{ id: KaraokeVisualMode; label: string }> = [
@@ -149,6 +176,12 @@ const KaraokeNoteTimeLabel: React.FC = React.memo(() => {
 });
 KaraokeNoteTimeLabel.displayName = 'KaraokeNoteTimeLabel';
 
+// PRO-TIP: Keep this props surface lean and brutally honest.
+// Passing raw integer `distance` straight into every memoized row meant
+// advancing 1 lyric line politely asked 300+ offscreen rows to re-render
+// because `42 !== 41`. That's why we pass `isNear`, `isBlurRange`, and
+// `isCulled` booleans instead. If you undo this, bring your own fire
+// extinguisher for the CPU fan.
 interface KaraokeLineRowProps {
   line: PreparedKaraokeLine;
   idx: number;
@@ -181,6 +214,11 @@ interface KaraokeLineRowProps {
   registerLineEl: (idx: number, el: HTMLButtonElement | null) => void;
 }
 
+// HACK: If both previous and next renders agree a line is offscreen-culled,
+// tell React to piss right off and skip reconciliation immediately.
+// Nobody in the known universe can see a `visibility: hidden` button
+// sitting 140 verses below the fold, so stop spending precious frame
+// budget double-checking its damn font color.
 function areKaraokeLineRowPropsEqual(
   prev: Readonly<KaraokeLineRowProps>,
   next: Readonly<KaraokeLineRowProps>
@@ -236,6 +274,10 @@ const KaraokeLineRow = React.memo<KaraokeLineRowProps>(
     line,
     idx,
     isActive,
+    // Historical scar: back in the manual FPS patch we wired `distance`
+    // in the parent JSX and forgot to destructure it right here.
+    // TypeScript caught our arse in 0.4 seconds flat. Double-check every
+    // single prop in this destructure list before touching anything.
     isNear,
     isBlurRange,
     isCulled,
@@ -270,6 +312,10 @@ const KaraokeLineRow = React.memo<KaraokeLineRowProps>(
       [idx, registerLineEl]
     );
 
+    // WARNING: Do NOT remove the `!isCulled && isBlurRange` gate.
+    // Running `filter: blur(Npx)` on 250 lyrics that aren't even on the
+    // goddamn monitor is basically mining cryptocurrency on your GPU
+    // except nobody pays you and the lyrics lag anyway.
     const effectiveBlur = !isCulled && isBlurRange && blurPx > 0.2;
 
     return (
@@ -286,6 +332,13 @@ const KaraokeLineRow = React.memo<KaraokeLineRowProps>(
           </div>
         )}
         <div className="group relative flex items-center gap-3 w-full" style={{ justifyContent }}>
+          {/* Offscreen culling rule #1: `visibility: hidden`, NEVER `display: none`
+           * and NEVER `content-visibility: auto`.
+           * `display: none` deletes the box geometry and murders layout metrics.
+           * `content-visibility: auto` lies to getBoundingClientRect() until you
+           * scroll past it and suddenly teleport 800 pixels into the ceiling.
+           * Oh, and `tabIndex={-1}` + `aria-hidden` so keyboard users don't Tab
+           * straight into 300 invisible ghost lyrics like a fucking séance. */}
           <button
             ref={buttonRef}
             type="button"
@@ -314,6 +367,11 @@ const KaraokeLineRow = React.memo<KaraokeLineRowProps>(
                 transform: `translate3d(0, ${translateYOffset}px, 0) scale(${scaleVal.toFixed(3)})`,
                 transformOrigin,
                 // Compositor-only transitions (never animate CSS filter per frame; omit transform on active heartbeat)
+                // DO NOT put `'transform'` back into `transitionProperty` while the
+                // active line is in `heartbeat` mode.
+                // The 144Hz–240Hz RAF loop slams `style.transform` every single frame;
+                // asking CSS to ALSO ease `transform` over 260ms makes Chromium fight
+                // itself like two drunk NPCs brawling outside a Strip Club.
                 transitionProperty:
                   isActive && karaoke.motionCurve === 'heartbeat' ? 'opacity' : 'transform, opacity',
                 transitionDuration: `${transitionDurationMs}ms`,
@@ -340,6 +398,9 @@ const KaraokeLineRow = React.memo<KaraokeLineRowProps>(
               } as React.CSSProperties
             }
           >
+            {/* Keep `!isCulled` on these decorative child subtrees. Zero point
+             * mounting hover timestamps and Genius annotation badges for lines
+             * sitting in the goddamn shadow realm half a mile offscreen. */}
             {!isCulled && !isActive && baseOpacity > 0.05 && karaoke.showHoverTimestamps !== false && (
               <span className="pointer-events-none absolute -left-2 -translate-x-full top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 transition px-2 py-0.5 rounded-md bg-black/75 border border-white/12 text-[10px] font-mono text-white/85 whitespace-nowrap">
                 {formatDuration(line.startMs / 1000)}
@@ -549,6 +610,9 @@ export const KaraokeViewer: React.FC = () => {
     const raf = window.requestAnimationFrame(() => {
       setCrossfadeCover({ current: effectiveCoverUrl, previous: oldUrl, fading: false });
     });
+    // 680ms = 650ms CSS fade + 30ms sanity margin. Keep this cleanup timer
+    // alive so `previous` resets to `null` instead of squatting at opacity 0
+    // and silently burning GPU fill-rate on a ghost album cover nobody can see.
     const timer = window.setTimeout(() => {
       setCrossfadeCover({ current: effectiveCoverUrl, previous: null, fading: false });
     }, 680);
@@ -805,6 +869,16 @@ export const KaraokeViewer: React.FC = () => {
 
   // Measure line & break vertical centers ONCE on layout/font/resize changes
   // so the 144Hz-240Hz RAF loop NEVER calls getBoundingClientRect() or writes scrollTop.
+  // =========================================================================
+  //  THE SACRED LAYOUT MEASUREMENT PASS — DO NOT CALL INSIDE `rAF`!
+  // =========================================================================
+  //  We measure `getBoundingClientRect()` and `scrollHeight` ONCE on layout,
+  //  font, or resize changes so the 144Hz–240Hz clock subscriber never
+  //  forces synchronous reflow mid-frame.
+  //  If I ever catch a layout read creeping inside `karaokeClock.subscribe`,
+  //  you're explaining to the user why their 240Hz monitor feels like a
+  //  PowerPoint presentation from 2003.
+  // =========================================================================
   const measureLyricsLayout = useCallback(() => {
     const container = scrollContainerRef.current;
     const trackEl = lyricsTrackRef.current;
@@ -910,6 +984,13 @@ export const KaraokeViewer: React.FC = () => {
       lastTimelineRef.current = timeline;
       // Only hard-reset scroll position on an actual track / LRC switch — NEVER on same-track
       // updates like Balanced ↔ Raw pacing toggles, retimeDeltas nudges, or streaming windows.
+      // STOP! Read this before touching `lastTimelineRef`.
+      // Comparing `lastTimelineRef.current !== timeline` by object identity
+      // was absolute bollocks: toggling `Balanced <-> Raw Aligner`, tweaking
+      // a single `retimeDelta`, or receiving streaming lines produced a fresh
+      // `timeline` object, panicked, and teleported the user straight back to
+      // line 0 like a respawn screen ("WASTED").
+      // Only snap scroll back to 0 when the actual track/LRC identity changes.
       if (shouldResetKaraokeScrollTrack(lastTrackIdentityRef.current, trackIdentityKey)) {
         lastTrackIdentityRef.current = trackIdentityKey;
         focusRef.current = { lineIndex: -1, breakId: null };
@@ -927,6 +1008,11 @@ export const KaraokeViewer: React.FC = () => {
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+    // Hot path. Runs 144 to 240 times EVERY. SINGLE. SECOND.
+    // No `setState` spam. No array allocations you didn't need. No DOM reads.
+    // Lookahead pre-warm gives the next line a polite +10% opacity nudge
+    // 250ms early so the singer doesn't jump-scare the viewer's eyeballs.
+    // Treat every line in this callback like you're paying rent per microsecond.
     const unsub = karaokeClock.subscribe((clockFrame) => {
       // Only write CSS var when playbackRate actually changed
       const rateStr = clockFrame.rateScale.toFixed(3);
@@ -1100,6 +1186,16 @@ export const KaraokeViewer: React.FC = () => {
     trackIdentityKey,
   ]);
 
+  // =========================================================================
+  //  OH GOD OH FUCK — DO NOT MOVE `annotationsByLineIdx` BELOW EARLY RETURN
+  // =========================================================================
+  //  I do not care how "tidy" your linter thinks it looks.
+  //  I do not care if your brain says "why compute this when closed?".
+  //  Putting ANY hook below `if (!karaokeOpen) return null;` triggers
+  //  React error #310 ("Rendered more hooks than during the previous render")
+  //  and sends the entire fullscreen view straight into the fucking void.
+  //  There is literally a unit test policing this now. Don't test it.
+  // =========================================================================
   const annotationsByLineIdx = useMemo(() => {
     const result: Array<GeniusAnnotation | null> = new Array(timeline.lines.length).fill(null);
     if (!geniusData || geniusData.annotations.length === 0) return result;
@@ -1348,6 +1444,8 @@ export const KaraokeViewer: React.FC = () => {
       {/* Rich Layered Full-Bleed Background with 650ms Dual-Layer Cover Crossfade */}
       {(bgStyle === 'blurred-cover' || bgStyle === 'cover-orbs' || bgStyle === 'vinyl-spotlight') && (
         <>
+          {/* Double-blur hazard zone: two full-viewport cover layers at blur(>=44px)
+           * are strictly allowed ONLY during the 650ms track-switch crossfade. */}
           {crossfadeCover.previous && (
             <div
               aria-hidden="true"
@@ -1867,6 +1965,11 @@ export const KaraokeViewer: React.FC = () => {
                   boxShadow: track
                     ? `0 24px 56px -18px rgba(0,0,0,0.82), 0 0 36px -18px color-mix(in srgb, ${eraAccent} ${Math.round(coverGlowAlpha * 80)}%, transparent)`
                     : '0 22px 48px -18px rgba(0,0,0,0.75)',
+                  // Same NPC-brawl fix as the active lyric line:
+                  // While `heartbeat` drives `artworkRef.style.transform` straight from
+                  // bass energy every frame, strip `transform` out of the CSS transition
+                  // or CSS and JS will arm-wrestle each other into stuttery oblivion.
+                  // Other motion curves can keep their comfy 90ms linear slide.
                   transition:
                     karaoke.motionCurve === 'heartbeat'
                       ? 'box-shadow 500ms ease'
@@ -2207,6 +2310,10 @@ export const KaraokeViewer: React.FC = () => {
               style={
                 karaoke.scrollVignette
                   ? {
+                      // TODO: Figure out why Chromium treats a two-stop alpha fade mask like
+                      //       it's path-tracing Crysis at 8K on a potato battery.
+                      // UPDATE: We tried killing it. Fullscreen looked cheap as hell without
+                      //         that top/bottom vignette. It stays. Pray to the compositor.
                       maskImage:
                         karaoke.visibleLinesMode === '3-line'
                           ? 'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.08) 10%, black 26%, black 74%, rgba(0,0,0,0.08) 90%, transparent 100%)'
@@ -2314,6 +2421,9 @@ export const KaraokeViewer: React.FC = () => {
                           : karaoke.lineGapPx) +
                         16
                     );
+                    // When the user grabs the wheel or scrollbar, suspend culling INSTANTLY.
+                    // Turns out human beings dislike staring at blank void where lyrics
+                    // should be. Nobel Prize in UX incoming any day now.
                     const cullWindow = computeKaraokeCullWindow({
                       lineCount: timeline.lines.length,
                       focusLineIndex: focus.lineIndex,
@@ -2324,6 +2434,9 @@ export const KaraokeViewer: React.FC = () => {
                     const hasIntroBreak =
                       karaoke.showInstrumentalDots !== false &&
                       timeline.breaks.some((b) => b.afterLineIndex === -1);
+                    // Also cull instrumental break dots far outside the viewport so we
+                    // don't leave three lonely glowing balls floating in deep space while
+                    // every lyric around them is hidden.
                     const introBreakCulled = hasIntroBreak
                       ? isKaraokeBreakCulled(-1, 'intro', focus.breakId, userScrolled, cullWindow)
                       : false;

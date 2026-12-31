@@ -59,6 +59,11 @@ import {
   resetKaraokeLineDom,
   resolveKaraokePalette,
 } from './KaraokeLineRenderer';
+
+// Compact sidebar lyrics panel — shares the exact same pacing/timing brain
+// as Fullscreen Karaoke, minus the giant blurred 4K album wall trying to
+// murder the compositor. If a lyric looks wrong here AND in fullscreen,
+// blame the aligner or the pacer, not the panel width.
 import { InstrumentalDots, applyInstrumentalDotsFrame } from './InstrumentalDots';
 import type { RightSidebarTab } from '../types';
 
@@ -218,6 +223,9 @@ export const LyricsPanel: React.FC = () => {
     aiStreamingLines,
   ]);
 
+  // ORDER MATTERS: run `paceAlignedLyrics` FIRST, apply manual `retimeDeltas`
+  // AFTER. Flip those two and the "helpful" auto-pacer will quietly shit
+  // all over the exact millisecond tweak the user spent ten minutes dialing in.
   const pacedAiResult = useMemo(() => {
     if (!activeAiSource.lines || activeAiSource.lines.length === 0) return null;
     return paceAlignedLyrics(activeAiSource.lines, {
@@ -419,6 +427,14 @@ export const LyricsPanel: React.FC = () => {
     trackIdentityKey,
   ]);
 
+  // =========================================================================
+  //  REACT #310 LANDMINE #2 — DO NOT MOVE `upNextEntries` BELOW EARLY RETURN
+  // =========================================================================
+  //  Same disaster as KaraokeViewer.tsx: toggling the right sidebar hidden
+  //  and visible again used to detonate the entire app mid-song.
+  //  I swear React hooks were invented specifically to test human sanity
+  //  after midnight. Keep every hook above `if (position === 'hidden')`.
+  // =========================================================================
   const upNextEntries = useMemo(() => {
     const byId = new Map(tracks.map((t) => [t.id, t]));
     return buildAuthoritativeUpNext({
@@ -708,7 +724,13 @@ export const LyricsPanel: React.FC = () => {
             {/* Card Mini-Header */}
             <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 border-b border-white/[0.06] shrink-0">
               <div className="flex items-center gap-2 min-w-0">
+                {/* Look, I KNOW the "Live Lyrics" label wraps onto two lines and squeezes
+                 * the AI pill like a cheap rented suit. Does it still work? Yes.
+                 * Is it getting redesigned during a comments-only pass? Fuck no.
+                 * File a ticket and let Future Me deal with Flexbox roulette. */}
                 <span className="text-[11px] font-bold tracking-wide text-white/92">Live Lyrics</span>
+                {/* Tooltip holds the nerdy pacer counts and anomaly flags so the sidebar
+                 * doesn't turn into an air-traffic-control cockpit full of blinking pills. */}
                 {activeAiLines && activeAiLines.length > 0 && (
                   <span
                     className="px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-400/35 text-[9px] font-mono font-bold text-violet-200"

@@ -486,6 +486,10 @@ input[type='range'].vault-slider::-moz-range-thumb {
   overflow-wrap: break-word;
 }
 
+/* Full-viewport cover backdrop with blur >= 44px scaled to 1.25x so the
+ * edges don't bleed black. Expensive? A bit. Worth it? Hell yes.
+ * Just don't mount three of these bastards at once or your GPU fan will
+ * attempt a vertical takeoff straight through the desk. */
 .karaoke-backdrop-layer {
   will-change: transform, opacity;
   contain: layout paint style;
@@ -493,6 +497,10 @@ input[type='range'].vault-slider::-moz-range-thumb {
   backface-visibility: hidden;
 }
 
+/* THE ONE TRUE SCROLL LAYER.
+ * This container owns the continuous `translate3d` transform and gets
+ * permanent `will-change: transform`. Everything inside it should earn
+ * its own GPU layer by actually moving — not by merely existing. */
 .karaoke-lyrics-track {
   will-change: transform;
   transform: translate3d(0, 0, 0);
@@ -500,6 +508,18 @@ input[type='range'].vault-slider::-moz-range-thumb {
   backface-visibility: hidden;
 }
 
+/* =====================================================================
+ *  READ THIS BEFORE ADDING `will-change` OR `backface-visibility` BACK
+ * =====================================================================
+ *  Wave 5 put `will-change: transform, opacity` and `backface-visibility:
+ *  hidden` on `.lyric-line-gpu` unconditionally. On an 18-minute session
+ *  edit that begs Chromium to conjure ~400 separate compositor textures
+ *  out of thin fucking arse. Result: glorious slideshow karaoke (15 fps).
+ *
+ *  Even Wave 6 accidentally left `backface-visibility: hidden` sitting on
+ *  the base rule until we dragged it kicking and screaming down into
+ *  [data-active="1"] / [data-near="1"]. Keep global hints OFF.
+ *  TOUCH THIS AND YOU VOLUNTEER TO DEBUG WAYLAND COMPOSITOR STUTTERING. */
 .lyric-line-gpu {
   --karaoke-rate-scale: 1;
   --prewarm: 0;
@@ -514,6 +534,9 @@ input[type='range'].vault-slider::-moz-range-thumb {
   backface-visibility: hidden;
 }
 
+/* Post-speech resting dim. Much calmer than leaving the finished line
+ * blazing at 100% alpha through a 6-second instrumental while the poor
+ * viewer wonders if the song paused or their brain lagged. */
 .lyric-line-gpu[data-resting="1"],
 .karaoke-line[data-resting="1"] {
   opacity: 0.84 !important;
@@ -524,6 +547,11 @@ input[type='range'].vault-slider::-moz-range-thumb {
   text-shadow: none !important;
 }
 
+/* NO permanent `will-change: transform` and NO permanent `translate3d(0,0,0)`
+ * on every word in the entire fucking song!
+ * 400 lines * 7 words = 2,800 words * wipe + underline = congratulations,
+ * you just built a VRAM dumpster fire. Hints live strictly on active lines
+ * and active words right below. */
 .karaoke-word {
   transform: translateY(0) scale(1);
   transition: transform calc(140ms * var(--karaoke-rate-scale, 1)) cubic-bezier(0.22, 1, 0.36, 1),
@@ -571,6 +599,10 @@ input[type='range'].vault-slider::-moz-range-thumb {
   transition: opacity calc(65ms * var(--karaoke-rate-scale, 1)) ease;
 }
 
+/* Pre-promote every word/wipe/underline inside the ACTIVE line (plus any
+ * stray [data-w-state="active"] node in compact sidebars) so transitions
+ * stay buttery smooth right before the sweep hits — without allocating
+ * layers for 2,000 dormant words sitting offscreen doing fuck-all. */
 .lyric-line-gpu[data-active="1"] .karaoke-word,
 .karaoke-word[data-w-state="active"] {
   will-change: transform;
@@ -718,6 +750,10 @@ html[data-hover-lift="false"] [class*="hover:-translate-y"]:hover {
   animation: karaokeGradientMesh 1.8s ease-in-out infinite;
 }
 
+/* Used to animate `filter: drop-shadow(...)` 24/7 like a bloody maniac,
+ * re-rasterizing blurred halos every frame until the cooling fan sounded
+ * like a Harrier jet hovering in the bedroom.
+ * Swapped to transform + opacity. Looks 99% identical, costs 5% as much. */
 @keyframes karaokeHaloBreath {
   0%, 100% {
     opacity: 0.92;
@@ -734,6 +770,9 @@ html[data-hover-lift="false"] [class*="hover:-translate-y"]:hover {
   animation: karaokeHaloBreath 2.4s ease-in-out infinite;
 }
 
+/* For people who don't want glowing neon lyrics aggressively pulsing at
+ * their eyeballs at 2 AM — and for accessibility sanity. Keep every new
+ * karaoke animation listed here or QA will rightly slap us around. */
 @media (prefers-reduced-motion: reduce) {
   .lyric-line-gpu,
   .karaoke-word,

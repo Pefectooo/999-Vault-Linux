@@ -27,6 +27,15 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+# =========================================================================
+#  PYTHON ALIGNMENT WORKER — ENTER AT YOUR OWN RISK
+# =========================================================================
+#  DO NOT touch ROCm/PyTorch versions, venv wiring, CLI flags, or the
+#  stdout JSONL contract unless you genuinely miss spending your entire
+#  weekend recompiling wheels and arguing with GPU drivers.
+#  Stdout is strictly for machine-readable JSONL. Put human yelling on stderr.
+# =========================================================================
+
 # Force strictly offline, telemetry-free HuggingFace / Transformers operation
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
@@ -149,6 +158,9 @@ def compute_frame_duration_ms(num_samples: int, num_frames: int, sample_rate: in
     return duration_ms / float(num_frames)
 
 
+# Someone, somewhere, will inevitably feed this pure digital silence,
+# a 0-sample slice, or a cursed rip with NaN samples. Returning safe
+# fallback bounds beats crashing a 20-minute batch queue at 98%.
 def normalize_waveform_16k(samples: Sequence[float], do_normalize: bool = True) -> List[float]:
     """
     Zero-mean / unit-variance waveform normalization matching `preprocessor_config.json`.
@@ -183,6 +195,10 @@ def normalize_waveform_16k(samples: Sequence[float], do_normalize: bool = True) 
     return [((float(s) if math.isfinite(float(s)) else 0.0) - mean) * inv_std for s in samples]
 
 
+# Loud 808s and crispy hi-hats love impersonating human vocal cords.
+# We run a 10ms-hop / 20ms-window RMS dB envelope and hand it upstairs so
+# TypeScript can guard p20 noise floors and trim reverb tails without
+# chewing every soft 's', 'f', and 'h' right off the bloody word.
 def compute_rms_db(
     samples: Sequence[float],
     hop_samples: int = 160,
@@ -211,6 +227,8 @@ def compute_rms_db(
     return out
 
 
+# Chunked sliding windows because stuffing an entire 18-minute session
+# edit into one giant tensor is how you politely request an OOM funeral.
 def build_gap_aware_windows(
     lines: List[Dict[str, Any]],
     mode: str = "balanced",
@@ -546,6 +564,10 @@ def extract_core_line_results(
     return out
 
 
+# If a decoder whines about MP3 `main_data_begin` underflow bytes:
+# No, the file isn't necessarily fucked — it's probably just a vintage
+# leak that survived 14 Discord servers and a potato encoder. If it
+# decodes and plays, stop staring nervously at stderr and move on.
 def decode_audio_to_s16(audio_path: str, audio_source: str, tmp_dir: str) -> Tuple[str, int]:
     """
     One-pass sample-exact decode via ffmpeg argv subprocess (zero sox, zero VBR seek drift).
@@ -796,6 +818,9 @@ def run_serve_loop(model_dir: str, device_pref: str) -> None:
 
                 core_only = extract_core_line_results(win, list(aligned_map.values()))
                 progress = round(((w_idx + 1) / float(total_windows)) * 100.0, 1)
+                # Emit the acoustic breadcrumbs alongside CTC confidence so downstream
+                # post-processing can tell the difference between a confident rap bar
+                # and the model blindly guessing through three bars of distorted bass.
                 emit_json(
                     {
                         "type": "window_done",

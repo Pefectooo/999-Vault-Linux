@@ -161,14 +161,27 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
   alignProgressByTrack: {},
   trackStateByTrack: {},
   batchState: { ...EMPTY_BATCH_ALIGNMENT_STATE },
+  // Strict per-track keying. Cross-track lyric leakage (singing Song A's
+  // timestamps over Song B's audio) is the kind of bug that makes users
+  // question their own sanity before blaming our code.
   cacheByTrack: {},
+  // DO NOT aggressively cap the trailing in-flight line while lines are
+  // still streaming out of the Python worker. Let the poor bastard finish
+  // arriving before the pacer starts swinging a baseball bat at it, or
+  // the UI twitches like it shotgunned four energy drinks on an empty stomach.
   streamingLinesByTrack: {},
   canUpgradeDryByTrack: {},
   trackSyncModeOverride: {},
+  // Manual user overrides are sacred ground. Any consumer combining this
+  // with `wordTimingPacer` MUST pace first and apply `retimeDeltas` AFTER —
+  // otherwise the robot quietly pisses over human handiwork.
   retimeDeltasByTrack: {},
   subscribed: false,
   unsubscribeProgress: null,
 
+  // Legacy persisted settings JSON won't know `timingPacingMode` exists.
+  // Merge defaults defensively when hydrating saved settings so old configs
+  // survive upgrades instead of crashing with `undefined is not a valid mode`.
   hydrate: async () => {
     try {
       const saved = await vaultApi.storage.read<Record<string, unknown>>('settings', {});

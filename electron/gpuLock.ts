@@ -5,6 +5,14 @@
  * Guarantees single-owner GPU access (ROCm / CUDA / VAAPI) with unconditional `finally` release.
  */
 
+// =========================================================================
+//  ONE GPU JOB AT A TIME. JUST. ONE.
+// =========================================================================
+//  Ignore this lock and watch PyTorch, Chromium, and ROCm immediately
+//  launch a glorious bare-knuckle street fight over VRAM until the whole
+//  desktop politely gives up the ghost and black-screens.
+// =========================================================================
+
 export type GpuLockOwner = 'ai-stems' | 'word-sync' | 'video-export';
 export type GpuLockChangeListener = (owner: GpuLockOwner | null) => void;
 
@@ -72,6 +80,9 @@ export function isGpuBusy(): boolean {
   return activeLock !== null;
 }
 
+// ALWAYS release inside `finally`. A leaked GPU lock turns the entire
+// batch queue into an eternal purgatory where every track waits forever
+// for a dead process that clocked out twenty minutes ago.
 export async function withGpuLock<T>(
   owner: GpuLockOwner,
   fn: () => Promise<T>
