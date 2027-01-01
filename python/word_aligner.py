@@ -914,6 +914,27 @@ def main() -> int:
     parser.add_argument("--model-dir", default="", help="Local model directory containing config/vocab/model.safetensors")
     parser.add_argument("--device", default="auto", choices=["auto", "rocm", "cuda", "cpu"])
     parser.add_argument(
+        "--engine",
+        default="mms_300m",
+        choices=["mms_300m", "whisper_v3_hybrid"],
+        help="Alignment engine id (default: mms_300m)",
+    )
+    parser.add_argument(
+        "--language",
+        default="en",
+        help="Optional language code for hybrid engine (default: en; use auto for detection)",
+    )
+    parser.add_argument(
+        "--check-engines",
+        action="store_true",
+        help="Emit JSON capability report for both mms_300m and whisper_v3_hybrid and exit 0",
+    )
+    parser.add_argument(
+        "--download-hybrid-models",
+        action="store_true",
+        help="Explicit opt-in downloader for Whisper large-v3 + wav2vec2-large weights",
+    )
+    parser.add_argument(
         "--audio-source",
         default="auto",
         choices=["auto", "raw_vocals", "full_mix", "vocals_dry", "vocals", "bandpass_mix"],
@@ -924,8 +945,53 @@ def main() -> int:
     parser.add_argument("--watchdog-test", action="store_true", help="Minimal stdin EOF exit probe for tests")
     args = parser.parse_args()
 
+    if args.check_engines:
+        from hybrid_aligner import detect_hybrid_availability
+
+        emit_json(
+            {
+                "type": "engine_capabilities",
+                "mms_300m": {
+                    "engineId": "mms_300m",
+                    "available": True,
+                    "ready": True,
+                },
+                "whisper_v3_hybrid": detect_hybrid_availability(),
+            }
+        )
+        return 0
+
+    if args.download_hybrid_models:
+        from hybrid_aligner import download_hybrid_models
+
+        return download_hybrid_models(emit_json)
+
     if args.watchdog_test:
         run_eof_watchdog_test()
+        return 0
+
+    if args.engine == "whisper_v3_hybrid" and args.serve:
+        from hybrid_aligner import run_hybrid_align_request
+
+        start_eof_monitor_thread()
+        emit_json({"type": "ready", "engineId": "whisper_v3_hybrid", "device": args.device, "backend": "hybrid"})
+        for raw_line in sys.stdin:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                req = json.loads(line)
+            except Exception as err:
+                emit_json({"type": "error", "error": f"Invalid JSON command: {err}"})
+                continue
+            cmd = req.get("cmd")
+            if cmd in ("shutdown", "unload"):
+                emit_json({"type": "shutdown_ok"})
+                break
+            if cmd == "align":
+                if "language" not in req:
+                    req["language"] = args.language
+                run_hybrid_align_request(req, args.device, emit_json, log_err)
         return 0
 
     if not args.model_dir or not os.path.isdir(args.model_dir):

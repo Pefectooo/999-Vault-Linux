@@ -139,3 +139,21 @@
   4. **Raw-Vocal Alignment Audit & Conservative Fixes** ([`python/word_aligner.py`](python/word_aligner.py), [`src/audio/lyricSyncPostprocess.ts`](src/audio/lyricSyncPostprocess.ts)):
      - Added optional backwards-compatible `--audio-source` CLI flag, pure `normalize_ctc_token_text` & `clamp_line_pre_roll_drift` helpers, and conservative raw-vocal pre-roll clamp trimming extreme `>380ms` early grabs across `lrcStartMs` without fake-boosting CTC probabilities.
 - **Safety Contracts**: Clip Maker / FFmpeg, AI Stems algorithm & venv, Python packages, `.lrc`/audio/user cache files untouched.
+
+---
+
+## Wave 8 — COMPLETED
+- **Scope**:
+  1. **2-Stage Hybrid Alignment Engine (`Whisper large-v3` + `wav2vec2-large`)** ([`python/hybrid_aligner.py`](python/hybrid_aligner.py), [`python/word_aligner.py`](python/word_aligner.py), [`python/test_hybrid_aligner.py`](python/test_hybrid_aligner.py)):
+     - Added opt-in `'whisper_v3_hybrid'` engine alongside intact `'mms_300m'` default baseline: Stage 1 full `Whisper large-v3` (`stable-ts` `model.align()`), explicit sequential VRAM unload (`del model`, `gc.collect()`, `torch.cuda.empty_cache()`), then Stage 2 `facebook/wav2vec2-large-960h-lv60-self` CTC Viterbi refinement inside chunk windows.
+     - Added optional backwards-compatible CLI flags on `python/word_aligner.py`: `--engine mms_300m|whisper_v3_hybrid`, `--language en|auto|<iso>`, `--check-engines`, and `--download-hybrid-models`.
+     - Honest per-line stage tagging (`whisper_ctc_refined`, `whisper_dtw` / `aligned_whisper`, `ctc_mms`, `fallback_linear`) preserving real raw CTC confidence and optional `whisperProb` separately.
+  2. **Dual-Engine Cache Isolation, IPC & Comparison Module** ([`src/audio/lyricSyncTypes.ts`](src/audio/lyricSyncTypes.ts), [`src/audio/lyricSyncCompare.ts`](src/audio/lyricSyncCompare.ts), [`src/audio/lyricSyncPostprocess.ts`](src/audio/lyricSyncPostprocess.ts), [`electron/lyricSyncService.ts`](electron/lyricSyncService.ts), [`electron/main.ts`](electron/main.ts), [`electron/preload.ts`](electron/preload.ts), [`src/utils/vaultBridge.ts`](src/utils/vaultBridge.ts), [`src/stores/useLyricSyncStore.ts`](src/stores/useLyricSyncStore.ts)):
+     - Legacy `mms_300m` cache stays at `<key>.json` (backup `<key>.prev.json`); hybrid writes sibling `<key>.whisper_v3_hybrid.json` (backup `<key>.whisper_v3_hybrid.prev.json`). `getProvenanceSummary` skips sibling hybrid files to avoid double-counting.
+     - Added IPC channels `lyricsSync:getEngineAvailability`, `lyricsSync:installHybridModels`, `lyricsSync:getTrackEngines`, and pure `compareEngineAlignments()` with apples-to-oranges audio-source and LRC-mismatch warnings.
+  3. **In-App A/B Comparison & Engine Controls** ([`src/components/AiWordSyncCompareModal.tsx`](src/components/AiWordSyncCompareModal.tsx), [`src/components/KaraokeViewer.tsx`](src/components/KaraokeViewer.tsx), [`src/components/LyricsPanel.tsx`](src/components/LyricsPanel.tsx), [`src/components/AiWordSyncSettingsTab.tsx`](src/components/AiWordSyncSettingsTab.tsx), [`src/App.tsx`](src/App.tsx)):
+     - Updated badges to `AI · MMS · RAW` / `AI · HYB · RAW` with stage breakdown tooltips; added compact `MMS | HYB` toggle + `Compare` button in Fullscreen Karaoke header when both caches exist.
+     - Added `Alignment Engine` selector, `Whisper v3 Hybrid Status` card (missing packages + ROCm-safe `--no-deps` install command + explicit `Download Hybrid Models` button + `en`/`auto` language selector), and `Current Track Dual-Engine` (`Run Both & Compare` / `Open Compare`) in `Settings → AI Word-Sync`.
+     - Mounted `AiWordSyncCompareModal` globally in `App.tsx` so comparison works from both Settings and Fullscreen Karaoke.
+- **Safety Contracts**: Zero `torch`/`torchaudio` upgrades, zero ML weight downloads during build/tests, Clip Maker / FFmpeg, AI Stems venv, and earlier wave history untouched.
+

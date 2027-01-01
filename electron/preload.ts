@@ -29,6 +29,8 @@ import type {
   BatchAlignmentState,
   LyricSyncCacheEntry,
   LyricSyncMode,
+  EngineAvailabilityReport,
+  TrackEngineEntriesResult,
   WordSyncEnvironmentStatus,
   WordSyncProgressEvent,
   WordSyncProvenanceSummary,
@@ -356,13 +358,24 @@ const vaultApi = {
     getCached: (
       trackId: string,
       lrcHash?: string,
-      filter?: { modelId?: string; mode?: LyricSyncMode }
+      filter?: { modelId?: string; mode?: LyricSyncMode; engineId?: 'mms_300m' | 'whisper_v3_hybrid' }
     ): Promise<LyricSyncCacheEntry | null> =>
       ipcRenderer.invoke('lyricsSync:getCached', trackId, lrcHash, filter),
     getProvenance: (trackIds?: string[]): Promise<WordSyncProvenanceSummary> =>
       ipcRenderer.invoke('lyricsSync:getProvenance', trackIds),
+    getEngineAvailability: (forceRefresh?: boolean): Promise<EngineAvailabilityReport> =>
+      ipcRenderer.invoke('lyricsSync:getEngineAvailability', forceRefresh),
+    installHybridModels: (): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke('lyricsSync:installHybridModels'),
+    getTrackEngines: (
+      trackId: string,
+      opts?: { lrcHash?: string; preferredEngine?: 'mms_300m' | 'whisper_v3_hybrid' }
+    ): Promise<TrackEngineEntriesResult> =>
+      ipcRenderer.invoke('lyricsSync:getTrackEngines', trackId, opts),
     alignTrack: (payload: {
       trackId: string;
+      engineId?: 'mms_300m' | 'whisper_v3_hybrid';
+      language?: 'en' | 'auto';
       mode?: LyricSyncMode;
       priorityMs?: number;
       force?: boolean;
@@ -386,6 +399,8 @@ const vaultApi = {
     unloadWorker: (): Promise<boolean> => ipcRenderer.invoke('lyricsSync:unloadWorker'),
     enqueueBatch: (payload: {
       trackIds: string[];
+      engineId?: 'mms_300m' | 'whisper_v3_hybrid';
+      language?: 'en' | 'auto';
       mode?: LyricSyncMode;
       force?: boolean;
       idleVramUnloadSec?: 0 | 90 | 300;

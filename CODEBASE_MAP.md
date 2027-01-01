@@ -31,9 +31,11 @@
 │   ├── icon.svg                      # Web favicon referenced by index.html (./icon.svg) and copied into dist/
 │   └── worklets/
 │       └── clean-vocals-processor.js # Allocation-free AudioWorkletProcessor (hysteretic expander + split-band de-esser)
-├── python/                           # Optional offline AI Word-Sync worker (MMS-300M CTC forced aligner)
-│   ├── word_aligner.py               # Stdlib-safe CTC Viterbi aligner + 10ms RMS envelope + per-word CTC confidence + --self-test / --serve JSONL loop
-│   └── test_word_aligner.py          # Python unit tests for normalizer, windows, Viterbi, EOF watchdog
+├── python/                           # Optional offline AI Word-Sync worker (MMS-300M CTC + Whisper v3 Hybrid aligners)
+│   ├── word_aligner.py               # Stdlib-safe CTC Viterbi aligner + --engine / --language / --check-engines / --serve JSONL loop
+│   ├── hybrid_aligner.py             # Opt-in 2-stage Whisper large-v3 (stable-ts) + wav2vec2-large CTC refinement with sequential VRAM unload
+│   ├── test_word_aligner.py          # Python unit tests for normalizer, windows, Viterbi, EOF watchdog
+│   └── test_hybrid_aligner.py        # Pure-Python unit tests for hybrid chunking, span sanitization, CTC acceptance gate & stage tags
 ├── scripts/
 │   ├── build-electron.mjs            # esbuild bundler for dist-electron/main.mjs & preload.cjs
 │   ├── generate-icon.mjs             # Procedural PNG/SVG app icon generator
@@ -141,6 +143,7 @@
 - `src/audio/KaraokeClock.ts` — `KaraokeClock`, `karaokeClock`; `requestAnimationFrame`-interpolated playback clock with synchronous `getSnapshotFrame()` pre-paint reads synced to `AudioEngine` events and per-track sync offsets.
 - `src/audio/lyricSyncTypes.ts` — AI Word-Sync domain contracts (`AlignedWord`, `AlignedLine`, `AlignmentAudioSource`, `TimingPacingMode`, `TimingAnomalyFlag`, `AiWordSyncSettings`, `resolveAlignmentAudioSource`, `computeAlignmentDiagnostics`, `sanitizeAiWordSyncSettings`) incl. provenance (`raw_vocals`/`full_mix`/`unknown`), `preferRawVocals`, `timingPacingMode`, and honest diagnostics.
 - `src/audio/lyricSyncPostprocess.ts` — `postprocessAlignedWindow`, `resolveActiveWordTiming`, `shiftAlignedLineRigid`; adaptive `p20` RMS onset guard, conservative raw-vocal pre-roll drift clamp, tail trimming (consuming 10ms `rmsDb` envelope + per-word CTC `confidence` already emitted by `python/word_aligner.py`), runaway cap, and timeline retime delta application.
+- `src/audio/lyricSyncCompare.ts` — `computeLrcFingerprint`, `compareEngineAlignments`; pure dual-engine A/B comparison stats (median/P90 `|Δ start|`, `>250ms`/`>500ms` counts, stage/fallback breakdowns, apples-to-oranges audio-source & LRC-mismatch warnings).
 - `src/audio/wordTimingPacer.ts` — `paceAlignedLyrics`, `estimateSyllables`, `formatPacingTooltip`, `computeKaraokeCullWindow`, `isKaraokeLineCulled`, `isKaraokeBreakCulled`, `buildKaraokeTrackIdentity`, `shouldResetKaraokeScrollTrack`; pure immutable display-time word & line timing pacer (`Balanced` vs `Raw Aligner`) repairing ultra-short rushes, dragged endings, swallowed pauses, and skewed/too-fast/too-slow lines without mutating disk caches, plus geometry-preserving offscreen culling and track-identity helpers.
 - `src/utils/lrcParser.ts` — `isCorruptedJuiceWrldCachedLrc`, `parseLrc`, `parseJuiceWrldLyrics`, `serializeLrc`, `synthesizeWordTimings`, `findActiveLyricState`; strict verbatim `.lrc` parser/serializer preserving raw line timing and detecting corrupted cached payloads.
 - `src/utils/karaokeTiming.ts` — `prepareKaraokeTimeline`, `evaluateKaraokeFrame`, `CriticallyDampedSpring`, `countSyllables`, `getWordTimingWeight`, `applyMusicalCurve`; word/syllable interpolation with clean `inInterWordGap` / `isRestingAfterSpeech` settling, instrumental break detection, and spring physics.
@@ -150,7 +153,8 @@
 - `src/components/KaraokeLineRenderer.tsx` — `KaraokeLineContent`, `resolveKaraokePalette`, `applyKaraokeLineDomFrame`, `resetKaraokeLineDom`, `stripAdlibs`, `getActiveCardStyles`; zero-re-render flicker-free `WeakMap`-cached DOM-driven word/char/fill highlight renderer with `filter: 'none'` fill overlay, clean inter-word gap/rest settling, and dirty-checked DOM resets.
 - `src/components/KaraokeCanvasBackground.tsx` — `KaraokeCanvasBackground`; animated ambient canvas backdrop for fullscreen karaoke.
 - `src/components/KaraokeStudioControls.tsx` — `KaraokeStudioControls`; floating fullscreen studio controls (presets, typography, vocal isolator, FX).
-- `src/components/AiWordSyncSettingsTab.tsx` — `AiWordSyncSettingsTab`; AI Word-Sync engine setup, model/device status, auto-align defaults, `Timing Pacing` (`Balanced` / `Raw Aligner`), `Prefer Raw Vocals` toggle, and `Audio Source Provenance` safe sequential upgrade card inside Settings.
+- `src/components/AiWordSyncSettingsTab.tsx` — `AiWordSyncSettingsTab`; AI Word-Sync engine setup, model/device status, auto-align defaults, `Timing Pacing` (`Balanced` / `Raw Aligner`), `Prefer Raw Vocals` toggle, `Audio Source Provenance` upgrade card, and Wave 8 dual-engine `Alignment Engine` / `Whisper v3 Hybrid Status` / `Current Track Dual-Engine` controls.
+- `src/components/AiWordSyncCompareModal.tsx` — `AiWordSyncCompareModal`; globally mounted side-by-side `MMS-300M` vs `Whisper v3 Hybrid` A/B comparison modal with filter tabs, seek-and-audition buttons, and non-destructive engine switching.
 - `src/components/InstrumentalDots.tsx` — `InstrumentalDots`, `applyInstrumentalDotsFrame`; 3-dot instrumental interlude countdown indicator.
 - `src/components/LyricsPanel.tsx` — `LyricsPanel`; right-dock live lyrics panel sharing the identical `paceAlignedLyrics` → `retimeDeltas` pipeline and tooltip diagnostics, with pre-paint priming, track-identity timeline guard, sync/retime triggers, quote bookmarking, and Genius drawer access.
 - `src/components/LyricRetimeDrawer.tsx` — `LyricRetimeDrawer`; interactive per-song `.lrc` offset (`±60s`) and line timing adjustment drawer.

@@ -52,6 +52,7 @@ import { MashupStudioView } from './components/MashupStudioView';
 import { SettingsView } from './components/SettingsView';
 import { PlayerBar } from './components/PlayerBar';
 import { KaraokeViewer } from './components/KaraokeViewer';
+import { AiWordSyncCompareModal } from './components/AiWordSyncCompareModal';
 import { CinemaVisualizer } from './components/CinemaVisualizer';
 import { StudioFxModal } from './components/StudioFxModal';
 import { AbComparatorModal } from './components/AbComparatorModal';
@@ -443,6 +444,7 @@ const MainWorkspace: React.FC = () => {
 
       {/* Overlays & Drawers */}
       <KaraokeViewer />
+      <AiWordSyncCompareModal />
       <CinemaVisualizer />
       <StudioFxModal />
       <AbComparatorModal />

@@ -564,6 +564,11 @@ export const KaraokeViewer: React.FC = () => {
   const syncModeOverride = useLyricSyncStore((s) => (track ? s.trackSyncModeOverride[track.id] : undefined));
   const retimeDeltas = useLyricSyncStore((s) => (track ? s.retimeDeltasByTrack[track.id] : undefined));
   const loadCachedForTrack = useLyricSyncStore((s) => s.loadCachedForTrack);
+  const loadTrackEngines = useLyricSyncStore((s) => s.loadTrackEngines);
+  const setActiveEngineForTrack = useLyricSyncStore((s) => s.setActiveEngineForTrack);
+  const openCompareModal = useLyricSyncStore((s) => s.openCompareModal);
+  const trackEngineEntries = useLyricSyncStore((s) => (track ? s.entriesByTrackEngine[track.id] : undefined));
+  const preferredTrackEngine = useLyricSyncStore((s) => (track ? s.preferredEngineByTrack[track.id] : undefined));
   const alignTrack = useLyricSyncStore((s) => s.alignTrack);
   const ensureTrackAligned = useLyricSyncStore((s) => s.ensureTrackAligned);
   const switchTrackSyncMode = useLyricSyncStore((s) => s.switchTrackSyncMode);
@@ -575,6 +580,11 @@ export const KaraokeViewer: React.FC = () => {
   const setActiveView = useUIStore((s) => s.setActiveView);
   const effectiveSyncMode = syncModeOverride ?? lyricSyncSettings.defaultSyncMode;
   const activeModelId = lyricSyncEnv?.activeModelId || lyricSyncSettings.activeModelId;
+  const hasBothEngines = Boolean(trackEngineEntries?.mms_300m && trackEngineEntries?.whisper_v3_hybrid);
+  const activeDisplayedEngine =
+    preferredTrackEngine ??
+    aiCacheEntry?.alignmentEngine ??
+    lyricSyncSettings.defaultAlignmentEngine;
 
   const [rightTab, setRightTab] = useState<RightTab>('lyrics');
   const [customizeOpen, setCustomizeOpen] = useState(false);
@@ -673,6 +683,11 @@ export const KaraokeViewer: React.FC = () => {
   useEffect(() => {
     setMergedStreamLines([]);
   }, [track?.id, baseLrcHash]);
+
+  useEffect(() => {
+    if (!karaokeOpen || !track || !baseLrcHash) return;
+    void loadTrackEngines(track.id, baseLrcHash);
+  }, [karaokeOpen, track?.id, baseLrcHash, loadTrackEngines]);
 
   // Idempotent first-load AI Word-Sync trigger (no stale closures, no missed first click)
   useEffect(() => {
@@ -1659,6 +1674,49 @@ export const KaraokeViewer: React.FC = () => {
                   </button>
                 )}
               </div>
+
+              {hasBothEngines && (
+                <div className="hidden lg:inline-flex items-center shrink-0 gap-1">
+                  <div
+                    className="inline-flex items-center p-0.5 rounded-lg bg-white/[0.06] border border-white/10"
+                    role="group"
+                    aria-label="Switch AI alignment engine"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setActiveEngineForTrack(track.id, 'mms_300m')}
+                      className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono font-bold transition cursor-pointer whitespace-nowrap ${
+                        activeDisplayedEngine === 'mms_300m'
+                          ? 'bg-white text-black'
+                          : 'text-white/60 hover:text-white'
+                      }`}
+                      title="Display MMS-300M alignment in-memory (no re-run)"
+                    >
+                      MMS
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveEngineForTrack(track.id, 'whisper_v3_hybrid')}
+                      className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono font-bold transition cursor-pointer whitespace-nowrap ${
+                        activeDisplayedEngine === 'whisper_v3_hybrid'
+                          ? 'bg-violet-400 text-black'
+                          : 'text-white/60 hover:text-white'
+                      }`}
+                      title="Display Whisper v3 Hybrid alignment in-memory (no re-run)"
+                    >
+                      HYB
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openCompareModal(track.id)}
+                    className="px-2 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[9.5px] font-semibold text-white/85 transition cursor-pointer whitespace-nowrap"
+                    title="Open side-by-side MMS-300M vs Whisper v3 Hybrid comparison"
+                  >
+                    Compare
+                  </button>
+                </div>
+              )}
 
               {aiInstallPopoverOpen && !lyricSyncEnv?.ready && (
                 <div className="vault-popover absolute right-0 top-10 w-72 p-3.5 z-30 space-y-2.5 animate-pop-in">

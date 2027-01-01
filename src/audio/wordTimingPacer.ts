@@ -11,6 +11,7 @@ import type {
   AlignedLineSource,
   AlignedLineWarning,
   AlignedWord,
+  AlignmentStage,
   LyricAudioSource,
   TimingAnomalyFlag,
   TimingPacingMode,
@@ -331,6 +332,7 @@ interface MutableWord {
   rawEndMs: number;
   timingFlags: Set<TimingAnomalyFlag>;
   syllables: number;
+  whisperProb?: number;
 }
 
 interface MutableLine {
@@ -348,6 +350,7 @@ interface MutableLine {
   timingFlags: Set<TimingAnomalyFlag>;
   repaired: boolean;
   alignmentSource?: LyricAudioSource;
+  alignmentStage?: AlignmentStage;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -472,6 +475,7 @@ function finalizeLine(line: MutableLine): AlignedLine {
     };
     if (w.isAdlib !== undefined) out.isAdlib = w.isAdlib;
     if (w.isPunctuation !== undefined) out.isPunctuation = w.isPunctuation;
+    if (w.whisperProb !== undefined) out.whisperProb = w.whisperProb;
     if (w.timingFlags.size > 0) out.timingFlags = Array.from(w.timingFlags);
     return out;
   });
@@ -492,6 +496,7 @@ function finalizeLine(line: MutableLine): AlignedLine {
   if (line.timingFlags.size > 0) outLine.timingFlags = Array.from(line.timingFlags);
   if (line.repaired) outLine.repaired = true;
   if (line.alignmentSource !== undefined) outLine.alignmentSource = line.alignmentSource;
+  if (line.alignmentStage !== undefined) outLine.alignmentStage = line.alignmentStage;
   return outLine;
 }
 
@@ -619,6 +624,7 @@ export function paceAlignedLyrics(
         rawEndMs: wRawEnd,
         timingFlags: new Set<TimingAnomalyFlag>(w.timingFlags ?? []),
         syllables,
+        whisperProb: w.whisperProb,
       };
     });
 
@@ -677,6 +683,7 @@ export function paceAlignedLyrics(
       timingFlags: new Set<TimingAnomalyFlag>(src.timingFlags ?? []),
       repaired: Boolean(src.repaired),
       alignmentSource: src.alignmentSource,
+      alignmentStage: src.alignmentStage,
     };
   });
 

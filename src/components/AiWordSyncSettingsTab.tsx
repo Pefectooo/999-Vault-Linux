@@ -18,10 +18,19 @@ import {
 } from 'lucide-react';
 import { useLyricSyncStore } from '../stores/useLyricSyncStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
+import { useLibraryStore } from '../stores/useLibraryStore';
 import { usePlaylistStore } from '../stores/usePlaylistStore';
 import { useUIStore } from '../stores/useUIStore';
 import { formatBytes } from '../utils/format';
-import { formatGpuOwnerLabel, type LyricSyncMode } from '../audio/lyricSyncTypes';
+import {
+  formatAlignmentEngineLabel,
+  formatAlignmentSourceShortTag,
+  formatGpuOwnerLabel,
+  resolveAlignmentAudioSource,
+  type AlignmentEngineId,
+  type HybridLanguagePref,
+  type LyricSyncMode,
+} from '../audio/lyricSyncTypes';
 
 const ALIGNMENT_MODES: Array<{
   mode: LyricSyncMode;
@@ -74,16 +83,23 @@ export const AiWordSyncSettingsTab: React.FC = () => {
   const env = useLyricSyncStore((s) => s.env);
   const loadingEnv = useLyricSyncStore((s) => s.loadingEnv);
   const provenanceSummary = useLyricSyncStore((s) => s.provenanceSummary);
+  const engineAvailability = useLyricSyncStore((s) => s.engineAvailability);
+  const entriesByTrackEngine = useLyricSyncStore((s) => s.entriesByTrackEngine);
   const setupProgress = useLyricSyncStore((s) => s.setupProgress);
   const setupLogs = useLyricSyncStore((s) => s.setupLogs);
   const batchState = useLyricSyncStore((s) => s.batchState);
 
   const refreshEnvironment = useLyricSyncStore((s) => s.refreshEnvironment);
+  const refreshEngineAvailability = useLyricSyncStore((s) => s.refreshEngineAvailability);
   const refreshProvenance = useLyricSyncStore((s) => s.refreshProvenance);
   const refreshBatchStatus = useLyricSyncStore((s) => s.refreshBatchStatus);
   const updateSettings = useLyricSyncStore((s) => s.updateSettings);
   const installEngine = useLyricSyncStore((s) => s.installEngine);
   const downloadModel = useLyricSyncStore((s) => s.downloadModel);
+  const downloadHybridModels = useLyricSyncStore((s) => s.downloadHybridModels);
+  const loadTrackEngines = useLyricSyncStore((s) => s.loadTrackEngines);
+  const alignTrackBothEngines = useLyricSyncStore((s) => s.alignTrackBothEngines);
+  const openCompareModal = useLyricSyncStore((s) => s.openCompareModal);
   const setActiveModel = useLyricSyncStore((s) => s.setActiveModel);
   const deleteModel = useLyricSyncStore((s) => s.deleteModel);
   const uninstallEngine = useLyricSyncStore((s) => s.uninstallEngine);
@@ -94,6 +110,8 @@ export const AiWordSyncSettingsTab: React.FC = () => {
   const cancelBatchAlignment = useLyricSyncStore((s) => s.cancelBatchAlignment);
   const clearCompletedBatch = useLyricSyncStore((s) => s.clearCompletedBatch);
   const queueIds = usePlayerStore((s) => s.queueIds);
+  const currentTrackId = usePlayerStore((s) => s.currentTrackId);
+  const tracks = useLibraryStore((s) => s.tracks);
   const playlists = usePlaylistStore((s) => s.playlists);
   const pushToast = useUIStore((s) => s.pushToast);
 
@@ -101,6 +119,15 @@ export const AiWordSyncSettingsTab: React.FC = () => {
   const [batchSource, setBatchSource] = useState<string>('queue');
   const [batchForce, setBatchForce] = useState(false);
   const [includeUnknownUpgrade, setIncludeUnknownUpgrade] = useState(false);
+  const [runningBoth, setRunningBoth] = useState(false);
+  const [downloadingHybrid, setDownloadingHybrid] = useState(false);
+
+  const currentTrack = useMemo(
+    () => (currentTrackId ? tracks.find((t) => t.id === currentTrackId) ?? null : null),
+    [currentTrackId, tracks]
+  );
+  const currentTrackEngines = currentTrackId ? entriesByTrackEngine[currentTrackId] : undefined;
+  const hybridCap = engineAvailability?.whisper_v3_hybrid ?? null;
 
   const upgradeCandidateIds = useMemo(() => {
     const fm = provenanceSummary?.upgradeableFullMixIds ?? [];
@@ -130,9 +157,57 @@ export const AiWordSyncSettingsTab: React.FC = () => {
 
   useEffect(() => {
     void refreshEnvironment();
+    void refreshEngineAvailability();
     void refreshProvenance();
     void refreshBatchStatus();
-  }, [refreshEnvironment, refreshProvenance, refreshBatchStatus]);
+  }, [refreshEnvironment, refreshEngineAvailability, refreshProvenance, refreshBatchStatus]);
+
+  useEffect(() => {
+    if (!currentTrackId) return;
+    void loadTrackEngines(currentTrackId);
+  }, [currentTrackId, loadTrackEngines]);
+
+  const handleDownloadHybridModels = async () => {
+    setDownloadingHybrid(true);
+    try {
+      const res = await downloadHybridModels();
+      if (res.ok) {
+        pushToast('Hybrid Models Ready', 'Whisper large-v3 and wav2vec2-large cached locally.', 'success');
+      } else {
+        pushToast('Hybrid Download Failed', res.error || 'Could not download hybrid models.', 'error');
+      }
+    } finally {
+      setDownloadingHybrid(false);
+    }
+  };
+
+  const handleRunBothAndCompare = async () => {
+    if (!currentTrackId) return;
+    setRunningBoth(true);
+    try {
+      const res = await alignTrackBothEngines(currentTrackId);
+      if (res.ok) {
+        pushToast('Dual-Engine Ready', 'Both alignments completed. Opening A/B comparison.', 'success');
+        openCompareModal(currentTrackId);
+      } else {
+        pushToast(
+          'Dual-Engine Partial/Failed',
+          res.errors.join(' | ') || 'One or both engines failed.',
+          'warning'
+        );
+        await loadTrackEngines(currentTrackId);
+      }
+    } finally {
+      setRunningBoth(false);
+    }
+  };
+
+  const handleCopyInstallCmd = () => {
+    if (!hybridCap?.rocmSafeInstallCommand) return;
+    void navigator.clipboard?.writeText(hybridCap.rocmSafeInstallCommand).then(() => {
+      pushToast('Copied Command', 'ROCm-safe pip command copied to clipboard.', 'info');
+    });
+  };
 
   const busy =
     setupProgress?.status === 'installing' ||
@@ -804,6 +879,228 @@ export const AiWordSyncSettingsTab: React.FC = () => {
             </div>
           </div>
         )}
+      </div>
+
+      {/* Wave 8: Alignment Engine Selector */}
+      <div className="rounded-2xl p-5 bg-white/[0.03] border border-white/[0.08] space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-white/70">
+              Alignment Engine
+            </h3>
+            <p className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+              Both engines store separate cache files so you can switch or compare without losing existing alignments.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={loadingEnv || busy}
+            onClick={() => void refreshEngineAvailability(true)}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-[11px] font-medium text-white/80 transition disabled:opacity-40"
+          >
+            <RefreshCw size={11} />
+            Check Engines
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {([
+            {
+              id: 'mms_300m' as AlignmentEngineId,
+              title: 'MMS-300M',
+              badge: 'Default · Fast CTC',
+              desc: 'Single-stage wav2vec2/MMS-300M CTC forced alignment. Lightweight (~1.26 GB) and unchanged legacy cache path.',
+            },
+            {
+              id: 'whisper_v3_hybrid' as AlignmentEngineId,
+              title: 'Whisper v3 Hybrid',
+              badge: 'Opt-In · Best Quality',
+              desc: '2-stage sequential pipeline: Whisper large-v3 (stable-ts) anchoring, VRAM unload, then wav2vec2-large CTC refinement.',
+            },
+          ]).map((opt) => {
+            const active = settings.defaultAlignmentEngine === opt.id;
+            const ready =
+              opt.id === 'mms_300m'
+                ? Boolean(env?.ready || engineAvailability?.mms_300m.ready)
+                : Boolean(hybridCap?.ready);
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => void updateSettings({ defaultAlignmentEngine: opt.id })}
+                className={`text-left rounded-xl p-3.5 border transition cursor-pointer ${
+                  active
+                    ? 'bg-violet-500/15 border-violet-400/45'
+                    : 'bg-black/25 border-white/[0.08] hover:border-white/[0.16]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-semibold text-white">{opt.title}</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border ${
+                      ready
+                        ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
+                        : 'bg-amber-500/15 border-amber-400/30 text-amber-200'
+                    }`}
+                  >
+                    {ready ? 'Ready' : opt.id === 'whisper_v3_hybrid' ? 'Setup Needed' : 'Not Installed'}
+                  </span>
+                </div>
+                <p className="text-[10px] font-mono text-white/55 mt-0.5">{opt.badge}</p>
+                <p className="text-[11px] text-[var(--text-secondary)] mt-1.5 leading-relaxed">
+                  {opt.desc}
+                </p>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Hybrid Engine Status & Setup Card */}
+        <div className="rounded-xl bg-black/25 border border-white/[0.08] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-white">Whisper v3 Hybrid Status</span>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold border ${
+                  hybridCap?.packagesReady
+                    ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
+                    : 'bg-amber-500/15 border-amber-400/35 text-amber-200'
+                }`}
+              >
+                {hybridCap?.packagesReady ? 'Packages Ready' : 'Packages Missing'}
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold border ${
+                  hybridCap?.modelsReady
+                    ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
+                    : 'bg-white/[0.06] border-white/[0.12] text-white/65'
+                }`}
+              >
+                {hybridCap?.modelsReady ? 'Weights Cached' : 'Weights Not Cached'}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <label className="flex items-center gap-1.5 text-[11px] text-white/70">
+                <span>Language:</span>
+                <select
+                  value={settings.hybridLanguage}
+                  onChange={(e) =>
+                    void updateSettings({ hybridLanguage: e.target.value as HybridLanguagePref })
+                  }
+                  className="bg-white/[0.06] border border-white/[0.12] rounded-lg px-2 py-1 text-[11px] text-white outline-none"
+                >
+                  <option value="en">en (Default)</option>
+                  <option value="auto">auto</option>
+                </select>
+              </label>
+              <button
+                type="button"
+                disabled={busy || downloadingHybrid || !hybridCap?.packagesReady}
+                onClick={() => void handleDownloadHybridModels()}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/35 text-violet-100 transition disabled:opacity-40 cursor-pointer"
+                title="Download Whisper large-v3 (~3.1 GB) + wav2vec2-large-960h-lv60-self (~1.26 GB)"
+              >
+                {downloadingHybrid ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
+                <span>{downloadingHybrid ? 'Downloading...' : 'Download Hybrid Models'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] font-mono text-white/65">
+            <div>
+              Stage 1: <span className="text-white/90">Whisper large-v3</span> (~3.1 GB){' '}
+              <span className={hybridCap?.whisperModelCached ? 'text-emerald-300' : 'text-white/45'}>
+                {hybridCap?.whisperModelCached ? '[cached]' : '[missing]'}
+              </span>
+            </div>
+            <div>
+              Stage 2: <span className="text-white/90">wav2vec2-large-960h-lv60-self</span> (~1.26 GB){' '}
+              <span className={hybridCap?.wav2vec2ModelCached ? 'text-emerald-300' : 'text-white/45'}>
+                {hybridCap?.wav2vec2ModelCached ? '[cached]' : '[missing]'}
+              </span>
+            </div>
+          </div>
+
+          {hybridCap && !hybridCap.packagesReady && (
+            <div className="space-y-2 rounded-lg bg-amber-500/10 border border-amber-400/25 p-3">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-200">
+                <AlertTriangle size={12} />
+                <span>
+                  Missing Python packages: {hybridCap.missingPackages.join(', ')}
+                </span>
+              </div>
+              <p className="text-[10.5px] text-amber-100/75 leading-relaxed">
+                Install inside your existing word-sync venv without upgrading or touching torch/torchaudio:
+              </p>
+              <div className="flex items-center gap-2">
+                <code className="flex-1 text-[10px] font-mono bg-black/40 border border-white/10 rounded px-2.5 py-1.5 text-white/85 overflow-x-auto whitespace-nowrap">
+                  {hybridCap.rocmSafeInstallCommand}
+                </code>
+                <button
+                  type="button"
+                  onClick={handleCopyInstallCmd}
+                  className="shrink-0 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-[10.5px] font-semibold text-white transition cursor-pointer"
+                >
+                  Copy
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Current Track Dual-Engine A/B Comparison */}
+        <div className="rounded-xl bg-black/25 border border-white/[0.08] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-white">Current Track Dual-Engine</div>
+              <p className="text-[11px] text-[var(--text-secondary)] truncate">
+                {currentTrack ? `${currentTrack.title} — ${currentTrack.artist}` : 'No track loaded'}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={!currentTrack || runningBoth}
+                onClick={() => void handleRunBothAndCompare()}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-white text-black hover:opacity-90 transition disabled:opacity-40 cursor-pointer"
+              >
+                {runningBoth ? <Loader2 size={12} className="animate-spin" /> : <Zap size={12} />}
+                <span>{runningBoth ? 'Running Both...' : 'Run Both & Compare'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={!currentTrack || (!currentTrackEngines?.mms_300m && !currentTrackEngines?.whisper_v3_hybrid)}
+                onClick={() => currentTrack && openCompareModal(currentTrack.id)}
+                className="px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-white/[0.08] hover:bg-white/[0.15] border border-white/10 text-white transition disabled:opacity-40 cursor-pointer"
+              >
+                Open Compare
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-2 text-[10.5px] font-mono">
+            {(['mms_300m', 'whisper_v3_hybrid'] as AlignmentEngineId[]).map((eng) => {
+              const entry = currentTrackEngines?.[eng];
+              const src = entry ? resolveAlignmentAudioSource(entry) : null;
+              return (
+                <span
+                  key={eng}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border ${
+                    entry
+                      ? 'bg-emerald-500/10 border-emerald-400/30 text-emerald-200'
+                      : 'bg-white/[0.04] border-white/[0.08] text-white/45'
+                  }`}
+                >
+                  <span>{formatAlignmentEngineLabel(eng)}:</span>
+                  <span className="font-semibold">
+                    {entry ? `Cached (${formatAlignmentSourceShortTag(src!)})` : 'Not run'}
+                  </span>
+                </span>
+              );
+            })}
+          </div>
+        </div>
       </div>
 
       {/* Verified Model Registry */}

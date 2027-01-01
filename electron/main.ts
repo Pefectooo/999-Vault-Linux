@@ -1182,7 +1182,7 @@ function registerIpcHandlers(): void {
       _e,
       trackId: string,
       lrcHash?: string,
-      filter?: { modelId?: string; mode?: LyricSyncMode }
+      filter?: { modelId?: string; mode?: LyricSyncMode; engineId?: 'mms_300m' | 'whisper_v3_hybrid' }
     ) =>
       lyricSyncService.getCached(
         String(trackId || ''),
@@ -1201,11 +1201,33 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle(
+    'lyricsSync:getEngineAvailability',
+    (_e, forceRefresh?: boolean) =>
+      lyricSyncService.getEngineAvailability({ forceRefresh: Boolean(forceRefresh) })
+  );
+
+  ipcMain.handle('lyricsSync:installHybridModels', () =>
+    lyricSyncService.downloadHybridModels(forwardSyncProgress)
+  );
+
+  ipcMain.handle(
+    'lyricsSync:getTrackEngines',
+    (
+      _e,
+      trackId: string,
+      opts?: { lrcHash?: string; preferredEngine?: 'mms_300m' | 'whisper_v3_hybrid' }
+    ) =>
+      lyricSyncService.getTrackEngineEntries(String(trackId || ''), opts)
+  );
+
+  ipcMain.handle(
     'lyricsSync:alignTrack',
     (
       _e,
       payload: {
         trackId: string;
+        engineId?: 'mms_300m' | 'whisper_v3_hybrid';
+        language?: 'en' | 'auto';
         mode?: LyricSyncMode;
         priorityMs?: number;
         force?: boolean;
@@ -1218,6 +1240,8 @@ function registerIpcHandlers(): void {
     ) =>
       lyricSyncService.alignTrack({
         trackId: String(payload?.trackId || ''),
+        engineId: payload?.engineId,
+        language: payload?.language,
         mode: payload?.mode,
         priorityMs: payload?.priorityMs,
         force: payload?.force,
@@ -1240,6 +1264,8 @@ function registerIpcHandlers(): void {
       _e,
       payload: {
         trackIds: string[];
+        engineId?: 'mms_300m' | 'whisper_v3_hybrid';
+        language?: 'en' | 'auto';
         mode?: LyricSyncMode;
         force?: boolean;
         idleVramUnloadSec?: 0 | 90 | 300;
@@ -1250,6 +1276,8 @@ function registerIpcHandlers(): void {
     ) =>
       lyricSyncService.enqueueBatchAlignment({
         trackIds: Array.isArray(payload?.trackIds) ? payload.trackIds.map(String) : [],
+        engineId: payload?.engineId,
+        language: payload?.language,
         mode: payload?.mode,
         force: Boolean(payload?.force),
         idleVramUnloadSec: payload?.idleVramUnloadSec,

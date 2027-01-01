@@ -1091,7 +1091,7 @@ describe('Wave 5 — First-Click Toggle Reliability, Batch Queue, gpuLock Auto-R
     });
     expect(activeCached.headerLabel).toBe('AI Word-Sync');
     expect(activeCached.headerDetail).toBe('MMS-300M • Balanced • Raw Vocals');
-    expect(activeCached.pillLabel).toBe('AI · RAW');
+    expect(activeCached.pillLabel).toBe('AI · MMS · RAW');
     expect(activeCached.sourceBadge).toBe('RAW');
     expect(activeCached.sourceTone).toBe('raw');
     expect(activeCached.pillTone).toBe('active');
@@ -1761,7 +1761,7 @@ describe('Wave 7 — Audio Source Provenance, Safe Upgrade & Raw-Vocal Audit', (
         fallbackLineCount: 2,
       },
     });
-    expect(status.pillLabel).toBe('AI · ?');
+    expect(status.pillLabel).toBe('AI · MMS · ?');
     expect(status.sourceBadge).toBe('?');
     expect(status.sourceTone).toBe('unknown');
     expect(status.tooltip).toContain('Unknown (legacy cache)');
@@ -2028,4 +2028,246 @@ describe('Wave 7 — Audio Source Provenance, Safe Upgrade & Raw-Vocal Audit', (
     expect(shouldResetKaraokeScrollTrack(idBefore, idAfter)).toBe(false);
   });
 });
+
+describe('Wave 8 — Dual-Engine Hybrid & A/B Comparison', () => {
+  it('defaults legacy cache entries to mms_300m and formats engine badges & stage counts', async () => {
+    const types = await import('../audio/lyricSyncTypes');
+    expect(types.resolveAlignmentEngine(undefined)).toBe('mms_300m');
+    expect(types.resolveAlignmentEngine({ alignmentEngine: 'whisper_v3_hybrid', modelId: 'whisper-large-v3' })).toBe('whisper_v3_hybrid');
+    expect(types.formatAlignmentEngineShortTag('mms_300m')).toBe('MMS');
+    expect(types.formatAlignmentEngineShortTag('whisper_v3_hybrid')).toBe('HYB');
+
+    const hybStatus = resolveKaraokeSyncDisplayStatus({
+      trackId: 'trk_hyb',
+      effectiveSyncMode: 'ai',
+      hasLyrics: true,
+      hasSyncedLyrics: true,
+      hasNativeWordSync: false,
+      engineReady: true,
+      aiActive: true,
+      aiFromCache: true,
+      cacheEntry: {
+        alignmentEngine: 'whisper_v3_hybrid',
+        modelId: 'mms-300m-1130-forced-aligner',
+        mode: 'balanced',
+        audioSource: 'vocals_dry',
+        alignmentAudioSource: 'raw_vocals',
+        avgConfidence: 0.61,
+        stageCounts: { ctcMms: 0, whisperCtcRefined: 8, whisperDtw: 2, fallbackLinear: 1 },
+      },
+    });
+    expect(hybStatus.pillLabel).toBe('AI · HYB · RAW');
+    expect(hybStatus.tooltip).toContain('Whisper v3 Hybrid');
+    expect(hybStatus.tooltip).toContain('8 CTC');
+    expect(hybStatus.tooltip).toContain('2 Whisper');
+  });
+
+  it('isolates mms_300m and whisper_v3_hybrid cache files and preserves .prev.json backup', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), '999-vault-w8-dual-'));
+    try {
+      const mmsName = buildLyricSyncCacheFilename('trk_dual', 'deadbeef1234', 'mms_300m');
+      const hybName = buildLyricSyncCacheFilename('trk_dual', 'deadbeef1234', 'whisper_v3_hybrid');
+      expect(mmsName).not.toBe(hybName);
+      expect(hybName).toContain('.whisper_v3_hybrid.json');
+
+      const makeEntry = (
+        eng: 'mms_300m' | 'whisper_v3_hybrid',
+        startMs: number,
+        stage: 'ctc_mms' | 'whisper_ctc_refined'
+      ): import('../audio/lyricSyncTypes').LyricSyncCacheEntry => ({
+        version: 1,
+        trackId: 'trk_dual',
+        lrcHash: 'deadbeef1234',
+        alignmentEngine: eng,
+        modelId: 'mms-300m-1130-forced-aligner',
+        mode: 'balanced',
+        audioSource: 'vocals_dry',
+        alignmentAudioSource: 'raw_vocals',
+        createdAt: 1000,
+        durationMs: 4000,
+        lines: [
+          {
+            lineIndex: 0,
+            lrcStartMs: 1000,
+            startMs,
+            endMs: startMs + 1200,
+            speechEndMs: startMs + 1100,
+            confidence: 0.72,
+            source: 'aligned',
+            alignmentStage: stage,
+            words: [{ text: 'Yeah', startMs, endMs: startMs + 400, confidence: 0.72 }],
+          },
+        ],
+        avgConfidence: 0.72,
+        alignedLineCount: 1,
+        fallbackLineCount: 0,
+        skippedLineCount: 0,
+      });
+
+      const mmsPath = await writeCacheEntryAtomic(tmp, makeEntry('mms_300m', 1020, 'ctc_mms'));
+      const mmsRaw = await fs.readFile(mmsPath, 'utf8');
+      await writeCacheEntryAtomic(tmp, makeEntry('whisper_v3_hybrid', 1080, 'whisper_ctc_refined'));
+
+      // Legacy mms_300m cache untouched
+      expect(await fs.readFile(mmsPath, 'utf8')).toBe(mmsRaw);
+      const readMms = await readCacheEntry(tmp, 'trk_dual', 'deadbeef1234', 'mms_300m');
+      const readHyb = await readCacheEntry(tmp, 'trk_dual', 'deadbeef1234', 'whisper_v3_hybrid');
+      expect(readMms?.alignmentEngine).toBe('mms_300m');
+      expect(readMms?.lines[0]?.startMs).toBe(1020);
+      expect(readHyb?.alignmentEngine).toBe('whisper_v3_hybrid');
+      expect(readHyb?.lines[0]?.startMs).toBe(1080);
+
+      // Upgrading whisper_v3_hybrid writes its own .whisper_v3_hybrid.prev.json
+      await writeCacheEntryAtomic(tmp, makeEntry('whisper_v3_hybrid', 1050, 'whisper_ctc_refined'));
+      const hybPrev = path.join(tmp, hybName.replace(/\.json$/, '.prev.json'));
+      const prevParsed = JSON.parse(await fs.readFile(hybPrev, 'utf8'));
+      expect(prevParsed.lines[0].startMs).toBe(1080);
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves aligned_whisper / whisper_dtw lines through postprocess and pacer', () => {
+    const baseLines = new Map([
+      [0, { index: 0, text: 'I remember that night', startMs: 1000, endMs: 3000 }],
+    ]);
+    const nextMap = new Map([[0, 3200]]);
+    const processed = postprocessAlignedWindow(
+      {
+        audioSource: 'vocals_dry',
+        rmsStartMs: 500,
+        rmsHopMs: 10,
+        rmsDb: new Array(350).fill(-20),
+        lines: [
+          {
+            lineIndex: 0,
+            startMs: 1020,
+            endMs: 2600,
+            lineSource: 'aligned_whisper',
+            alignmentStage: 'whisper_dtw',
+            words: [
+              { wordIndex: 0, text: 'I', startMs: 1020, endMs: 1120, confidence: 0.05, whisperProb: 0.91 },
+              { wordIndex: 1, text: 'remember', startMs: 1130, endMs: 1700, confidence: 0.08, whisperProb: 0.88 },
+              { wordIndex: 2, text: 'that', startMs: 1710, endMs: 1920, confidence: 0.04, whisperProb: 0.82 },
+              { wordIndex: 3, text: 'night', startMs: 1930, endMs: 2500, confidence: 0.06, whisperProb: 0.86 },
+            ],
+          },
+        ],
+      },
+      baseLines,
+      nextMap,
+      5000
+    );
+    expect(processed.length).toBe(1);
+    expect(processed[0]!.source).toBe('aligned_whisper');
+    expect(processed[0]!.alignmentStage).toBe('whisper_dtw');
+    expect(processed[0]!.words[0]!.whisperProb).toBe(0.91);
+
+    const paced = paceAlignedLyrics(processed, { mode: 'balanced' });
+    expect(paced.lines[0]!.source).toBe('aligned_whisper');
+    expect(paced.lines[0]!.alignmentStage).toBe('whisper_dtw');
+  });
+
+  it('compares engine alignments accurately and flags apples-to-oranges & LRC mismatches', async () => {
+    const { compareEngineAlignments, computeLrcFingerprint } = await import('../audio/lyricSyncCompare');
+    const fpA = computeLrcFingerprint([
+      { text: 'line one', startMs: 1000 },
+      { text: 'line two', startMs: 3000 },
+    ]);
+    const fpB = computeLrcFingerprint([
+      { text: 'line one', startMs: 1000 },
+      { text: 'DIFFERENT', startMs: 3000 },
+    ]);
+    expect(fpA).not.toBe(fpB);
+
+    const mms: import('../audio/lyricSyncTypes').LyricSyncCacheEntry = {
+      version: 1,
+      trackId: 'trk_cmp',
+      lrcHash: '111122223333',
+      alignmentEngine: 'mms_300m',
+      modelId: 'mms-300m-1130-forced-aligner',
+      mode: 'balanced',
+      audioSource: 'bandpass_mix',
+      alignmentAudioSource: 'full_mix',
+      lrcFingerprint: fpA,
+      createdAt: 1,
+      durationMs: 10000,
+      avgConfidence: 0.4,
+      alignedLineCount: 2,
+      fallbackLineCount: 1,
+      skippedLineCount: 0,
+      lines: [
+        {
+          lineIndex: 0,
+          lrcStartMs: 1000,
+          startMs: 1000,
+          endMs: 2500,
+          speechEndMs: 2400,
+          confidence: 0.5,
+          source: 'aligned',
+          alignmentStage: 'ctc_mms',
+          words: [{ text: 'one', startMs: 1000, endMs: 1500, confidence: 0.5 }],
+        },
+        {
+          lineIndex: 1,
+          lrcStartMs: 3000,
+          startMs: 3000,
+          endMs: 4500,
+          speechEndMs: 4500,
+          confidence: 0.05,
+          source: 'fallback_linear',
+          alignmentStage: 'fallback_linear',
+          words: [{ text: 'two', startMs: 3000, endMs: 4500, confidence: 0.05 }],
+        },
+        {
+          lineIndex: 2,
+          lrcStartMs: 5000,
+          startMs: 5000,
+          endMs: 6500,
+          speechEndMs: 6400,
+          confidence: 0.4,
+          source: 'aligned',
+          alignmentStage: 'ctc_mms',
+          words: [{ text: 'three', startMs: 5000, endMs: 5600, confidence: 0.4 }],
+        },
+      ],
+    };
+
+    const hyb: import('../audio/lyricSyncTypes').LyricSyncCacheEntry = {
+      ...mms,
+      alignmentEngine: 'whisper_v3_hybrid',
+      audioSource: 'vocals_dry',
+      alignmentAudioSource: 'raw_vocals',
+      lrcFingerprint: fpB,
+      lines: [
+        { ...mms.lines[0]!, startMs: 1320, alignmentStage: 'whisper_ctc_refined' },
+        { ...mms.lines[1]!, startMs: 3050, source: 'aligned_whisper', alignmentStage: 'whisper_dtw' },
+        {
+          ...mms.lines[2]!,
+          words: [{ text: 'DIFFERENT', startMs: 5050, endMs: 5600, confidence: 0.6 }],
+        },
+      ],
+    };
+
+    const cmp = compareEngineAlignments(mms, hyb);
+    expect(cmp.isApplesToOrangesAudioSource).toBe(true);
+    expect(cmp.hasLrcMismatch).toBe(true);
+    expect(cmp.linesOver250ms).toBe(1);
+    expect(cmp.lines.find((l) => l.lineIndex === 0)?.category).toBe('both_aligned');
+    expect(cmp.lines.find((l) => l.lineIndex === 1)?.category).toBe('mms_fallback_only');
+    expect(cmp.lines.find((l) => l.lineIndex === 2)?.category).toBe('text_mismatch');
+  });
+
+  it('keeps AiWordSyncCompareModal Rules-of-Hooks safe (no hooks after early return)', async () => {
+    const src = await fs.readFile(
+      path.resolve(process.cwd(), 'src/components/AiWordSyncCompareModal.tsx'),
+      'utf8'
+    );
+    const earlyReturnIdx = src.indexOf('if (!compareModalTrackId) return null;');
+    expect(earlyReturnIdx).toBeGreaterThan(-1);
+    const afterReturn = src.slice(earlyReturnIdx);
+    expect(afterReturn).not.toMatch(/\buse(State|Memo|Effect|Callback|Ref)\s*\(/);
+  });
+});
+
 

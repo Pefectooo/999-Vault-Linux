@@ -33,9 +33,12 @@ import { useTrackEnrichment } from '../hooks/useTrackEnrichment';
 import { getEraAccent, resolveCanonicalEra } from '../constants/eras';
 import {
   computeBaseLrcHash,
+  formatAlignmentEngineLabel,
+  formatAlignmentEngineShortTag,
   formatAlignmentSourceLabel,
   formatAlignmentSourceShortTag,
   resolveAlignmentAudioSource,
+  resolveAlignmentEngine,
 } from '../audio/lyricSyncTypes';
 import {
   buildKaraokeTrackIdentity,
@@ -737,6 +740,9 @@ export const LyricsPanel: React.FC = () => {
                 {/* Tooltip holds the nerdy pacer counts and anomaly flags so the sidebar
                  * doesn't turn into an air-traffic-control cockpit full of blinking pills. */}
                 {activeAiLines && activeAiLines.length > 0 && (() => {
+                  const engId = resolveAlignmentEngine(aiCacheEntry);
+                  const engTag = formatAlignmentEngineShortTag(engId);
+                  const engLabel = formatAlignmentEngineLabel(engId);
                   const provSource = resolveAlignmentAudioSource(aiCacheEntry);
                   const shortTag = formatAlignmentSourceShortTag(provSource);
                   const sourceLabel = formatAlignmentSourceLabel(provSource);
@@ -746,14 +752,22 @@ export const LyricsPanel: React.FC = () => {
                       : provSource === 'full_mix'
                         ? 'bg-sky-500/20 border-sky-400/35 text-sky-200'
                         : 'bg-amber-500/15 border-amber-400/35 text-amber-200';
-                  const diagParts: string[] = [`Source: ${sourceLabel}`];
+                  const diagParts: string[] = [`Engine: ${engLabel}`, `Source: ${sourceLabel}`];
                   if (aiCacheEntry && Number.isFinite(aiCacheEntry.avgConfidence) && aiCacheEntry.avgConfidence > 0) {
                     diagParts.push(`Avg CTC prob: ${Math.round(aiCacheEntry.avgConfidence * 100)}%`);
                   }
                   if (aiCacheEntry && typeof aiCacheEntry.reliableWordRatio === 'number') {
                     diagParts.push(`Reliable (≥35%): ${Math.round(aiCacheEntry.reliableWordRatio * 100)}%`);
                   }
-                  if (aiCacheEntry && typeof aiCacheEntry.fallbackLineCount === 'number') {
+                  if (aiCacheEntry?.stageCounts) {
+                    const sc = aiCacheEntry.stageCounts;
+                    const stageParts: string[] = [];
+                    if ((sc.ctcMms ?? 0) > 0) stageParts.push(`MMS ${sc.ctcMms}`);
+                    if ((sc.whisperCtcRefined ?? 0) > 0) stageParts.push(`CTC ${sc.whisperCtcRefined}`);
+                    if ((sc.whisperDtw ?? 0) > 0) stageParts.push(`Whisper ${sc.whisperDtw}`);
+                    if ((sc.fallbackLinear ?? 0) > 0) stageParts.push(`Fallback ${sc.fallbackLinear}`);
+                    if (stageParts.length > 0) diagParts.push(`Stages: ${stageParts.join(' · ')}`);
+                  } else if (aiCacheEntry && typeof aiCacheEntry.fallbackLineCount === 'number') {
                     diagParts.push(`Fallback lines: ${aiCacheEntry.fallbackLineCount}`);
                   }
                   const pacerTip = formatPacingTooltip(
@@ -774,7 +788,7 @@ export const LyricsPanel: React.FC = () => {
                       className={`shrink-0 whitespace-nowrap px-1.5 py-0.5 rounded border text-[9px] font-mono font-bold ${badgeToneClass}`}
                       title={fullTip}
                     >
-                      AI · {shortTag}
+                      AI · {engTag} · {shortTag}
                     </span>
                   );
                 })()}

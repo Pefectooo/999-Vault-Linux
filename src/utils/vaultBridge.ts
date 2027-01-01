@@ -30,7 +30,11 @@ import type {
 import {
   DEFAULT_WORD_SYNC_MODEL_ID,
   EMPTY_BATCH_ALIGNMENT_STATE,
+  type AlignmentEngineId,
   type BatchAlignmentState,
+  type EngineAvailabilityReport,
+  type HybridLanguagePref,
+  type TrackEngineEntriesResult,
   type WordSyncProvenanceSummary,
 } from '../audio/lyricSyncTypes';
 import { extractLyricMoodFeatures, MOOD_CLASSIFIER_VERSION } from '../audio/radioMoodClassifier';
@@ -270,11 +274,19 @@ export interface VaultBridgeApi {
     getCached: (
       trackId: string,
       lrcHash?: string,
-      filter?: { modelId?: string; mode?: LyricSyncMode }
+      filter?: { modelId?: string; mode?: LyricSyncMode; engineId?: AlignmentEngineId }
     ) => Promise<LyricSyncCacheEntry | null>;
     getProvenance: (trackIds?: string[]) => Promise<WordSyncProvenanceSummary>;
+    getEngineAvailability: (forceRefresh?: boolean) => Promise<EngineAvailabilityReport>;
+    installHybridModels: () => Promise<{ ok: boolean; error?: string }>;
+    getTrackEngines: (
+      trackId: string,
+      opts?: { lrcHash?: string; preferredEngine?: AlignmentEngineId }
+    ) => Promise<TrackEngineEntriesResult>;
     alignTrack: (payload: {
       trackId: string;
+      engineId?: AlignmentEngineId;
+      language?: HybridLanguagePref;
       mode?: LyricSyncMode;
       priorityMs?: number;
       force?: boolean;
@@ -298,6 +310,8 @@ export interface VaultBridgeApi {
     unloadWorker: () => Promise<boolean>;
     enqueueBatch: (payload: {
       trackIds: string[];
+      engineId?: AlignmentEngineId;
+      language?: HybridLanguagePref;
       mode?: LyricSyncMode;
       force?: boolean;
       idleVramUnloadSec?: 0 | 90 | 300;
@@ -905,6 +919,40 @@ const browserFallbackApi: VaultBridgeApi = {
       upgradeableFullMixIds: [],
       upgradeableUnknownIds: [],
       byTrack: {},
+    }),
+    getEngineAvailability: async (): Promise<EngineAvailabilityReport> => ({
+      checkedAt: Date.now(),
+      mms_300m: { engineId: 'mms_300m', available: false, ready: false },
+      whisper_v3_hybrid: {
+        engineId: 'whisper_v3_hybrid',
+        available: false,
+        packagesReady: false,
+        missingPackages: ['torch', 'whisper', 'stable_whisper', 'transformers', 'tiktoken'],
+        modules: {},
+        whisperModel: 'large-v3',
+        whisperModelCached: false,
+        whisperApproxBytes: 3_100_000_000,
+        wav2vec2Model: 'facebook/wav2vec2-large-960h-lv60-self',
+        wav2vec2ModelCached: false,
+        wav2vec2ApproxBytes: 1_260_000_000,
+        modelsReady: false,
+        ready: false,
+        rocmSafeInstallCommand:
+          'python -m pip install --no-deps openai-whisper stable-ts tiktoken transformers huggingface-hub tokenizers safetensors regex tqdm && python -m pip install --upgrade-strategy only-if-needed more-itertools',
+      },
+    }),
+    installHybridModels: async () => ({
+      ok: false,
+      error: 'Hybrid model download requires the native Linux Electron desktop app.',
+    }),
+    getTrackEngines: async (trackId: string): Promise<TrackEngineEntriesResult> => ({
+      trackId,
+      activeEngine: 'mms_300m',
+      hasBoth: false,
+      entries: {},
+      provenanceByEngine: { mms_300m: 'none', whisper_v3_hybrid: 'none' },
+      canUpgradeByEngine: { mms_300m: false, whisper_v3_hybrid: false },
+      hasRawVocalStem: false,
     }),
     alignTrack: async () => ({
       ok: false,

@@ -3,10 +3,14 @@ import {
   buildAlignmentCacheKey,
   DEFAULT_AI_WORD_SYNC_SETTINGS,
   EMPTY_BATCH_ALIGNMENT_STATE,
+  resolveAlignmentEngine,
   sanitizeAiWordSyncSettings,
   type AiWordSyncSettings,
   type AlignedLine,
+  type AlignmentEngineId,
   type BatchAlignmentState,
+  type EngineAvailabilityReport,
+  type HybridLanguagePref,
   type LyricSyncCacheEntry,
   type LyricSyncDefaultMode,
   type LyricSyncMode,
@@ -24,6 +28,7 @@ export interface EnsureTrackAlignedOptions {
   priorityMs?: number;
   force?: boolean;
   mode?: LyricSyncMode;
+  engineId?: AlignmentEngineId;
   hasSyncedLyrics?: boolean;
   audioSourcePreference?: 'auto' | 'full_mix';
   allowDowngradeToFullMix?: boolean;
@@ -48,12 +53,19 @@ interface LyricSyncState {
   env: WordSyncEnvironmentStatus | null;
   loadingEnv: boolean;
   provenanceSummary: WordSyncProvenanceSummary | null;
+  engineAvailability: EngineAvailabilityReport | null;
+  compareModalTrackId: string | null;
   setupProgress: WordSyncProgressEvent | null;
   setupLogs: string[];
   alignProgressByTrack: Record<string, WordSyncProgressEvent>;
   trackStateByTrack: Record<string, TrackAlignmentState>;
   batchState: BatchAlignmentState;
   cacheByTrack: Record<string, LyricSyncCacheEntry>;
+  entriesByTrackEngine: Record<
+    string,
+    { mms_300m?: LyricSyncCacheEntry; whisper_v3_hybrid?: LyricSyncCacheEntry }
+  >;
+  preferredEngineByTrack: Record<string, AlignmentEngineId>;
   streamingLinesByTrack: Record<string, AlignedLine[]>;
   canUpgradeDryByTrack: Record<string, boolean>;
   trackSyncModeOverride: Record<string, LyricSyncDefaultMode>;
@@ -66,6 +78,12 @@ interface LyricSyncState {
   updateSettings: (patch: Partial<AiWordSyncSettings>) => Promise<void>;
   refreshEnvironment: () => Promise<WordSyncEnvironmentStatus | null>;
   refreshProvenance: (trackIds?: string[]) => Promise<WordSyncProvenanceSummary | null>;
+  refreshEngineAvailability: (forceRefresh?: boolean) => Promise<EngineAvailabilityReport | null>;
+  downloadHybridModels: () => Promise<{ ok: boolean; error?: string }>;
+  loadTrackEngines: (trackId: string, lrcHash?: string) => Promise<void>;
+  setActiveEngineForTrack: (trackId: string, engineId: AlignmentEngineId) => void;
+  openCompareModal: (trackId: string) => void;
+  closeCompareModal: () => void;
   installEngine: (opts?: { backend?: 'auto' | 'rocm' | 'cpu'; modelId?: string }) => Promise<{
     ok: boolean;
     error?: string;
@@ -81,11 +99,13 @@ interface LyricSyncState {
   loadCachedForTrack: (
     trackId: string,
     lrcHash?: string,
-    filter?: { modelId?: string; mode?: LyricSyncMode }
+    filter?: { modelId?: string; mode?: LyricSyncMode; engineId?: AlignmentEngineId }
   ) => Promise<LyricSyncCacheEntry | null>;
   alignTrack: (
     trackId: string,
     opts?: {
+      engineId?: AlignmentEngineId;
+      language?: HybridLanguagePref;
       mode?: LyricSyncMode;
       priorityMs?: number;
       force?: boolean;
@@ -102,6 +122,10 @@ interface LyricSyncState {
     downgradeBlocked?: boolean;
     error?: string;
   }>;
+  alignTrackBothEngines: (
+    trackId: string,
+    opts?: { force?: boolean; priorityMs?: number }
+  ) => Promise<{ ok: boolean; errors: string[] }>;
   ensureTrackAligned: (
     trackId: string,
     opts?: EnsureTrackAlignedOptions
@@ -173,6 +197,8 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
   env: null,
   loadingEnv: false,
   provenanceSummary: null,
+  engineAvailability: null,
+  compareModalTrackId: null,
   setupProgress: null,
   setupLogs: [],
   alignProgressByTrack: {},
@@ -182,6 +208,8 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
   // timestamps over Song B's audio) is the kind of bug that makes users
   // question their own sanity before blaming our code.
   cacheByTrack: {},
+  entriesByTrackEngine: {},
+  preferredEngineByTrack: {},
   // DO NOT aggressively cap the trailing in-flight line while lines are
   // still streaming out of the Python worker. Let the poor bastard finish
   // arriving before the pacer starts swinging a baseball bat at it, or
@@ -298,6 +326,15 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
           const nextCache = ev.cacheEntry
             ? { ...state.cacheByTrack, [tid]: ev.cacheEntry }
             : state.cacheByTrack;
+          const nextByEng = ev.cacheEntry
+            ? {
+                ...state.entriesByTrackEngine,
+                [tid]: {
+                  ...(state.entriesByTrackEngine[tid] ?? {}),
+                  [resolveAlignmentEngine(ev.cacheEntry)]: ev.cacheEntry,
+                },
+              }
+            : state.entriesByTrackEngine;
           const nextUpgrade =
             ev.status === 'done' && ev.audioSource && ev.audioSource !== 'bandpass_mix'
               ? { ...state.canUpgradeDryByTrack, [tid]: false }
@@ -379,6 +416,7 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
               trackStateByTrack: nextTrackStates,
               streamingLinesByTrack: copyStream,
               cacheByTrack: nextCache,
+              entriesByTrackEngine: nextByEng,
               canUpgradeDryByTrack: nextUpgrade,
             };
           }
@@ -387,6 +425,7 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
             trackStateByTrack: nextTrackStates,
             streamingLinesByTrack: nextStreaming,
             cacheByTrack: nextCache,
+            entriesByTrackEngine: nextByEng,
             canUpgradeDryByTrack: nextUpgrade,
           };
         });
@@ -432,6 +471,96 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
     } catch {
       return null;
     }
+  },
+
+  refreshEngineAvailability: async (forceRefresh) => {
+    try {
+      const report = await vaultApi.lyricsSync.getEngineAvailability(forceRefresh);
+      set({ engineAvailability: report });
+      return report;
+    } catch {
+      return null;
+    }
+  },
+
+  downloadHybridModels: async () => {
+    set({
+      setupProgress: {
+        kind: 'download',
+        status: 'downloading',
+        percent: 2,
+        stageLabel: 'Starting Whisper v3 Hybrid model download…',
+      },
+    });
+    const res = await vaultApi.lyricsSync.installHybridModels();
+    await get().refreshEngineAvailability(true);
+    return res;
+  },
+
+  loadTrackEngines: async (trackId, lrcHash) => {
+    if (!trackId) return;
+    try {
+      const pref = get().preferredEngineByTrack[trackId] ?? get().settings.defaultAlignmentEngine;
+      const res = await vaultApi.lyricsSync.getTrackEngines(trackId, {
+        lrcHash,
+        preferredEngine: pref,
+      });
+      set((state) => {
+        const nextByEng = {
+          ...state.entriesByTrackEngine,
+          [trackId]: { ...res.entries },
+        };
+        const chosen = res.entries[res.activeEngine] ?? state.cacheByTrack[trackId];
+        return {
+          entriesByTrackEngine: nextByEng,
+          ...(chosen ? { cacheByTrack: { ...state.cacheByTrack, [trackId]: chosen } } : {}),
+        };
+      });
+    } catch {
+      // ignore read errors
+    }
+  },
+
+  setActiveEngineForTrack: (trackId, engineId) => {
+    if (!trackId) return;
+    set((state) => {
+      const slot = state.entriesByTrackEngine[trackId]?.[engineId];
+      return {
+        preferredEngineByTrack: {
+          ...state.preferredEngineByTrack,
+          [trackId]: engineId,
+        },
+        ...(slot ? { cacheByTrack: { ...state.cacheByTrack, [trackId]: slot } } : {}),
+      };
+    });
+  },
+
+  openCompareModal: (trackId) => set({ compareModalTrackId: trackId }),
+  closeCompareModal: () => set({ compareModalTrackId: null }),
+
+  alignTrackBothEngines: async (trackId, opts) => {
+    const errors: string[] = [];
+    const r1 = await get().alignTrack(trackId, {
+      engineId: 'mms_300m',
+      force: opts?.force,
+      priorityMs: opts?.priorityMs,
+      preferRawVocals: true,
+    });
+    if (!r1.ok && !r1.cancelled) {
+      errors.push(`MMS-300M: ${r1.error || 'failed'}`);
+    }
+    const r2 = await get().alignTrack(trackId, {
+      engineId: 'whisper_v3_hybrid',
+      force: opts?.force,
+      priorityMs: opts?.priorityMs,
+      preferRawVocals: true,
+      language: get().settings.hybridLanguage,
+    });
+    if (!r2.ok && !r2.cancelled) {
+      errors.push(`Whisper v3 Hybrid: ${r2.error || 'failed'}`);
+    }
+    await get().loadTrackEngines(trackId);
+    return { ok: errors.length === 0, errors };
   },
 
   installEngine: async (opts) => {
@@ -568,6 +697,8 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
     try {
       const res = await vaultApi.lyricsSync.alignTrack({
         trackId,
+        engineId: opts?.engineId ?? settings.defaultAlignmentEngine,
+        language: opts?.language ?? settings.hybridLanguage,
         mode,
         priorityMs: opts?.priorityMs,
         force: opts?.force,
@@ -579,8 +710,16 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
       });
 
       if (res.ok && res.entry) {
+        const entryEngine = resolveAlignmentEngine(res.entry);
         set((state) => ({
           cacheByTrack: { ...state.cacheByTrack, [trackId]: res.entry! },
+          entriesByTrackEngine: {
+            ...state.entriesByTrackEngine,
+            [trackId]: {
+              ...(state.entriesByTrackEngine[trackId] ?? {}),
+              [entryEngine]: res.entry!,
+            },
+          },
           canUpgradeDryByTrack: {
             ...state.canUpgradeDryByTrack,
             [trackId]: Boolean(res.canUpgradeToRawVocals || res.canUpgradeToDryVocals),

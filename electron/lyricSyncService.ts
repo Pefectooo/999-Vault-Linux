@@ -24,17 +24,23 @@ import {
   LYRIC_SYNC_SCORING_VERSION,
   mapLyricAudioSourceToProvenance,
   resolveAlignmentAudioSource,
+  resolveAlignmentEngine,
   type AlignedLine,
   type AlignmentAudioSource,
+  type AlignmentEngineId,
   type BatchAlignmentItem,
   type BatchAlignmentState,
+  type EngineAvailabilityReport,
+  type HybridLanguagePref,
   type LyricAudioSource,
   type LyricSyncCacheEntry,
   type LyricSyncMode,
+  type TrackEngineEntriesResult,
   type TrackProvenanceInfo,
   type WordSyncProgressEvent,
   type WordSyncProvenanceSummary,
 } from '../src/audio/lyricSyncTypes.js';
+import { computeLrcFingerprint } from '../src/audio/lyricSyncCompare.js';
 import { parseLrc } from '../src/utils/lrcParser.js';
 import { aiStemsManager } from './aiStems.js';
 import {
@@ -57,6 +63,8 @@ import type { AudioTrack } from './types.js';
 
 export interface AlignTrackRequest {
   trackId: string;
+  engineId?: AlignmentEngineId;
+  language?: HybridLanguagePref;
   mode?: LyricSyncMode;
   priorityMs?: number;
   force?: boolean;
@@ -92,6 +100,8 @@ export interface ResolvedTrackInput {
 
 export interface BatchAlignRequest {
   trackIds: string[];
+  engineId?: AlignmentEngineId;
+  language?: HybridLanguagePref;
   mode?: LyricSyncMode;
   force?: boolean;
   idleVramUnloadSec?: 0 | 90 | 300;
@@ -166,7 +176,8 @@ export async function writeCacheEntryAtomic(
     throw new Error('Refused to write empty AI Word-Sync cache entry.');
   }
   await fsp.mkdir(cacheDir, { recursive: true });
-  const filename = buildLyricSyncCacheFilename(entry.trackId, entry.lrcHash);
+  const engineId = resolveAlignmentEngine(entry);
+  const filename = buildLyricSyncCacheFilename(entry.trackId, entry.lrcHash, engineId);
   const destPath = path.join(cacheDir, filename);
   const prevPath = path.join(cacheDir, `${filename.replace(/\.json$/i, '')}.prev.json`);
   await assertContainedInRoot(destPath, cacheDir);
@@ -191,6 +202,9 @@ export async function writeCacheEntryAtomic(
     alignmentAudioSource: entry.alignmentAudioSource ?? prov.alignmentAudioSource,
     alignmentAudioDetail: entry.alignmentAudioDetail ?? prov.alignmentAudioDetail,
     scoringVersion: entry.scoringVersion ?? LYRIC_SYNC_SCORING_VERSION,
+    alignmentEngine: engineId,
+    ...(entry.stageCounts ? { stageCounts: entry.stageCounts } : {}),
+    ...(entry.lrcFingerprint ? { lrcFingerprint: entry.lrcFingerprint } : {}),
     ...(typeof entry.avgWordConfidence === 'number'
       ? { avgWordConfidence: entry.avgWordConfidence }
       : {}),
@@ -224,16 +238,17 @@ export async function writeCacheEntryAtomic(
 }
 
 // Backwards-compatibility pact: older cache files lack `rawStartMs`,
-// `rawEndMs`, and `confidence`. Do NOT wipe the cache folder just to
+// `rawEndMs`, `confidence`, and `alignmentEngine`. Do NOT wipe the cache folder just to
 // satisfy a shiny new schema unless you personally fancy sitting in a
 // chair for four hours re-aligning 2,000 tracks.
 export async function readCacheEntry(
   cacheDir: string,
   trackId: string,
-  lrcHash: string
+  lrcHash: string,
+  engineId: AlignmentEngineId = 'mms_300m'
 ): Promise<LyricSyncCacheEntry | null> {
   try {
-    const filename = buildLyricSyncCacheFilename(trackId, lrcHash);
+    const filename = buildLyricSyncCacheFilename(trackId, lrcHash, engineId);
     const destPath = path.join(cacheDir, filename);
     await assertContainedInRoot(destPath, cacheDir);
     const raw = await fsp.readFile(destPath, 'utf8');
@@ -398,12 +413,13 @@ export class LyricSyncService {
     trackId: string,
     lrcHash?: string,
     pathsOverride?: WordSyncPaths,
-    filter?: { modelId?: string; mode?: LyricSyncMode }
+    filter?: { modelId?: string; mode?: LyricSyncMode; engineId?: AlignmentEngineId }
   ): Promise<LyricSyncCacheEntry | null> {
     const paths = pathsOverride ?? getWordSyncPaths();
+    const engineId: AlignmentEngineId = filter?.engineId ?? 'mms_300m';
     let entry: LyricSyncCacheEntry | null = null;
     if (lrcHash) {
-      entry = await readCacheEntry(paths.cacheDir, trackId, lrcHash);
+      entry = await readCacheEntry(paths.cacheDir, trackId, lrcHash, engineId);
     } else {
       const lib = await readJsonStore<{ tracks?: AudioTrack[] }>('library', {});
       const track = (lib.tracks ?? []).find((t) => t.id === trackId);
@@ -413,12 +429,209 @@ export class LyricSyncService {
       const parsed = parseLrc(lrc.content, lrc.source);
       if (!parsed.lines.length) return null;
       const hash = computeBaseLrcHash(parsed.lines);
-      entry = await readCacheEntry(paths.cacheDir, track.id, hash);
+      entry = await readCacheEntry(paths.cacheDir, track.id, hash, engineId);
     }
     if (!entry) return null;
-    if (filter?.modelId && entry.modelId !== filter.modelId) return null;
+    if (filter?.modelId && entry.modelId !== filter.modelId && engineId === 'mms_300m') return null;
     if (filter?.mode && entry.mode !== filter.mode) return null;
     return entry;
+  }
+
+  private availabilityCache: { report: EngineAvailabilityReport; expiresAt: number } | null = null;
+
+  public async getEngineAvailability(opts?: {
+    forceRefresh?: boolean;
+    pathsOverride?: WordSyncPaths;
+  }): Promise<EngineAvailabilityReport> {
+    if (!opts?.forceRefresh && this.availabilityCache && Date.now() < this.availabilityCache.expiresAt) {
+      return this.availabilityCache.report;
+    }
+    const paths = opts?.pathsOverride ?? getWordSyncPaths();
+    const scriptPath = resolveWordAlignerScriptPath();
+    const pyBin = fs.existsSync(paths.venvPython) ? paths.venvPython : 'python3';
+
+    const fallbackReport: EngineAvailabilityReport = {
+      checkedAt: Date.now(),
+      mms_300m: { engineId: 'mms_300m', available: true, ready: fs.existsSync(paths.venvPython) },
+      whisper_v3_hybrid: {
+        engineId: 'whisper_v3_hybrid',
+        available: false,
+        packagesReady: false,
+        missingPackages: ['torch', 'whisper', 'stable_whisper', 'transformers', 'tiktoken'],
+        modules: {},
+        whisperModel: 'large-v3',
+        whisperModelCached: false,
+        whisperApproxBytes: 3_100_000_000,
+        wav2vec2Model: 'facebook/wav2vec2-large-960h-lv60-self',
+        wav2vec2ModelCached: false,
+        wav2vec2ApproxBytes: 1_260_000_000,
+        modelsReady: false,
+        ready: false,
+        rocmSafeInstallCommand:
+          'python -m pip install --no-deps openai-whisper stable-ts tiktoken transformers huggingface-hub tokenizers safetensors regex tqdm && python -m pip install --upgrade-strategy only-if-needed more-itertools',
+      },
+    };
+
+    try {
+      const stdout = await new Promise<string>((resolve, reject) => {
+        const proc = spawn(pyBin, ['-u', scriptPath, '--check-engines'], {
+          shell: false,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let out = '';
+        let errBuf = '';
+        proc.stdout?.on('data', (c: Buffer) => {
+          out += c.toString('utf8');
+        });
+        proc.stderr?.on('data', (c: Buffer) => {
+          errBuf += c.toString('utf8');
+        });
+        proc.once('error', reject);
+        proc.once('close', (code) => {
+          if (code === 0) resolve(out);
+          else reject(new Error(errBuf.trim() || `check-engines exited with ${code}`));
+        });
+      });
+      const parsed = JSON.parse(stdout.trim()) as Partial<EngineAvailabilityReport>;
+      const report: EngineAvailabilityReport = {
+        checkedAt: Date.now(),
+        mms_300m: parsed.mms_300m ?? fallbackReport.mms_300m,
+        whisper_v3_hybrid: parsed.whisper_v3_hybrid ?? fallbackReport.whisper_v3_hybrid,
+      };
+      this.availabilityCache = { report, expiresAt: Date.now() + 15000 };
+      return report;
+    } catch (err) {
+      const report: EngineAvailabilityReport = {
+        ...fallbackReport,
+        error: err instanceof Error ? err.message : String(err),
+      };
+      this.availabilityCache = { report, expiresAt: Date.now() + 5000 };
+      return report;
+    }
+  }
+
+  public async downloadHybridModels(
+    onProgress?: (ev: WordSyncProgressEvent) => void,
+    pathsOverride?: WordSyncPaths
+  ): Promise<{ ok: boolean; error?: string }> {
+    const paths = pathsOverride ?? getWordSyncPaths();
+    const scriptPath = resolveWordAlignerScriptPath();
+    const pyBin = fs.existsSync(paths.venvPython) ? paths.venvPython : 'python3';
+    this.availabilityCache = null;
+
+    return new Promise((resolve) => {
+      const proc = spawn(pyBin, ['-u', scriptPath, '--download-hybrid-models'], {
+        shell: false,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let buf = '';
+      let lastErr = '';
+      proc.stdout?.on('data', (chunk: Buffer) => {
+        buf += chunk.toString('utf8');
+        const lines = buf.split(/\r?\n/);
+        buf = lines.pop() ?? '';
+        for (const ln of lines) {
+          if (!ln.trim()) continue;
+          try {
+            const msg = JSON.parse(ln) as { type?: string; percent?: number; stageLabel?: string; error?: string };
+            if (msg.type === 'progress') {
+              onProgress?.({
+                kind: 'download',
+                status: 'downloading',
+                percent: msg.percent ?? 0,
+                stageLabel: msg.stageLabel ?? 'Downloading hybrid models…',
+              });
+            } else if (msg.type === 'error' && msg.error) {
+              lastErr = msg.error;
+            }
+          } catch {
+            // ignore non-JSON lines
+          }
+        }
+      });
+      proc.stderr?.on('data', (c: Buffer) => {
+        const s = c.toString('utf8').trim();
+        if (s) lastErr = s;
+      });
+      proc.once('close', (code) => {
+        this.availabilityCache = null;
+        if (code === 0) {
+          onProgress?.({
+            kind: 'download',
+            status: 'ready',
+            percent: 100,
+            stageLabel: 'Hybrid models ready offline.',
+          });
+          resolve({ ok: true });
+        } else {
+          resolve({ ok: false, error: lastErr || `Download exited with code ${code}` });
+        }
+      });
+      proc.once('error', (err) => {
+        resolve({ ok: false, error: err.message });
+      });
+    });
+  }
+
+  public async getTrackEngineEntries(
+    trackId: string,
+    opts?: { lrcHash?: string; preferredEngine?: AlignmentEngineId; pathsOverride?: WordSyncPaths }
+  ): Promise<TrackEngineEntriesResult> {
+    const paths = opts?.pathsOverride ?? getWordSyncPaths();
+    let lrcHash = opts?.lrcHash;
+    let hasRawVocalStem = false;
+    const lib = await readJsonStore<{ tracks?: AudioTrack[] }>('library', {}).catch(() => ({
+      tracks: [] as AudioTrack[],
+    }));
+    const track = (lib.tracks ?? []).find((t) => t.id === trackId);
+    if (track) {
+      if (!lrcHash) {
+        const lrc = await readLyricsFile(track.id, track.lrcPath).catch(() => null);
+        if (lrc?.content) {
+          const parsed = parseLrc(lrc.content, lrc.source);
+          if (parsed.lines.length) lrcHash = computeBaseLrcHash(parsed.lines);
+        }
+      }
+      const stems = await aiStemsManager
+        .checkCachedStems(track.filePath, track.fileSize, track.mtimeMs)
+        .catch(() => null);
+      hasRawVocalStem = Boolean(stems?.cached && (stems.dryVocalsPath || stems.vocalsPath));
+    }
+
+    const mms = lrcHash ? await readCacheEntry(paths.cacheDir, trackId, lrcHash, 'mms_300m') : null;
+    const hyb = lrcHash
+      ? await readCacheEntry(paths.cacheDir, trackId, lrcHash, 'whisper_v3_hybrid')
+      : null;
+
+    const mmsSrc = mms ? resolveAlignmentAudioSource(mms) : 'none';
+    const hybSrc = hyb ? resolveAlignmentAudioSource(hyb) : 'none';
+    const activeEngine: AlignmentEngineId =
+      opts?.preferredEngine === 'whisper_v3_hybrid' && hyb
+        ? 'whisper_v3_hybrid'
+        : mms
+          ? 'mms_300m'
+          : hyb
+            ? 'whisper_v3_hybrid'
+            : opts?.preferredEngine ?? 'mms_300m';
+
+    return {
+      trackId,
+      activeEngine,
+      hasBoth: Boolean(mms && hyb),
+      entries: {
+        ...(mms ? { mms_300m: mms } : {}),
+        ...(hyb ? { whisper_v3_hybrid: hyb } : {}),
+      },
+      provenanceByEngine: {
+        mms_300m: mmsSrc,
+        whisper_v3_hybrid: hybSrc,
+      },
+      canUpgradeByEngine: {
+        mms_300m: hasRawVocalStem && (mmsSrc === 'full_mix' || mmsSrc === 'unknown'),
+        whisper_v3_hybrid: hasRawVocalStem && (hybSrc === 'full_mix' || hybSrc === 'unknown'),
+      },
+      hasRawVocalStem,
+    };
   }
 
   /**
@@ -440,7 +653,12 @@ export class LyricSyncService {
     try {
       const files = await fsp.readdir(paths.cacheDir);
       for (const name of files) {
-        if (!name.endsWith('.json') || name.endsWith('.prev.json') || name.startsWith('.')) {
+        if (
+          !name.endsWith('.json') ||
+          name.endsWith('.prev.json') ||
+          name.endsWith('.whisper_v3_hybrid.json') ||
+          name.startsWith('.')
+        ) {
           continue;
         }
         try {
@@ -962,9 +1180,11 @@ export class LyricSyncService {
   private async ensureWorker(
     paths: WordSyncPaths,
     modelId: string,
-    devicePref: 'auto' | 'rocm' | 'cpu'
+    devicePref: 'auto' | 'rocm' | 'cpu',
+    engineId: AlignmentEngineId = 'mms_300m',
+    language: HybridLanguagePref = 'en'
   ): Promise<ChildProcess> {
-    const key = `${paths.venvPython}|${modelId}|${devicePref}`;
+    const key = `${paths.venvPython}|${engineId}|${modelId}|${devicePref}|${language}`;
     if (this.worker && this.worker.exitCode === null && !this.worker.killed && this.workerKey === key) {
       return this.worker;
     }
@@ -988,7 +1208,10 @@ export class LyricSyncService {
       workerEnv.PYTORCH_HIP_ALLOC_CONF = 'expandable_segments:True';
     }
 
-    const pyArgs = ['-u', scriptPath, '--model-dir', modelDir, '--device', devicePref, '--serve'];
+    const pyArgs =
+      engineId === 'whisper_v3_hybrid'
+        ? ['-u', scriptPath, '--engine', 'whisper_v3_hybrid', '--language', language, '--device', devicePref, '--serve']
+        : ['-u', scriptPath, '--model-dir', modelDir, '--device', devicePref, '--serve'];
     let proc: ChildProcess;
 
     if (this.customSpawner) {
@@ -1069,8 +1292,11 @@ export class LyricSyncService {
     }
   ): Promise<AlignTrackResult> {
     const paths = opts?.pathsOverride ?? getWordSyncPaths();
-    const modelId = lyricSyncInstaller.getActiveModelId();
-    const spec = getModelSpecById(modelId);
+    const engineId: AlignmentEngineId = req.engineId ?? 'mms_300m';
+    const language: HybridLanguagePref = req.language ?? 'en';
+    const modelId =
+      engineId === 'whisper_v3_hybrid' ? 'whisper-v3-hybrid' : lyricSyncInstaller.getActiveModelId();
+    const spec = engineId === 'mms_300m' ? getModelSpecById(modelId) : null;
     const mode: LyricSyncMode = req.mode ?? 'balanced';
     const idleSec: 0 | 90 | 300 = req.idleVramUnloadSec ?? 90;
 
@@ -1122,12 +1348,14 @@ export class LyricSyncService {
         audioSource = 'bandpass_mix';
       }
 
-      try {
-        const vocabPath = path.join(paths.modelsDir, modelId, 'vocab.json');
-        const rawVocab = await fsp.readFile(vocabPath, 'utf8');
-        vocabJson = JSON.parse(rawVocab) as Record<string, number>;
-      } catch {
-        vocabJson = null;
+      if (engineId === 'mms_300m') {
+        try {
+          const vocabPath = path.join(paths.modelsDir, modelId, 'vocab.json');
+          const rawVocab = await fsp.readFile(vocabPath, 'utf8');
+          vocabJson = JSON.parse(rawVocab) as Record<string, number>;
+        } catch {
+          vocabJson = null;
+        }
       }
     }
 
@@ -1137,21 +1365,26 @@ export class LyricSyncService {
     }
 
     const lrcHash = computeBaseLrcHash(parsed.lines);
+    const lrcFingerprint = computeLrcFingerprint(parsed.lines);
     const resolvedModelId = spec?.id ?? modelId;
     const incomingProv = mapLyricAudioSourceToProvenance(audioSource);
-    const flightKey = buildAlignmentCacheKey({
+    const flightKey = `${engineId}|${buildAlignmentCacheKey({
       trackId: track.id,
       audioSource,
       modelId: resolvedModelId,
       alignmentMode: mode,
       lrcHash,
-    });
+    })}`;
 
-    const existingCached = await readCacheEntry(paths.cacheDir, track.id, lrcHash);
+    const existingCached = await readCacheEntry(paths.cacheDir, track.id, lrcHash, engineId);
     const existingSource = resolveAlignmentAudioSource(existingCached);
 
     if (!req.force) {
-      if (existingCached && existingCached.modelId === resolvedModelId && existingCached.mode === mode) {
+      if (
+        existingCached &&
+        existingCached.mode === mode &&
+        (engineId === 'whisper_v3_hybrid' || existingCached.modelId === resolvedModelId)
+      ) {
         const canUpgrade =
           hasRawVocals && (existingSource === 'full_mix' || existingSource === 'unknown');
         return {
@@ -1164,7 +1397,7 @@ export class LyricSyncService {
       }
     }
 
-    // Downgrade guard: never silently overwrite an existing Raw Vocals alignment with Full Mix.
+    // Per-engine downgrade guard: never silently overwrite an existing Raw Vocals alignment with Full Mix.
     if (
       existingCached &&
       existingSource === 'raw_vocals' &&
@@ -1316,7 +1549,7 @@ export class LyricSyncService {
 
         const devicePref =
           envStatus?.backend === 'rocm' ? 'rocm' : envStatus?.backend === 'cpu' ? 'cpu' : 'auto';
-        const proc = await this.ensureWorker(paths, resolvedModelId, devicePref);
+        const proc = await this.ensureWorker(paths, resolvedModelId, devicePref, engineId, language);
 
         const finalResult = await new Promise<AlignTrackResult>((resolve) => {
           const sendCmd = () => {
@@ -1330,6 +1563,7 @@ export class LyricSyncService {
               audioPath,
               audioSource,
               mode,
+              language,
               priorityMs:
                 typeof req.priorityMs === 'number' ? Math.max(0, Math.round(req.priorityMs)) : 0,
               lines: preparedLines,
@@ -1440,6 +1674,9 @@ export class LyricSyncService {
                 alignmentAudioSource: prov.alignmentAudioSource,
                 alignmentAudioDetail: prov.alignmentAudioDetail,
                 scoringVersion: LYRIC_SYNC_SCORING_VERSION,
+                alignmentEngine: engineId,
+                stageCounts: diag.stageCounts,
+                lrcFingerprint,
                 avgWordConfidence: diag.avgWordConfidence,
                 reliableWordRatio: diag.reliableWordRatio,
               };

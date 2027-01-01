@@ -17,6 +17,13 @@ export const DEFAULT_WORD_SYNC_MODEL_ID = 'mms-300m-1130-forced-aligner';
 
 export type LyricSyncMode = 'fast' | 'balanced' | 'precision';
 export type LyricSyncDefaultMode = 'standard' | 'ai';
+export type AlignmentEngineId = 'mms_300m' | 'whisper_v3_hybrid';
+export type AlignmentStage =
+  | 'ctc_mms'
+  | 'whisper_ctc_refined'
+  | 'whisper_dtw'
+  | 'fallback_linear';
+export type HybridLanguagePref = 'en' | 'auto';
 export type LyricAudioSource = 'vocals_dry' | 'vocals' | 'bandpass_mix';
 export type AlignmentAudioSource = 'raw_vocals' | 'full_mix' | 'unknown';
 export type AlignmentAudioDetail =
@@ -26,13 +33,24 @@ export type AlignmentAudioDetail =
   | 'unknown';
 export const LYRIC_SYNC_SCORING_VERSION = 'ctc-mean-v1';
 export const RELIABLE_WORD_CONF_THRESHOLD = 0.35;
-export type AlignedLineSource = 'aligned' | 'fallback_linear' | 'skipped_nonvocal';
+export type AlignedLineSource =
+  | 'aligned'
+  | 'aligned_whisper'
+  | 'fallback_linear'
+  | 'skipped_nonvocal';
 export type AlignedLineWarning =
   | 'low_confidence'
   | 'compressed_words'
   | 'adlib_tail'
   | 'anchor_drift'
   | 'token_overflow';
+
+export interface AlignmentStageCounts {
+  ctcMms?: number;
+  whisperCtcRefined?: number;
+  whisperDtw?: number;
+  fallbackLinear?: number;
+}
 
 // 'balanced' = Aligner Babysitter ON.
 // 'raw'      = Unfiltered CTC chaos, straight from the tap (for A/B debugging).
@@ -62,6 +80,8 @@ export interface AlignedWord {
   rawStartMs?: number;
   rawEndMs?: number;
   timingFlags?: TimingAnomalyFlag[];
+  whisperProb?: number;
+  alignmentStage?: AlignmentStage;
 }
 
 export interface AlignedLine {
@@ -79,11 +99,13 @@ export interface AlignedLine {
   timingFlags?: TimingAnomalyFlag[];
   repaired?: boolean;
   alignmentSource?: LyricAudioSource;
+  alignmentStage?: AlignmentStage;
 }
 
 /**
  * Compact sidecar cache entry stored at:
  * `${XDG_CACHE_HOME:-$HOME/.cache}/999-vault/lyric-sync/<safeTrackId>-<lrcHash12>.json`
+ * (or `.whisper_v3_hybrid.json` for the 2-stage hybrid engine).
  *
  * NOTE: `rmsDb[]` is NEVER persisted in this JSON structure.
  */
@@ -107,6 +129,10 @@ export interface LyricSyncCacheEntry {
   scoringVersion?: string;
   avgWordConfidence?: number;
   reliableWordRatio?: number;
+  /** Optional dual-engine metadata; legacy entries without this resolve to 'mms_300m'. */
+  alignmentEngine?: AlignmentEngineId;
+  stageCounts?: AlignmentStageCounts;
+  lrcFingerprint?: string;
 }
 
 export interface AiWordSyncSettings {
@@ -118,6 +144,8 @@ export interface AiWordSyncSettings {
   preCacheNextTrack: boolean;
   activeModelId: string;
   preferRawVocals: boolean;
+  defaultAlignmentEngine: AlignmentEngineId;
+  hybridLanguage: HybridLanguagePref;
 }
 
 export const DEFAULT_AI_WORD_SYNC_SETTINGS: AiWordSyncSettings = {
@@ -129,6 +157,8 @@ export const DEFAULT_AI_WORD_SYNC_SETTINGS: AiWordSyncSettings = {
   preCacheNextTrack: false,
   activeModelId: DEFAULT_WORD_SYNC_MODEL_ID,
   preferRawVocals: true,
+  defaultAlignmentEngine: 'mms_300m',
+  hybridLanguage: 'en',
 };
 
 export interface WordSyncModelFileSpec {
@@ -342,6 +372,10 @@ export function sanitizeAiWordSyncSettings(raw: unknown): AiWordSyncSettings {
       : DEFAULT_WORD_SYNC_MODEL_ID;
 
   const preferRawVocals = obj.preferRawVocals !== false;
+  const defaultAlignmentEngine: AlignmentEngineId =
+    obj.defaultAlignmentEngine === 'whisper_v3_hybrid' ? 'whisper_v3_hybrid' : 'mms_300m';
+  const hybridLanguage: HybridLanguagePref =
+    obj.hybridLanguage === 'auto' ? 'auto' : 'en';
 
   return {
     defaultSyncMode,
@@ -352,6 +386,8 @@ export function sanitizeAiWordSyncSettings(raw: unknown): AiWordSyncSettings {
     preCacheNextTrack,
     activeModelId,
     preferRawVocals,
+    defaultAlignmentEngine,
+    hybridLanguage,
   };
 }
 
@@ -495,9 +531,16 @@ export function computeBaseLrcHash(lines: ReadonlyArray<{ text: string }>): stri
   return sha256HexSync(payload).slice(0, 12);
 }
 
-export function buildLyricSyncCacheFilename(trackId: string, lrcHash: string): string {
+export function buildLyricSyncCacheFilename(
+  trackId: string,
+  lrcHash: string,
+  engineId?: AlignmentEngineId | null
+): string {
   const safeId = sanitizeSafeTrackId(trackId);
   const safeHash = String(lrcHash || '').replace(/[^a-f0-9]/gi, '').toLowerCase().slice(0, 12) || '000000000000';
+  if (engineId === 'whisper_v3_hybrid') {
+    return `${safeId}-${safeHash}.whisper_v3_hybrid.json`;
+  }
   return `${safeId}-${safeHash}.json`;
 }
 
@@ -513,7 +556,78 @@ export function buildAlignmentCacheKey(parts: TrackAlignmentKeyParts): string {
 export function formatWordSyncModelShortName(modelId?: string | null): string {
   if (!modelId) return 'MMS-300M';
   if (modelId.toLowerCase().includes('mms-300m')) return 'MMS-300M';
+  if (modelId.toLowerCase().includes('whisper')) return 'Whisper v3 Hybrid';
   return modelId.length > 18 ? `${modelId.slice(0, 16)}…` : modelId;
+}
+
+export function isAlignedLineSource(source?: AlignedLineSource | null): boolean {
+  return source === 'aligned' || source === 'aligned_whisper';
+}
+
+export function resolveAlignmentEngine(
+  entry?: Pick<LyricSyncCacheEntry, 'alignmentEngine' | 'modelId'> | null
+): AlignmentEngineId {
+  if (entry?.alignmentEngine === 'whisper_v3_hybrid') return 'whisper_v3_hybrid';
+  if (entry?.alignmentEngine === 'mms_300m') return 'mms_300m';
+  if (entry?.modelId && entry.modelId.toLowerCase().includes('whisper')) {
+    return 'whisper_v3_hybrid';
+  }
+  return 'mms_300m';
+}
+
+export function formatAlignmentEngineLabel(engineId?: AlignmentEngineId | null): string {
+  return engineId === 'whisper_v3_hybrid' ? 'Whisper v3 Hybrid' : 'MMS-300M';
+}
+
+export function formatAlignmentEngineShortTag(engineId?: AlignmentEngineId | null): 'MMS' | 'HYB' {
+  return engineId === 'whisper_v3_hybrid' ? 'HYB' : 'MMS';
+}
+
+export interface HybridEngineCapability {
+  engineId: 'whisper_v3_hybrid';
+  available: boolean;
+  packagesReady: boolean;
+  missingPackages: string[];
+  modules: Record<string, boolean>;
+  whisperModel: string;
+  whisperModelCached: boolean;
+  whisperApproxBytes: number;
+  wav2vec2Model: string;
+  wav2vec2ModelCached: boolean;
+  wav2vec2ApproxBytes: number;
+  modelsReady: boolean;
+  ready: boolean;
+  rocmSafeInstallCommand: string;
+}
+
+export interface EngineAvailabilityReport {
+  checkedAt: number;
+  mms_300m: {
+    engineId: 'mms_300m';
+    available: boolean;
+    ready: boolean;
+  };
+  whisper_v3_hybrid: HybridEngineCapability;
+  error?: string;
+}
+
+export interface TrackEngineEntriesResult {
+  trackId: string;
+  activeEngine: AlignmentEngineId;
+  hasBoth: boolean;
+  entries: {
+    mms_300m?: LyricSyncCacheEntry;
+    whisper_v3_hybrid?: LyricSyncCacheEntry;
+  };
+  provenanceByEngine: {
+    mms_300m: AlignmentAudioSource | 'none';
+    whisper_v3_hybrid: AlignmentAudioSource | 'none';
+  };
+  canUpgradeByEngine: {
+    mms_300m: boolean;
+    whisper_v3_hybrid: boolean;
+  };
+  hasRawVocalStem: boolean;
 }
 
 export function mapLyricAudioSourceToProvenance(
@@ -568,6 +682,7 @@ export interface AlignmentDiagnosticsStats {
   avgConfidence: number;
   avgWordConfidence: number;
   reliableWordRatio: number;
+  stageCounts: AlignmentStageCounts;
 }
 
 /**
@@ -575,9 +690,9 @@ export interface AlignmentDiagnosticsStats {
  * Excludes `isPunctuation` and `isAdlib` tokens so trailing `(Oh)` breaths never skew reliability.
  */
 export function computeAlignmentDiagnostics(
-  lines: ReadonlyArray<Pick<AlignedLine, 'source' | 'confidence' | 'words'>>
+  lines: ReadonlyArray<Pick<AlignedLine, 'source' | 'confidence' | 'words' | 'alignmentStage'>>
 ): AlignmentDiagnosticsStats {
-  const alignedLines = lines.filter((l) => l.source === 'aligned');
+  const alignedLines = lines.filter((l) => isAlignedLineSource(l.source));
   const fallbackLineCount = lines.filter((l) => l.source === 'fallback_linear').length;
   const skippedLineCount = lines.filter((l) => l.source === 'skipped_nonvocal').length;
 
@@ -593,6 +708,18 @@ export function computeAlignmentDiagnostics(
   let wordCount = 0;
   let wordConfSum = 0;
   let reliableCount = 0;
+  let ctcMms = 0;
+  let whisperCtcRefined = 0;
+  let whisperDtw = 0;
+  let fallbackLinear = 0;
+
+  for (const ln of lines) {
+    if (ln.source === 'fallback_linear') fallbackLinear += 1;
+    else if (ln.alignmentStage === 'whisper_ctc_refined') whisperCtcRefined += 1;
+    else if (ln.alignmentStage === 'whisper_dtw' || ln.source === 'aligned_whisper') whisperDtw += 1;
+    else if (ln.source === 'aligned') ctcMms += 1;
+  }
+
   for (const ln of alignedLines) {
     for (const w of ln.words ?? []) {
       if (w.isPunctuation || w.isAdlib) continue;
@@ -612,6 +739,12 @@ export function computeAlignmentDiagnostics(
     avgConfidence,
     avgWordConfidence: wordCount > 0 ? Math.round((wordConfSum / wordCount) * 1000) / 1000 : 0,
     reliableWordRatio: wordCount > 0 ? Math.round((reliableCount / wordCount) * 1000) / 1000 : 0,
+    stageCounts: {
+      ctcMms,
+      whisperCtcRefined,
+      whisperDtw,
+      fallbackLinear,
+    },
   };
 }
 
@@ -672,7 +805,12 @@ export interface KaraokeSyncDisplayInput {
     Partial<
       Pick<
         LyricSyncCacheEntry,
-        'alignmentAudioSource' | 'avgWordConfidence' | 'reliableWordRatio' | 'fallbackLineCount'
+        | 'alignmentAudioSource'
+        | 'avgWordConfidence'
+        | 'reliableWordRatio'
+        | 'fallbackLineCount'
+        | 'alignmentEngine'
+        | 'stageCounts'
       >
     >) | null;
   trackState?: TrackAlignmentState | null;
@@ -688,6 +826,7 @@ export interface KaraokeSyncDisplayStatus {
   pillTone: 'active' | 'working' | 'queued' | 'fallback' | 'off';
   sourceBadge: 'RAW' | 'Mix' | '?' | null;
   sourceTone: 'raw' | 'mix' | 'unknown' | null;
+  engineBadge: 'MMS' | 'HYB' | null;
   tooltip: string;
   showRetry: boolean;
   isSpinning: boolean;
@@ -741,6 +880,7 @@ export function resolveKaraokeSyncDisplayStatus(
       pillTone: 'off',
       sourceBadge: null,
       sourceTone: null,
+      engineBadge: null,
       tooltip: 'Standard LRC timing active. Switch to AI Word for local CTC word alignment.',
       showRetry: false,
       isSpinning: false,
@@ -748,6 +888,9 @@ export function resolveKaraokeSyncDisplayStatus(
   }
 
   if (aiActive) {
+    const engineId = resolveAlignmentEngine(cacheEntry);
+    const engineBadge = formatAlignmentEngineShortTag(engineId);
+    const engineLabel = formatAlignmentEngineLabel(engineId);
     const modelShort = formatWordSyncModelShortName(cacheEntry?.modelId ?? trackState?.modelId);
     const modeLabel = formatAlignmentModeLabel(cacheEntry?.mode ?? trackState?.mode);
     const provSource: AlignmentAudioSource = cacheEntry
@@ -759,12 +902,12 @@ export function resolveKaraokeSyncDisplayStatus(
     const sourceLabel = formatAlignmentSourceLabel(provSource);
     const sourceTone: 'raw' | 'mix' | 'unknown' =
       provSource === 'raw_vocals' ? 'raw' : provSource === 'full_mix' ? 'mix' : 'unknown';
-    const detail = `${modelShort} • ${modeLabel} • ${sourceLabel}`;
+    const detail = `${engineLabel} • ${modeLabel} • ${sourceLabel}`;
     const isCached = aiFromCache || trackState?.status === 'cached';
     const isStillStreaming = trackState?.status === 'aligning';
     const confParts: string[] = [];
     if (cacheEntry && Number.isFinite(cacheEntry.avgConfidence) && cacheEntry.avgConfidence > 0) {
-      confParts.push(`Avg CTC prob: ${Math.round(cacheEntry.avgConfidence * 100)}%`);
+      confParts.push(`Avg prob: ${Math.round(cacheEntry.avgConfidence * 100)}%`);
     }
     if (
       cacheEntry &&
@@ -780,9 +923,15 @@ export function resolveKaraokeSyncDisplayStatus(
     ) {
       confParts.push(`Fallback lines: ${cacheEntry.fallbackLineCount}`);
     }
+    if (engineId === 'whisper_v3_hybrid' && cacheEntry?.stageCounts) {
+      const sc = cacheEntry.stageCounts;
+      confParts.push(
+        `Stages: ${sc.whisperCtcRefined ?? 0} CTC / ${sc.whisperDtw ?? 0} Whisper / ${sc.fallbackLinear ?? 0} fallback`
+      );
+    }
     const diagLine =
       confParts.length > 0
-        ? `\n${confParts.join(' · ')}\n(CTC confidence is raw acoustic probability, not human sync %.)`
+        ? `\n${confParts.join(' · ')}\n(Native probability is raw acoustic probability, not human sync %.)`
         : '';
 
     return {
@@ -790,15 +939,14 @@ export function resolveKaraokeSyncDisplayStatus(
       headerDetail: detail,
       pillLabel: isStillStreaming
         ? `Aligning… ${Math.max(1, Math.min(99, Math.round(trackState?.percent ?? 0)))}%`
-        : isCached
-          ? `AI · ${sourceBadge}`
-          : `AI · ${sourceBadge}`,
+        : `AI · ${engineBadge} · ${sourceBadge}`,
       pillTone: isStillStreaming ? 'working' : 'active',
       sourceBadge,
       sourceTone,
+      engineBadge,
       tooltip: isStillStreaming
         ? `AI Word-Sync active (streaming remaining windows) — ${detail}`
-        : `AI Word-Sync (${isCached ? 'Cached' : 'Live'}) — Source: ${sourceLabel} · ${modelShort} • ${modeLabel}${diagLine}`,
+        : `AI Word-Sync (${isCached ? 'Cached' : 'Live'}) — ${engineLabel} (${modelShort}) · Source: ${sourceLabel} • ${modeLabel}${diagLine}`,
       showRetry: false,
       isSpinning: isStillStreaming,
     };
@@ -813,6 +961,7 @@ export function resolveKaraokeSyncDisplayStatus(
       pillTone: 'working',
       sourceBadge: null,
       sourceTone: null,
+      engineBadge: null,
       tooltip: trackState?.stageLabel || 'Running local AI forced word alignment…',
       showRetry: false,
       isSpinning: true,
@@ -835,6 +984,7 @@ export function resolveKaraokeSyncDisplayStatus(
       pillTone: 'queued',
       sourceBadge: null,
       sourceTone: null,
+      engineBadge: null,
       tooltip: waitingGpu
         ? `Queued — will start automatically once ${formatGpuOwnerLabel(gpuOwner)} finishes.`
         : 'Queued for local AI Word-Sync alignment.',
@@ -852,6 +1002,7 @@ export function resolveKaraokeSyncDisplayStatus(
       pillTone: 'fallback',
       sourceBadge: null,
       sourceTone: null,
+      engineBadge: null,
       tooltip: `AI Word-Sync failed: ${errReason} Click Retry to try again.`,
       showRetry: hasSyncedLyrics && engineReady,
       isSpinning: false,
@@ -873,6 +1024,7 @@ export function resolveKaraokeSyncDisplayStatus(
       pillTone: 'fallback',
       sourceBadge: null,
       sourceTone: null,
+      engineBadge: null,
       tooltip: reason,
       showRetry: hasSyncedLyrics && engineReady,
       isSpinning: false,
@@ -886,6 +1038,7 @@ export function resolveKaraokeSyncDisplayStatus(
     pillTone: 'working',
     sourceBadge: null,
     sourceTone: null,
+    engineBadge: null,
     tooltip: 'Preparing local AI Word-Sync alignment…',
     showRetry: false,
     isSpinning: true,

@@ -10,8 +10,10 @@
 import { isNonVocalOrSectionLine, tokenizeLinePreservingAll } from './lyricAlignNormalize.js';
 import type {
   AlignedLine,
+  AlignedLineSource,
   AlignedLineWarning,
   AlignedWord,
+  AlignmentStage,
   LyricAudioSource,
 } from './lyricSyncTypes.js';
 
@@ -21,6 +23,7 @@ export interface RawPythonWordSpan {
   startMs: number;
   endMs: number;
   confidence: number;
+  whisperProb?: number;
 }
 
 export interface RawPythonLineResult {
@@ -29,6 +32,8 @@ export interface RawPythonLineResult {
   endMs: number;
   words: RawPythonWordSpan[];
   overflow?: boolean;
+  alignmentStage?: AlignmentStage;
+  lineSource?: AlignedLineSource;
 }
 
 export interface RawWindowPayload {
@@ -489,11 +494,12 @@ export function postprocessAlignedWindow(
       evalIndices.length >= 3 ? rawMainCompressedCount / evalIndices.length : rawCompressedCount / Math.max(1, nonPunctIndices.length);
     let fallbackWarning: AlignedLineWarning | null = null;
 
-    if (meanMainConf < LOW_CONFIDENCE_THRESHOLD) {
+    const isWhisperDtwFallback = rawLine.lineSource === 'aligned_whisper';
+    if (!isWhisperDtwFallback && meanMainConf < LOW_CONFIDENCE_THRESHOLD) {
       fallbackWarning = 'low_confidence';
     } else if (anchorDriftMs > ANCHOR_DRIFT_LIMIT_MS) {
       fallbackWarning = 'anchor_drift';
-    } else if (evalIndices.length >= 3 && compressedRatio > 0.5) {
+    } else if (!isWhisperDtwFallback && evalIndices.length >= 3 && compressedRatio > 0.5) {
       fallbackWarning = 'compressed_words';
     }
 
@@ -514,6 +520,9 @@ export function postprocessAlignedWindow(
     }
 
     const lastAnyEnd = words[nonPunctIndices[nonPunctIndices.length - 1]!]!.endMs;
+    const preservedSource =
+      rawLine.lineSource === 'aligned_whisper' ? 'aligned_whisper' : 'aligned';
+    const stageTag = rawLine.alignmentStage;
     out.push({
       lineIndex: base.index,
       lrcStartMs: Math.round(base.startMs),
@@ -521,8 +530,14 @@ export function postprocessAlignedWindow(
       endMs: Math.max(speechEndMs, lastAnyEnd),
       speechEndMs: Math.max(alignedStartMs, speechEndMs),
       confidence: roundedConf,
-      source: 'aligned',
-      words,
+      source: preservedSource,
+      ...(stageTag ? { alignmentStage: stageTag } : {}),
+      words: words.map((w, idx) => {
+        const rw = rawByIdx.get(idx);
+        return typeof rw?.whisperProb === 'number'
+          ? { ...w, whisperProb: rw.whisperProb }
+          : w;
+      }),
       ...(hasAdlibTail ? { warning: 'adlib_tail' as const } : {}),
     });
   }
