@@ -33,9 +33,9 @@
 │       └── clean-vocals-processor.js # Allocation-free AudioWorkletProcessor (hysteretic expander + split-band de-esser)
 ├── python/                           # Optional offline AI Word-Sync worker (MMS-300M CTC + Whisper v3 Hybrid aligners)
 │   ├── word_aligner.py               # Stdlib-safe CTC Viterbi aligner + --engine / --language / --check-engines / --serve JSONL loop
-│   ├── hybrid_aligner.py             # Opt-in 2-stage Whisper large-v3 (stable-ts) + wav2vec2-large CTC refinement with sequential VRAM unload
+│   ├── hybrid_aligner.py             # Opt-in 2-stage Whisper large-v3 (stable-ts 2.19.1 align_whisper_chunk) + wav2vec2-large CTC refinement, FP16→FP32 fallback, traceback/VRAM cleanup & online-env PyTorch-only download
 │   ├── test_word_aligner.py          # Python unit tests for normalizer, windows, Viterbi, EOF watchdog
-│   └── test_hybrid_aligner.py        # Pure-Python unit tests for hybrid chunking, span sanitization, CTC acceptance gate & stage tags
+│   └── test_hybrid_aligner.py        # Pure-Python unit tests for hybrid chunking, align_whisper_chunk, FP16 fallback, cleanup order, download env/ignore_patterns & offline-env argv rule
 ├── scripts/
 │   ├── build-electron.mjs            # esbuild bundler for dist-electron/main.mjs & preload.cjs
 │   ├── generate-icon.mjs             # Procedural PNG/SVG app icon generator

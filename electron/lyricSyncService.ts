@@ -519,13 +519,43 @@ export class LyricSyncService {
     const pyBin = fs.existsSync(paths.venvPython) ? paths.venvPython : 'python3';
     this.availabilityCache = null;
 
+    const dlArgs = ['-u', scriptPath, '--download-hybrid-models'];
+    const dlEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      PYTHONUNBUFFERED: '1',
+      PYTHONUTF8: '1',
+      HF_HUB_OFFLINE: '0',
+      TRANSFORMERS_OFFLINE: '0',
+      HF_HUB_DISABLE_TELEMETRY: '1',
+      DO_NOT_TRACK: '1',
+    };
+
     return new Promise((resolve) => {
-      const proc = spawn(pyBin, ['-u', scriptPath, '--download-hybrid-models'], {
-        shell: false,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
+      const proc = this.customSpawner
+        ? this.customSpawner(dlArgs, dlEnv)
+        : spawn(pyBin, dlArgs, {
+            shell: false,
+            env: dlEnv,
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
       let buf = '';
       let lastErr = '';
+      let sawDownloadOk = false;
+      let settled = false;
+      const finishError = (message: string) => {
+        if (settled) return;
+        settled = true;
+        this.availabilityCache = null;
+        onProgress?.({
+          kind: 'download',
+          status: 'error',
+          percent: 0,
+          stageLabel: 'Hybrid model download failed',
+          error: message,
+        });
+        resolve({ ok: false, error: message });
+      };
+
       proc.stdout?.on('data', (chunk: Buffer) => {
         buf += chunk.toString('utf8');
         const lines = buf.split(/\r?\n/);
@@ -541,6 +571,8 @@ export class LyricSyncService {
                 percent: msg.percent ?? 0,
                 stageLabel: msg.stageLabel ?? 'Downloading hybrid models…',
               });
+            } else if (msg.type === 'download_ok') {
+              sawDownloadOk = true;
             } else if (msg.type === 'error' && msg.error) {
               lastErr = msg.error;
             }
@@ -554,8 +586,10 @@ export class LyricSyncService {
         if (s) lastErr = s;
       });
       proc.once('close', (code) => {
+        if (settled) return;
         this.availabilityCache = null;
-        if (code === 0) {
+        if (code === 0 && sawDownloadOk) {
+          settled = true;
           onProgress?.({
             kind: 'download',
             status: 'ready',
@@ -564,11 +598,16 @@ export class LyricSyncService {
           });
           resolve({ ok: true });
         } else {
-          resolve({ ok: false, error: lastErr || `Download exited with code ${code}` });
+          const msg =
+            lastErr ||
+            (code === 0
+              ? 'Download worker exited before reporting completion.'
+              : `Download exited with code ${code}`);
+          finishError(msg);
         }
       });
       proc.once('error', (err) => {
-        resolve({ ok: false, error: err.message });
+        finishError(err.message);
       });
     });
   }
@@ -1527,6 +1566,7 @@ export class LyricSyncService {
       }
 
       const mergedByIdx = new Map<number, AlignedLine>();
+      const finalResultRef = { ok: false };
       const trackDurationMs = Math.max(
         Math.round((track.duration || 0) * 1000),
         parsed.lines[parsed.lines.length - 1]!.endMs
@@ -1691,6 +1731,7 @@ export class LyricSyncService {
             sendCmd();
           }
         });
+        finalResultRef.ok = Boolean(finalResult.ok);
 
         if (finalResult.ok && finalResult.entry) {
           await writeCacheEntryAtomic(paths.cacheDir, finalResult.entry);
@@ -1714,7 +1755,12 @@ export class LyricSyncService {
         }
         this.activeListener = null;
         releaseGpuLock('word-sync', lockToken);
-        if (!req._suppressIdleUnload && !this.batchRunning) {
+        if (engineId === 'whisper_v3_hybrid') {
+          const runFailed = !finalResultRef.ok;
+          if (runFailed || (!req._suppressIdleUnload && !this.batchRunning)) {
+            this.unloadWorker();
+          }
+        } else if (!req._suppressIdleUnload && !this.batchRunning) {
           this.scheduleIdleUnload(idleSec);
         }
       }

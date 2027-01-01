@@ -37,8 +37,10 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 # =========================================================================
 
 # Force strictly offline, telemetry-free HuggingFace / Transformers operation
-os.environ.setdefault("HF_HUB_OFFLINE", "1")
-os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+# except during the explicit opt-in `--download-hybrid-models` CLI run.
+if "--download-hybrid-models" not in sys.argv:
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 os.environ.setdefault("DO_NOT_TRACK", "1")
 os.environ.setdefault("PYTHONUNBUFFERED", "1")

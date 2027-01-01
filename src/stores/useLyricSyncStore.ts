@@ -492,9 +492,36 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
         stageLabel: 'Starting Whisper v3 Hybrid model download…',
       },
     });
-    const res = await vaultApi.lyricsSync.installHybridModels();
-    await get().refreshEngineAvailability(true);
-    return res;
+    try {
+      const res = await vaultApi.lyricsSync.installHybridModels();
+      if (!res.ok) {
+        const errMsg = res.error || 'Hybrid model download failed.';
+        set({
+          setupProgress: {
+            kind: 'download',
+            status: 'error',
+            percent: 0,
+            stageLabel: 'Hybrid model download failed',
+            error: errMsg,
+          },
+        });
+      }
+      await get().refreshEngineAvailability(true);
+      return res;
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      set({
+        setupProgress: {
+          kind: 'download',
+          status: 'error',
+          percent: 0,
+          stageLabel: 'Hybrid model download failed',
+          error: errMsg,
+        },
+      });
+      await get().refreshEngineAvailability(true);
+      return { ok: false, error: errMsg };
+    }
   },
 
   loadTrackEngines: async (trackId, lrcHash) => {

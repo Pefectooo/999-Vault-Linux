@@ -142,6 +142,257 @@ class TestHybridAlignerHelpers(unittest.TestCase):
         self.assertEqual(merged_fb["alignmentStage"], "fallback_linear")
         self.assertEqual(merged_fb["lineSource"], "fallback_linear")
 
+    def test_align_whisper_chunk_never_passes_fp16_kwarg(self):
+        import contextlib
+
+        calls = []
+
+        class FakeWord:
+            def __init__(self, word, start, end, prob=0.9):
+                self.word = word
+                self.start = start
+                self.end = end
+                self.probability = prob
+
+        class FakeSeg:
+            def __init__(self, words):
+                self.words = words
+
+        class FakeRes:
+            def __init__(self, words):
+                self.segments = [FakeSeg(words)]
+
+        class FakeModel:
+            def align(self, audio, text, **kwargs):
+                calls.append(dict(kwargs))
+                if "fp16" in kwargs:
+                    raise TypeError("Alignment.align() got an unexpected keyword argument 'fp16'")
+                return FakeRes([FakeWord("hello", 0.1, 0.5)])
+
+        class FakeTorch:
+            float16 = "fp16"
+
+            def __init__(self):
+                self.autocast_calls = []
+
+            def autocast(self, **kwargs):
+                self.autocast_calls.append(kwargs)
+                return contextlib.nullcontext()
+
+        ft = FakeTorch()
+        res, fp16_active = hybrid_aligner.align_whisper_chunk(
+            FakeModel(), [0.0] * 160, "hello", "en", use_gpu=True, torch_mod=ft
+        )
+        self.assertIsNotNone(res)
+        self.assertTrue(fp16_active)
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("fp16", calls[0])
+        self.assertEqual(calls[0]["language"], "en")
+        self.assertEqual(ft.autocast_calls, [{"device_type": "cuda", "dtype": "fp16"}])
+
+    def test_align_whisper_chunk_falls_back_to_fp32_on_errors_and_nan(self):
+        import contextlib
+
+        class FakeWord:
+            def __init__(self, word, start, end):
+                self.word = word
+                self.start = start
+                self.end = end
+
+        class FakeSeg:
+            def __init__(self, words):
+                self.words = words
+
+        class FakeRes:
+            def __init__(self, words):
+                self.segments = [FakeSeg(words)]
+
+        class FakeTorch:
+            float16 = "fp16"
+
+            def __init__(self):
+                self.autocast_count = 0
+
+            def autocast(self, **kwargs):
+                self.autocast_count += 1
+                return contextlib.nullcontext()
+
+        for exc in (RuntimeError("hip error"), ValueError("dtype mismatch"), TypeError("bad arg")):
+            state = {"attempt": 0, "floated": False}
+            logs = []
+
+            class ErrorThenOkModel:
+                def float(self):
+                    state["floated"] = True
+                    return self
+
+                def align(self, audio, text, **kwargs):
+                    self.assert_no_fp16 = "fp16" not in kwargs
+                    state["attempt"] += 1
+                    if state["attempt"] == 1:
+                        raise exc
+                    return FakeRes([FakeWord("ok", 0.2, 0.6)])
+
+            ft = FakeTorch()
+            res, fp16_active = hybrid_aligner.align_whisper_chunk(
+                ErrorThenOkModel(), [0.0] * 160, "ok", "auto", use_gpu=True, torch_mod=ft, log_err_fn=logs.append
+            )
+            self.assertIsNotNone(res)
+            self.assertFalse(fp16_active)
+            self.assertTrue(state["floated"])
+            self.assertEqual(state["attempt"], 2)
+            self.assertEqual(ft.autocast_count, 1)
+            self.assertTrue(any("FP32" in m for m in logs))
+
+        # NaN timestamp in FP16 triggers FP32 retry
+        nan_state = {"attempt": 0, "floated": False}
+
+        class NanThenOkModel:
+            def float(self):
+                nan_state["floated"] = True
+                return self
+
+            def align(self, audio, text, **kwargs):
+                nan_state["attempt"] += 1
+                if nan_state["attempt"] == 1:
+                    return FakeRes([FakeWord("nan", math.nan, 0.4)])
+                return FakeRes([FakeWord("clean", 0.1, 0.4)])
+
+        ft_nan = FakeTorch()
+        res_nan, fp16_nan = hybrid_aligner.align_whisper_chunk(
+            NanThenOkModel(), [0.0] * 160, "clean", "en", use_gpu=True, torch_mod=ft_nan
+        )
+        self.assertIsNotNone(res_nan)
+        self.assertFalse(fp16_nan)
+        self.assertTrue(nan_state["floated"])
+        self.assertEqual(nan_state["attempt"], 2)
+        self.assertEqual(ft_nan.autocast_count, 1)
+
+    def test_release_gpu_memory_and_traceback_cleanup_order(self):
+        from unittest import mock
+
+        events = []
+
+        class FakeCuda:
+            def is_available(self):
+                return True
+
+            def synchronize(self):
+                events.append("sync")
+
+            def empty_cache(self):
+                events.append("empty_cache")
+
+            def ipc_collect(self):
+                events.append("ipc_collect")
+
+        class FakeTorch:
+            cuda = FakeCuda()
+
+        def fake_gc():
+            events.append("gc")
+            return 0
+
+        def fake_clear_frames(tb):
+            events.append("clear_frames")
+
+        try:
+            raise RuntimeError("boom")
+        except RuntimeError as err:
+            with mock.patch.object(hybrid_aligner.traceback, "clear_frames", side_effect=fake_clear_frames):
+                with mock.patch.object(hybrid_aligner.gc, "collect", side_effect=fake_gc):
+                    hybrid_aligner._clear_err_traceback(err)
+                    hybrid_aligner._release_gpu_memory(FakeTorch())
+
+        self.assertEqual(events, ["clear_frames", "gc", "gc", "sync", "empty_cache", "ipc_collect"])
+
+    def test_download_hybrid_models_forces_online_and_skips_flax_tf(self):
+        import types
+        from unittest import mock
+
+        captured = {}
+        emitted = []
+
+        fake_whisper = types.ModuleType("whisper")
+        fake_whisper._MODELS = {"large-v3": "https://example.invalid/large-v3.pt"}
+
+        def fake_whisper_dl(url, root, in_memory):
+            captured["whisper_offline_env"] = os.environ.get("HF_HUB_OFFLINE")
+            captured["whisper_url"] = url
+
+        fake_whisper._download = fake_whisper_dl
+
+        fake_hf = types.ModuleType("huggingface_hub")
+
+        def fake_snapshot_download(**kwargs):
+            captured["hf_offline_env"] = os.environ.get("HF_HUB_OFFLINE")
+            captured["tf_offline_env"] = os.environ.get("TRANSFORMERS_OFFLINE")
+            captured["snapshot_kwargs"] = kwargs
+
+        fake_hf.snapshot_download = fake_snapshot_download
+
+        fake_avail = {
+            "packagesReady": True,
+            "missingPackages": [],
+        }
+        with mock.patch.object(hybrid_aligner, "detect_hybrid_availability", return_value=fake_avail):
+            with mock.patch.dict(
+                sys.modules,
+                {"whisper": fake_whisper, "huggingface_hub": fake_hf},
+            ):
+                with mock.patch.dict(
+                    os.environ,
+                    {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"},
+                    clear=False,
+                ):
+                    rc = hybrid_aligner.download_hybrid_models(emitted.append)
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(captured["whisper_offline_env"], "0")
+        self.assertEqual(captured["hf_offline_env"], "0")
+        self.assertEqual(captured["tf_offline_env"], "0")
+        self.assertFalse(captured["snapshot_kwargs"]["local_files_only"])
+        self.assertEqual(
+            captured["snapshot_kwargs"]["ignore_patterns"],
+            ["*.h5", "*.msgpack", "tf_model*", "flax_model*"],
+        )
+        self.assertEqual(emitted[-1]["type"], "download_ok")
+
+    def test_word_aligner_offline_env_rule(self):
+        import subprocess
+
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "word_aligner.py")
+        base_env = {
+            k: v for k, v in os.environ.items() if k not in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
+        }
+        # Normal import defaults HF_HUB_OFFLINE=1
+        out_normal = subprocess.check_output(
+            [
+                sys.executable,
+                "-c",
+                "import sys, os; sys.path.insert(0, sys.argv[1]); sys.argv = ['word_aligner.py', '--check-engines']; "
+                "import word_aligner; print(os.environ.get('HF_HUB_OFFLINE',''), os.environ.get('TRANSFORMERS_OFFLINE',''))",
+                os.path.dirname(script),
+            ],
+            env=base_env,
+            text=True,
+        ).strip()
+        self.assertEqual(out_normal, "1 1")
+
+        # --download-hybrid-models does NOT force offline env at import time
+        out_dl = subprocess.check_output(
+            [
+                sys.executable,
+                "-c",
+                "import sys, os; sys.path.insert(0, sys.argv[1]); sys.argv = ['word_aligner.py', '--download-hybrid-models']; "
+                "import word_aligner; print(repr(os.environ.get('HF_HUB_OFFLINE')), repr(os.environ.get('TRANSFORMERS_OFFLINE')))",
+                os.path.dirname(script),
+            ],
+            env=base_env,
+            text=True,
+        ).strip()
+        self.assertEqual(out_dl, "None None")
+
 
 if __name__ == "__main__":
     unittest.main()

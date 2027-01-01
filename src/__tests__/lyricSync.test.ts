@@ -2270,4 +2270,171 @@ describe('Wave 8 — Dual-Engine Hybrid & A/B Comparison', () => {
   });
 });
 
+describe('Wave 8.1 — Hybrid Download Online Env, Error Reset & Worker Teardown', () => {
+  it('passes HF_HUB_OFFLINE=0 during downloadHybridModels and resets progress on premature exit', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), '999-vault-w81-dl-'));
+    try {
+      const svc = new LyricSyncService();
+      const capturedEnvs: NodeJS.ProcessEnv[] = [];
+      svc.setCustomSpawnerForTests((_args, env) => {
+        capturedEnvs.push({ ...env });
+        const ee = new EventEmitter() as unknown as ChildProcess;
+        const stdout = new PassThrough();
+        const stderr = new PassThrough();
+        const stdin = new PassThrough();
+        (ee as unknown as Record<string, unknown>).stdout = stdout;
+        (ee as unknown as Record<string, unknown>).stderr = stderr;
+        (ee as unknown as Record<string, unknown>).stdin = stdin;
+        (ee as unknown as Record<string, unknown>).pid = undefined;
+        (ee as unknown as Record<string, unknown>).exitCode = null;
+        (ee as unknown as Record<string, unknown>).killed = false;
+        (ee as unknown as Record<string, unknown>).kill = () => true;
+
+        setTimeout(() => {
+          stdout.write(JSON.stringify({ type: 'progress', percent: 55, stageLabel: 'Downloading...' }) + '\n');
+          stdout.end();
+          // Premature exit 0 WITHOUT download_ok must NOT look successful or hang at 55%
+          ee.emit('close', 0, null);
+        }, 10);
+        return ee;
+      });
+
+      const events: import('../audio/lyricSyncTypes').WordSyncProgressEvent[] = [];
+      const res = await svc.downloadHybridModels(
+        (ev) => events.push(ev),
+        {
+          configDir: tmp,
+          venvDir: path.join(tmp, 'venv'),
+          venvPython: path.join(tmp, 'venv/bin/python'),
+          modelsDir: path.join(tmp, 'models'),
+          cacheDir: path.join(tmp, 'cache'),
+          manifestPath: path.join(tmp, 'manifest.json'),
+          aiStemsVenvDir: path.join(tmp, 'ai-stems-venv'),
+        }
+      );
+
+      expect(capturedEnvs.length).toBe(1);
+      expect(capturedEnvs[0]!.HF_HUB_OFFLINE).toBe('0');
+      expect(capturedEnvs[0]!.TRANSFORMERS_OFFLINE).toBe('0');
+      expect(res.ok).toBe(false);
+      expect(res.error).toMatch(/before reporting completion/i);
+      const last = events[events.length - 1]!;
+      expect(last.status).toBe('error');
+      expect(last.percent).toBe(0);
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('tears down whisper_v3_hybrid worker immediately on error while keeping alignment spawn offline', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), '999-vault-w81-teardown-'));
+    try {
+      const audioPath = path.join(tmp, 'song.mp3');
+      await fs.writeFile(audioPath, 'fake');
+      const svc = new LyricSyncService();
+      let spawnedEnv: NodeJS.ProcessEnv | null = null;
+      let sawUnload = false;
+      const unloadSpy = vi.spyOn(svc, 'unloadWorker');
+
+      svc.setCustomSpawnerForTests((_args, env) => {
+        spawnedEnv = { ...env };
+        const ee = new EventEmitter() as unknown as ChildProcess;
+        const stdout = new PassThrough();
+        const stderr = new PassThrough();
+        const stdin = new PassThrough();
+        (ee as unknown as Record<string, unknown>).stdout = stdout;
+        (ee as unknown as Record<string, unknown>).stderr = stderr;
+        (ee as unknown as Record<string, unknown>).stdin = stdin;
+        (ee as unknown as Record<string, unknown>).pid = undefined;
+        (ee as unknown as Record<string, unknown>).exitCode = null;
+        (ee as unknown as Record<string, unknown>).killed = false;
+        (ee as unknown as Record<string, unknown>).kill = () => {
+          (ee as unknown as Record<string, unknown>).killed = true;
+          (ee as unknown as Record<string, unknown>).exitCode = 0;
+          return true;
+        };
+
+        stdin.on('data', (chunk: Buffer) => {
+          const lines = chunk.toString('utf8').split(/\r?\n/).filter(Boolean);
+          for (const ln of lines) {
+            const msg = JSON.parse(ln) as { cmd?: string; requestId?: string };
+            if (msg.cmd === 'unload') {
+              sawUnload = true;
+            }
+            if (msg.cmd === 'align') {
+              stdout.write(
+                JSON.stringify({
+                  type: 'error',
+                  requestId: msg.requestId,
+                  engineId: 'whisper_v3_hybrid',
+                  error: 'simulated stage1 failure',
+                }) + '\n'
+              );
+            }
+          }
+        });
+        setTimeout(() => {
+          stdout.write(JSON.stringify({ type: 'ready', engineId: 'whisper_v3_hybrid', device: 'cpu' }) + '\n');
+        }, 5);
+        return ee;
+      });
+
+      const res = await svc.alignTrack(
+        {
+          trackId: 'trk_w81',
+          engineId: 'whisper_v3_hybrid',
+          mode: 'balanced',
+          force: true,
+        },
+        {
+          pathsOverride: {
+            configDir: tmp,
+            venvDir: path.join(tmp, 'venv'),
+            venvPython: path.join(tmp, 'venv/bin/python'),
+            modelsDir: path.join(tmp, 'models'),
+            cacheDir: path.join(tmp, 'cache'),
+            manifestPath: path.join(tmp, 'manifest.json'),
+            aiStemsVenvDir: path.join(tmp, 'ai-stems-venv'),
+          },
+          resolvedTrackOverride: {
+            track: {
+              id: 'trk_w81',
+              title: 'Test Song',
+              artist: 'Juice WRLD',
+              album: 'Vault',
+              duration: 30,
+              filePath: audioPath,
+              fileName: 'song.mp3',
+              fileSize: 4,
+              format: 'mp3',
+              bitrate: 320,
+              sampleRate: 44100,
+              hasCover: false,
+              coverUrl: null,
+              hasLyrics: true,
+              addedAt: 0,
+              playCount: 0,
+              liked: false,
+            } as unknown as import('../../electron/types').AudioTrack,
+            rawLrc: '[00:01.00] Hello world\n[00:03.00] Second line',
+            audioPath,
+            audioSource: 'vocals_dry',
+            vocabJson: null,
+          },
+        }
+      );
+
+      expect(res.ok).toBe(false);
+      expect(spawnedEnv).not.toBeNull();
+      expect(spawnedEnv!.HF_HUB_OFFLINE).toBe('1');
+      expect(spawnedEnv!.TRANSFORMERS_OFFLINE).toBe('1');
+      expect(unloadSpy).toHaveBeenCalled();
+      expect(sawUnload).toBe(true);
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+
 

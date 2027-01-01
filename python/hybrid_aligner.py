@@ -19,6 +19,7 @@ Strict invariants:
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import importlib.util
 import json
@@ -27,6 +28,7 @@ import os
 import shutil
 import sys
 import tempfile
+import traceback
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 HYBRID_ENGINE_ID = "whisper_v3_hybrid"
@@ -333,10 +335,99 @@ def merge_stage1_and_stage2_line(
     }
 
 
+def _clear_err_traceback(err: Optional[BaseException]) -> None:
+    if err is None:
+        return
+    try:
+        tb = getattr(err, "__traceback__", None)
+        if tb is not None:
+            traceback.clear_frames(tb)
+    except Exception:
+        pass
+
+
+def _has_invalid_whisper_result(res: Any) -> bool:
+    if res is None:
+        return True
+    segments = getattr(res, "segments", None)
+    if not segments:
+        return True
+    saw_word = False
+    for seg in segments:
+        for wd in getattr(seg, "words", None) or []:
+            saw_word = True
+            ws = getattr(wd, "start", None)
+            we = getattr(wd, "end", None)
+            if ws is None or we is None:
+                return True
+            try:
+                f_ws = float(ws)
+                f_we = float(we)
+            except (TypeError, ValueError):
+                return True
+            if not (math.isfinite(f_ws) and math.isfinite(f_we)):
+                return True
+    return not saw_word
+
+
+def align_whisper_chunk(
+    model: Any,
+    audio_np: Any,
+    chunk_text: str,
+    language: Optional[str],
+    use_gpu: bool,
+    torch_mod: Any = None,
+    log_err_fn=None,
+) -> Tuple[Any, bool]:
+    """
+    `stable-ts` 2.19.1-compatible Stage-1 `model.align()` wrapper.
+
+    NEVER passes `fp16=...` to `model.align()` (removed/unsupported in `stable_whisper` 2.19.1).
+    Uses `torch.autocast(device_type="cuda", dtype=torch.float16)` when `use_gpu` is True,
+    catches `(RuntimeError, ValueError, TypeError)` or NaN/Inf/empty results, clears
+    exception traceback frames, casts `model.float()`, and retries once in FP32.
+
+    Returns `(whisper_result, fp16_active_for_next_chunks)`.
+    """
+    lang_arg = None if not language or str(language).lower() == "auto" else str(language)
+    call_kwargs: Dict[str, Any] = {"language": lang_arg}
+
+    def _run_once(fp16_mode: bool) -> Any:
+        if fp16_mode and torch_mod is not None and hasattr(torch_mod, "autocast"):
+            ctx = torch_mod.autocast(device_type="cuda", dtype=torch_mod.float16)
+        else:
+            ctx = contextlib.nullcontext()
+        with ctx:
+            return model.align(audio_np, chunk_text, **call_kwargs)
+
+    if use_gpu:
+        try:
+            res = _run_once(True)
+            if not _has_invalid_whisper_result(res):
+                return res, True
+            if log_err_fn:
+                log_err_fn("Whisper FP16 returned empty/invalid timestamps; retrying chunk in FP32.")
+        except (RuntimeError, ValueError, TypeError) as fp16_err:
+            err_msg = str(fp16_err)
+            _clear_err_traceback(fp16_err)
+            if log_err_fn:
+                log_err_fn(f"Whisper FP16 failed, retrying in FP32: {err_msg}")
+        try:
+            if hasattr(model, "float"):
+                model.float()
+        except Exception as cast_err:
+            _clear_err_traceback(cast_err)
+        res_fp32 = _run_once(False)
+        return res_fp32, False
+
+    return _run_once(False), False
+
+
 def download_hybrid_models(emit_fn) -> int:
     """
     Explicit opt-in model weight downloader for Whisper `large-v3` and
     `facebook/wav2vec2-large-960h-lv60-self`. Only runs when packages are present.
+    Forces `HF_HUB_OFFLINE=0` / `TRANSFORMERS_OFFLINE=0` and skips unused Flax/TF weights.
     """
     avail = detect_hybrid_availability()
     if not avail["packagesReady"]:
@@ -352,26 +443,47 @@ def download_hybrid_models(emit_fn) -> int:
         return 2
 
     try:
-        emit_fn({"type": "progress", "percent": 5, "stageLabel": f"Downloading Whisper {WHISPER_MODEL_NAME} (~3.1 GB)..."})
+        # Ensure HuggingFace & Transformers allow network download during this explicit opt-in CLI call.
+        os.environ["HF_HUB_OFFLINE"] = "0"
+        os.environ["TRANSFORMERS_OFFLINE"] = "0"
+
+        emit_fn({"type": "progress", "percent": 5, "stageLabel": f"Checking/downloading Whisper {WHISPER_MODEL_NAME} (~3.1 GB)..."})
         import whisper  # type: ignore
 
         whisper._download(whisper._MODELS[WHISPER_MODEL_NAME], os.path.join(os.path.expanduser("~"), ".cache", "whisper"), False)
-        emit_fn({"type": "progress", "percent": 65, "stageLabel": f"Downloading {WAV2VEC2_MODEL_ID} (~1.26 GB)..."})
+        emit_fn({"type": "progress", "percent": 55, "stageLabel": f"Downloading {WAV2VEC2_MODEL_ID} PyTorch weights (~1.26 GB)..."})
         from huggingface_hub import snapshot_download  # type: ignore
 
-        snapshot_download(repo_id=WAV2VEC2_MODEL_ID)
+        snapshot_download(
+            repo_id=WAV2VEC2_MODEL_ID,
+            local_files_only=False,
+            ignore_patterns=["*.h5", "*.msgpack", "tf_model*", "flax_model*"],
+        )
         emit_fn({"type": "download_ok", "percent": 100, "stageLabel": "Hybrid models ready offline."})
         return 0
     except Exception as err:
-        emit_fn({"type": "error", "error": f"Hybrid model download failed: {err}"})
+        err_msg = str(err)
+        _clear_err_traceback(err)
+        emit_fn({"type": "error", "error": f"Hybrid model download failed: {err_msg}"})
         return 1
 
 
 def _release_gpu_memory(torch_mod: Any) -> None:
     gc.collect()
+    gc.collect()
     try:
         if torch_mod is not None and torch_mod.cuda.is_available():
+            try:
+                torch_mod.cuda.synchronize()
+            except Exception:
+                pass
             torch_mod.cuda.empty_cache()
+            ipc_collect = getattr(torch_mod.cuda, "ipc_collect", None)
+            if callable(ipc_collect):
+                try:
+                    ipc_collect()
+                except Exception:
+                    pass
     except Exception:
         pass
 
@@ -423,6 +535,9 @@ def run_hybrid_align_request(
     use_gpu = device_pref != "cpu" and torch.cuda.is_available()
     device = "cuda" if use_gpu else "cpu"
 
+    w_model: Any = None
+    ctc_model: Any = None
+    processor: Any = None
     tmp_dir = tempfile.mkdtemp(prefix="999-vault-hybrid-")
     try:
         pcm_path, total_samples = decode_audio_to_s16(audio_path, audio_source, tmp_dir)
@@ -446,6 +561,20 @@ def run_hybrid_align_request(
         try:
             import numpy as np  # type: ignore
 
+            fp16_active = use_gpu
+            if fp16_active and hasattr(w_model, "half"):
+                try:
+                    w_model = w_model.half()
+                except Exception as half_err:
+                    _clear_err_traceback(half_err)
+                    log_err_fn(f"Whisper .half() failed, continuing in FP32: {half_err}")
+                    try:
+                        if hasattr(w_model, "float"):
+                            w_model = w_model.float()
+                    except Exception:
+                        pass
+                    fp16_active = False
+
             for c_idx, chunk in enumerate(chunks):
                 samples = read_s16_window_float(pcm_path, chunk["startMs"], chunk["endMs"], total_samples)
                 if not samples:
@@ -454,22 +583,40 @@ def run_hybrid_align_request(
                 chunk_text = "\n".join(str(ln.get("text", "")).strip() for ln in chunk["lines"] if str(ln.get("text", "")).strip())
                 if not chunk_text:
                     continue
-                lang_arg = None if language == "auto" else language
-                try:
-                    res = w_model.align(audio_np, chunk_text, language=lang_arg, fp16=use_gpu)
-                except RuntimeError as rt_err:
-                    log_err_fn(f"Whisper FP16 failed on chunk {c_idx}, retrying FP32: {rt_err}")
-                    res = w_model.align(audio_np, chunk_text, language=lang_arg, fp16=False)
+                res, fp16_active = align_whisper_chunk(
+                    w_model,
+                    audio_np,
+                    chunk_text,
+                    language,
+                    fp16_active,
+                    torch_mod=torch,
+                    log_err_fn=lambda msg: log_err_fn(f"[chunk {c_idx}] {msg}"),
+                )
 
                 flat_words: List[Dict[str, Any]] = []
                 for seg in getattr(res, "segments", []) or []:
                     for wd in getattr(seg, "words", []) or []:
+                        raw_ws = getattr(wd, "start", None)
+                        raw_we = getattr(wd, "end", None)
+                        if raw_ws is None or raw_we is None:
+                            continue
+                        try:
+                            ws_sec = max(0.0, float(raw_ws))
+                            we_sec = max(ws_sec, float(raw_we))
+                        except (TypeError, ValueError):
+                            continue
+                        if not (math.isfinite(ws_sec) and math.isfinite(we_sec)):
+                            continue
+                        raw_prob = getattr(wd, "probability", None)
+                        prob = 0.5
+                        if isinstance(raw_prob, (int, float)) and math.isfinite(float(raw_prob)):
+                            prob = max(0.0, min(1.0, float(raw_prob)))
                         flat_words.append(
                             {
                                 "text": str(getattr(wd, "word", "")).strip(),
-                                "startMs": float(chunk["startMs"]) + float(getattr(wd, "start", 0.0)) * 1000.0,
-                                "endMs": float(chunk["startMs"]) + float(getattr(wd, "end", 0.0)) * 1000.0,
-                                "confidence": float(getattr(wd, "probability", 0.5) or 0.5),
+                                "startMs": float(chunk["startMs"]) + ws_sec * 1000.0,
+                                "endMs": float(chunk["startMs"]) + we_sec * 1000.0,
+                                "confidence": prob,
                             }
                         )
 
@@ -491,7 +638,7 @@ def run_hybrid_align_request(
                         )
                     s1_words_by_line[int(ln["lineIndex"])] = mapped
         finally:
-            del w_model
+            w_model = None
             _release_gpu_memory(torch)
 
         # ── STAGE 2: wav2vec2-large CTC refinement (English only) ──────────────
@@ -503,6 +650,14 @@ def run_hybrid_align_request(
             processor = Wav2Vec2Processor.from_pretrained(WAV2VEC2_MODEL_ID, local_files_only=True)
             ctc_model = Wav2Vec2ForCTC.from_pretrained(WAV2VEC2_MODEL_ID, local_files_only=True).to(device)
             ctc_model.eval()
+            ctc_fp16 = use_gpu
+            if ctc_fp16 and hasattr(ctc_model, "half"):
+                try:
+                    ctc_model = ctc_model.half()
+                except Exception as half_err:
+                    _clear_err_traceback(half_err)
+                    ctc_model = ctc_model.float()
+                    ctc_fp16 = False
             try:
                 vocab_dict = processor.tokenizer.get_vocab()
                 vocab_spec = load_vocab_spec(vocab_dict)
@@ -514,7 +669,20 @@ def run_hybrid_align_request(
                         continue
                     inp = torch.tensor([normed], dtype=torch.float32, device=device)
                     with torch.inference_mode():
-                        logits = ctc_model(inp).logits.float().squeeze(0)
+                        if ctc_fp16:
+                            try:
+                                with torch.autocast(device_type="cuda", dtype=torch.float16):
+                                    logits = ctc_model(inp).logits.float().squeeze(0)
+                                if not torch.isfinite(logits).all():
+                                    raise ValueError("Non-finite CTC logits in FP16")
+                            except (RuntimeError, ValueError) as s2_err:
+                                _clear_err_traceback(s2_err)
+                                log_err_fn(f"wav2vec2 FP16 failed, retrying FP32: {s2_err}")
+                                ctc_model = ctc_model.float()
+                                ctc_fp16 = False
+                                logits = ctc_model(inp).logits.float().squeeze(0)
+                        else:
+                            logits = ctc_model(inp).logits.float().squeeze(0)
                         log_probs = torch.log_softmax(logits, dim=-1).cpu().tolist()
                     frame_ms = compute_frame_duration_ms(len(normed), len(log_probs), SAMPLE_RATE)
                     ctc_res = ctc_viterbi_align_float32(
@@ -530,8 +698,8 @@ def run_hybrid_align_request(
                             lidx = int(w["lineIndex"])
                             s2_words_by_line.setdefault(lidx, []).append(w)
             finally:
-                del ctc_model
-                del processor
+                ctc_model = None
+                processor = None
                 _release_gpu_memory(torch)
 
         # ── Emit merged per-chunk window_done JSONL events ─────────────────────
@@ -582,7 +750,13 @@ def run_hybrid_align_request(
             }
         )
     except Exception as err:
-        log_err_fn(f"hybrid align failed: {err}")
-        emit_fn({"type": "error", "requestId": req_id, "engineId": HYBRID_ENGINE_ID, "error": str(err)})
+        err_msg = str(err)
+        _clear_err_traceback(err)
+        log_err_fn(f"hybrid align failed: {err_msg}")
+        emit_fn({"type": "error", "requestId": req_id, "engineId": HYBRID_ENGINE_ID, "error": err_msg})
     finally:
+        w_model = None
+        ctc_model = None
+        processor = None
+        _release_gpu_memory(torch)
         shutil.rmtree(tmp_dir, ignore_errors=True)

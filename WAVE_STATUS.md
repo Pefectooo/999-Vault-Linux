@@ -157,3 +157,18 @@
      - Mounted `AiWordSyncCompareModal` globally in `App.tsx` so comparison works from both Settings and Fullscreen Karaoke.
 - **Safety Contracts**: Zero `torch`/`torchaudio` upgrades, zero ML weight downloads during build/tests, Clip Maker / FFmpeg, AI Stems venv, and earlier wave history untouched.
 
+---
+
+## Wave 8.1 Hotfix — COMPLETED
+- **Scope**:
+  1. **`stable-ts` 2.19.1 `align()` Compatibility** ([`python/hybrid_aligner.py`](python/hybrid_aligner.py)):
+     - Extracted `align_whisper_chunk()` (never passes unsupported `fp16` kwarg to `model.align()`), using `torch.autocast(device_type="cuda", dtype=torch.float16)` + `.half()` on GPU, catching `(RuntimeError, ValueError, TypeError)` or NaN/Inf/empty results, clearing traceback frames, and retrying cleanly in FP32 (`model.float()`). Added matching FP16→FP32 guard for Stage-2 `wav2vec2-large` and `None`/negative timestamp guards.
+  2. **Bulletproof Hybrid VRAM & RAM Cleanup** ([`python/hybrid_aligner.py`](python/hybrid_aligner.py), [`electron/lyricSyncService.ts`](electron/lyricSyncService.ts)):
+     - Strengthened `_release_gpu_memory()` (double `gc.collect()`, `cuda.synchronize()`, `empty_cache()`, `ipc_collect()`), called `traceback.clear_frames()` on caught exceptions, and ran final GPU/model cleanup in outer `finally:`.
+     - Updated `lyricSyncService.ts` to immediately terminate the `whisper_v3_hybrid` worker on error/cancel or after standalone completion so Linux ROCm returns 100% of VRAM/RAM to the OS (leaving `mms_300m` warm `--serve` behavior intact).
+  3. **In-App Hybrid Download Offline-Env & Error Reset** ([`python/word_aligner.py`](python/word_aligner.py), [`python/hybrid_aligner.py`](python/hybrid_aligner.py), [`electron/lyricSyncService.ts`](electron/lyricSyncService.ts), [`src/stores/useLyricSyncStore.ts`](src/stores/useLyricSyncStore.ts)):
+     - Guarded module-level `HF_HUB_OFFLINE=1` / `TRANSFORMERS_OFFLINE=1` defaults behind `if "--download-hybrid-models" not in sys.argv:`.
+     - Forced `HF_HUB_OFFLINE=0` / `TRANSFORMERS_OFFLINE=0` inside `download_hybrid_models()` and Electron's `--download-hybrid-models` spawn, passed `local_files_only=False` and `ignore_patterns=["*.h5", "*.msgpack", "tf_model*", "flax_model*"]` to `snapshot_download()`, and required `download_ok` on exit 0 while resetting `setupProgress` to `error` on failure/premature exit.
+- **Safety Contracts**: Zero `torch`/`torchaudio` changes, zero ML weight downloads, Clip Maker/FFmpeg, AI Stems, and earlier wave history untouched.
+
+
