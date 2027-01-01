@@ -227,6 +227,52 @@ def compute_rms_db(
     return out
 
 
+def normalize_ctc_token_text(raw_text: str) -> str:
+    """
+    Pure Python text normalization helper mirroring TypeScript's CTC rules for
+    standalone verification and raw-vocal regression checks:
+    - Converts curly quotes/apostrophes to ASCII `'`.
+    - Strips leading/trailing punctuation (`(),.;:!?—–-"[]`).
+    - Normalizes lowercase slang `in'` endings (`Fightin'` -> `fightin`, `fuckin'` -> `fuckin`).
+    - Preserves internal apostrophes (`I'd`, `can't`, `gotta`).
+    """
+    s = str(raw_text or "").strip()
+    if not s:
+        return ""
+    s = s.replace("\u2019", "'").replace("\u2018", "'").replace("`", "'")
+    s = s.replace("\u201c", '"').replace("\u201d", '"')
+    s = s.strip(" \t\r\n\"()[]{}.,;:!?—–-/\\")
+    if not s:
+        return ""
+    low = s.lower()
+    if low.endswith("in'") and len(low) > 3:
+        low = low[:-1]
+    low = low.strip("'")
+    return low
+
+
+def clamp_line_pre_roll_drift(
+    word_start_ms: float,
+    word_end_ms: float,
+    lrc_start_ms: float,
+    is_raw_vocals: bool = False,
+    max_early_ms: float = 380.0,
+    target_lead_ms: float = 120.0,
+    min_word_ms: float = 60.0,
+) -> float:
+    """
+    Conservative pre-roll clamp for raw-vocal stems.
+    Only trims when a line's opening word starts > `max_early_ms` before `lrc_start_ms`
+    AND stretches across `lrc_start_ms - 100ms` (e.g. latching onto a dead gap or breath).
+    Never alters acoustic CTC probabilities.
+    """
+    if not is_raw_vocals:
+        return word_start_ms
+    if word_start_ms < lrc_start_ms - max_early_ms and word_end_ms > lrc_start_ms - 100.0:
+        return min(word_end_ms - min_word_ms, max(word_start_ms, lrc_start_ms - target_lead_ms))
+    return word_start_ms
+
+
 # Chunked sliding windows because stuffing an entire 18-minute session
 # edit into one giant tensor is how you politely request an OOM funeral.
 def build_gap_aware_windows(
@@ -867,6 +913,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="999 Vault offline MMS-300M CTC forced aligner")
     parser.add_argument("--model-dir", default="", help="Local model directory containing config/vocab/model.safetensors")
     parser.add_argument("--device", default="auto", choices=["auto", "rocm", "cuda", "cpu"])
+    parser.add_argument(
+        "--audio-source",
+        default="auto",
+        choices=["auto", "raw_vocals", "full_mix", "vocals_dry", "vocals", "bandpass_mix"],
+        help="Optional audio source hint (defaults to auto; per-request JSONL audioSource takes precedence)",
+    )
     parser.add_argument("--self-test", action="store_true", help="Run offline model load + synthetic forward test")
     parser.add_argument("--serve", action="store_true", help="Serve JSONL alignment commands on stdin/stdout")
     parser.add_argument("--watchdog-test", action="store_true", help="Minimal stdin EOF exit probe for tests")

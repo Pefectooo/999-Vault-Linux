@@ -31,6 +31,7 @@ import {
   DEFAULT_WORD_SYNC_MODEL_ID,
   EMPTY_BATCH_ALIGNMENT_STATE,
   type BatchAlignmentState,
+  type WordSyncProvenanceSummary,
 } from '../audio/lyricSyncTypes';
 import { extractLyricMoodFeatures, MOOD_CLASSIFIER_VERSION } from '../audio/radioMoodClassifier';
 import { searchLyricsContent, type LocalLyricSearchHit } from './lyricSearch';
@@ -271,6 +272,7 @@ export interface VaultBridgeApi {
       lrcHash?: string,
       filter?: { modelId?: string; mode?: LyricSyncMode }
     ) => Promise<LyricSyncCacheEntry | null>;
+    getProvenance: (trackIds?: string[]) => Promise<WordSyncProvenanceSummary>;
     alignTrack: (payload: {
       trackId: string;
       mode?: LyricSyncMode;
@@ -278,12 +280,17 @@ export interface VaultBridgeApi {
       force?: boolean;
       isPreCache?: boolean;
       idleVramUnloadSec?: 0 | 90 | 300;
+      preferRawVocals?: boolean;
+      audioSourcePreference?: 'auto' | 'full_mix';
+      allowDowngradeToFullMix?: boolean;
     }) => Promise<{
       ok: boolean;
       cancelled?: boolean;
       yielded?: boolean;
       fromCache?: boolean;
+      downgradeBlocked?: boolean;
       canUpgradeToDryVocals?: boolean;
+      canUpgradeToRawVocals?: boolean;
       entry?: LyricSyncCacheEntry;
       error?: string;
     }>;
@@ -294,6 +301,8 @@ export interface VaultBridgeApi {
       mode?: LyricSyncMode;
       force?: boolean;
       idleVramUnloadSec?: 0 | 90 | 300;
+      preferRawVocals?: boolean;
+      allowDowngradeToFullMix?: boolean;
       label?: string;
     }) => Promise<{
       ok: boolean;
@@ -888,6 +897,15 @@ const browserFallbackApi: VaultBridgeApi = {
     cancelJob: async () => false,
     clearCache: async () => ({ cleared: 0 }),
     getCached: async () => null,
+    getProvenance: async (): Promise<WordSyncProvenanceSummary> => ({
+      totalCached: 0,
+      rawVocalsCount: 0,
+      fullMixCount: 0,
+      unknownCount: 0,
+      upgradeableFullMixIds: [],
+      upgradeableUnknownIds: [],
+      byTrack: {},
+    }),
     alignTrack: async () => ({
       ok: false,
       error: 'AI Word-Sync alignment requires the native Linux Electron desktop app.',

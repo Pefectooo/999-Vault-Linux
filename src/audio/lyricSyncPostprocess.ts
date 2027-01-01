@@ -8,7 +8,12 @@
  */
 
 import { isNonVocalOrSectionLine, tokenizeLinePreservingAll } from './lyricAlignNormalize.js';
-import type { AlignedLine, AlignedLineWarning, AlignedWord } from './lyricSyncTypes.js';
+import type {
+  AlignedLine,
+  AlignedLineWarning,
+  AlignedWord,
+  LyricAudioSource,
+} from './lyricSyncTypes.js';
 
 export interface RawPythonWordSpan {
   wordIndex: number;
@@ -31,6 +36,7 @@ export interface RawWindowPayload {
   rmsDb?: number[];
   rmsStartMs?: number;
   rmsHopMs?: number;
+  audioSource?: LyricAudioSource;
 }
 
 export interface BaseLyricLineInput {
@@ -380,6 +386,27 @@ export function postprocessAlignedWindow(
       }
       if (onsetVoicedMs !== null && onsetVoicedMs > firstW.startMs && onsetVoicedMs <= firstW.endMs - MIN_WORD_MS) {
         firstW.startMs = Math.round(onsetVoicedMs);
+      }
+
+      // Raw-vocal pre-roll guard: when the first word of a line starts > 380ms
+      // BEFORE `lrcStartMs` and stretches right across `lrcStartMs`, it has
+      // likely latched onto trailing silence/breath from the previous bar
+      // (observed: `Posted` grabbing 28429-29210 over lrcStartMs 29020).
+      // Trim conservatively toward `lrcStartMs - 120ms` without touching raw confidence.
+      const isRawVocalInput =
+        windowPayload.audioSource === 'vocals_dry' || windowPayload.audioSource === 'vocals';
+      if (
+        isRawVocalInput &&
+        firstW.startMs < base.startMs - 380 &&
+        firstW.endMs > base.startMs - 100
+      ) {
+        const clampedStart = Math.min(
+          firstW.endMs - MIN_WORD_MS,
+          Math.max(firstW.startMs, Math.round(base.startMs - 120))
+        );
+        if (clampedStart > firstW.startMs) {
+          firstW.startMs = clampedStart;
+        }
       }
 
       // Tail trim: scan [lastMainWord.endMs - 400, lastMainWord.endMs + 250] in 10ms hops

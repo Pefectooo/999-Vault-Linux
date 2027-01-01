@@ -124,6 +124,18 @@
      - Added `inInterWordGap` tracking and `lastWordSettled` state transitions so finished words settle cleanly at `passed` (`--p: 1`) during inter-word gaps and `resting` tails, and dirty-checked `resetKaraokeLineDom`.
 - **Rules-of-Hooks & Safety Contracts**: Preserved `annotationsByLineIdx` above `if (!karaokeOpen) return null;` in `KaraokeViewer.tsx` and `upNextEntries` above `if (position === 'hidden') return null;` in `LyricsPanel.tsx`; Clip Maker / FFmpeg, AI Stems, `.lrc` files on disk, and user config/media directories untouched.
 
+---
 
-
-
+## Wave 7 — COMPLETED
+- **Scope**:
+  1. **Audio Source Provenance Schema & Honest Legacy Handling** ([`src/audio/lyricSyncTypes.ts`](src/audio/lyricSyncTypes.ts), [`electron/lyricSyncService.ts`](electron/lyricSyncService.ts)):
+     - Added optional top-level fields on `LyricSyncCacheEntry` (`alignmentAudioSource?: 'raw_vocals' | 'full_mix' | 'unknown'`, `alignmentAudioDetail?`, `scoringVersion?`, `avgWordConfidence?`, `reliableWordRatio?`) and persisted `preferRawVocals` (default `true`) on `AiWordSyncSettings`.
+     - Added `resolveAlignmentAudioSource`, `mapLyricAudioSourceToProvenance`, `computeAlignmentDiagnostics` (excluding `isAdlib` & `isPunctuation` without mutating raw CTC probabilities), and fixed legacy `formatAudioSourceShortName(undefined)` to return `'unknown'`.
+  2. **Safe Atomic `Full Mix → Raw Vocals` Upgrade, Rollback Backup & Downgrade Guard** ([`electron/lyricSyncService.ts`](electron/lyricSyncService.ts), [`electron/main.ts`](electron/main.ts), [`electron/preload.ts`](electron/preload.ts), [`src/utils/vaultBridge.ts`](src/utils/vaultBridge.ts), [`src/stores/useLyricSyncStore.ts`](src/stores/useLyricSyncStore.ts)):
+     - Broadened upgrade detection to any ready vocal stem (`vocals_dry` or `vocals`), added read-only `lyricsSync:getProvenance` summary IPC, added single bounded `.prev.json` backup before atomic rename in `writeCacheEntryAtomic`, rejected empty writes, and enforced a downgrade guard blocking silent `raw_vocals → full_mix` overwrites unless `allowDowngradeToFullMix: true`.
+  3. **UI Badges, Tooltips & Settings Upgrade Controls** ([`src/components/KaraokeViewer.tsx`](src/components/KaraokeViewer.tsx), [`src/components/LyricsPanel.tsx`](src/components/LyricsPanel.tsx), [`src/components/AiWordSyncSettingsTab.tsx`](src/components/AiWordSyncSettingsTab.tsx)):
+     - Updated badges to compact `AI · RAW` / `AI · Mix` / `AI · ?` with source-coded tones and honest tooltips (source, avg CTC prob, reliable word ratio `≥35%`, fallback lines, raw acoustic probability disclaimer).
+     - Renamed upgrade action to `Upgrade to Raw Vocals`, added `Prefer Raw Vocals` toggle, and added `Audio Source Provenance` card with `Raw Vocals` / `Full Mix` / `Legacy / Unknown` counts and sequential `Upgrade Ready Full-Mix Tracks → Raw Vocals (N)` queue trigger.
+  4. **Raw-Vocal Alignment Audit & Conservative Fixes** ([`python/word_aligner.py`](python/word_aligner.py), [`src/audio/lyricSyncPostprocess.ts`](src/audio/lyricSyncPostprocess.ts)):
+     - Added optional backwards-compatible `--audio-source` CLI flag, pure `normalize_ctc_token_text` & `clamp_line_pre_roll_drift` helpers, and conservative raw-vocal pre-roll clamp trimming extreme `>380ms` early grabs across `lrcStartMs` without fake-boosting CTC probabilities.
+- **Safety Contracts**: Clip Maker / FFmpeg, AI Stems algorithm & venv, Python packages, `.lrc`/audio/user cache files untouched.

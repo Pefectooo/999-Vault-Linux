@@ -31,6 +31,7 @@ import type {
   LyricSyncMode,
   WordSyncEnvironmentStatus,
   WordSyncProgressEvent,
+  WordSyncProvenanceSummary,
 } from '../src/audio/lyricSyncTypes.js';
 
 // =========================================================================
@@ -358,6 +359,8 @@ const vaultApi = {
       filter?: { modelId?: string; mode?: LyricSyncMode }
     ): Promise<LyricSyncCacheEntry | null> =>
       ipcRenderer.invoke('lyricsSync:getCached', trackId, lrcHash, filter),
+    getProvenance: (trackIds?: string[]): Promise<WordSyncProvenanceSummary> =>
+      ipcRenderer.invoke('lyricsSync:getProvenance', trackIds),
     alignTrack: (payload: {
       trackId: string;
       mode?: LyricSyncMode;
@@ -365,12 +368,17 @@ const vaultApi = {
       force?: boolean;
       isPreCache?: boolean;
       idleVramUnloadSec?: 0 | 90 | 300;
+      preferRawVocals?: boolean;
+      audioSourcePreference?: 'auto' | 'full_mix';
+      allowDowngradeToFullMix?: boolean;
     }): Promise<{
       ok: boolean;
       cancelled?: boolean;
       yielded?: boolean;
       fromCache?: boolean;
+      downgradeBlocked?: boolean;
       canUpgradeToDryVocals?: boolean;
+      canUpgradeToRawVocals?: boolean;
       entry?: LyricSyncCacheEntry;
       error?: string;
     }> => ipcRenderer.invoke('lyricsSync:alignTrack', payload),
@@ -381,6 +389,8 @@ const vaultApi = {
       mode?: LyricSyncMode;
       force?: boolean;
       idleVramUnloadSec?: 0 | 90 | 300;
+      preferRawVocals?: boolean;
+      allowDowngradeToFullMix?: boolean;
       label?: string;
     }): Promise<{
       ok: boolean;

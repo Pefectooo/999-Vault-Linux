@@ -73,11 +73,13 @@ export const AiWordSyncSettingsTab: React.FC = () => {
   const settings = useLyricSyncStore((s) => s.settings);
   const env = useLyricSyncStore((s) => s.env);
   const loadingEnv = useLyricSyncStore((s) => s.loadingEnv);
+  const provenanceSummary = useLyricSyncStore((s) => s.provenanceSummary);
   const setupProgress = useLyricSyncStore((s) => s.setupProgress);
   const setupLogs = useLyricSyncStore((s) => s.setupLogs);
   const batchState = useLyricSyncStore((s) => s.batchState);
 
   const refreshEnvironment = useLyricSyncStore((s) => s.refreshEnvironment);
+  const refreshProvenance = useLyricSyncStore((s) => s.refreshProvenance);
   const refreshBatchStatus = useLyricSyncStore((s) => s.refreshBatchStatus);
   const updateSettings = useLyricSyncStore((s) => s.updateSettings);
   const installEngine = useLyricSyncStore((s) => s.installEngine);
@@ -98,6 +100,13 @@ export const AiWordSyncSettingsTab: React.FC = () => {
   const [logsOpen, setLogsOpen] = useState(false);
   const [batchSource, setBatchSource] = useState<string>('queue');
   const [batchForce, setBatchForce] = useState(false);
+  const [includeUnknownUpgrade, setIncludeUnknownUpgrade] = useState(false);
+
+  const upgradeCandidateIds = useMemo(() => {
+    const fm = provenanceSummary?.upgradeableFullMixIds ?? [];
+    const unk = includeUnknownUpgrade ? (provenanceSummary?.upgradeableUnknownIds ?? []) : [];
+    return Array.from(new Set([...fm, ...unk]));
+  }, [provenanceSummary, includeUnknownUpgrade]);
 
   const selectedBatchTarget = useMemo(() => {
     if (batchSource === 'queue') {
@@ -121,8 +130,9 @@ export const AiWordSyncSettingsTab: React.FC = () => {
 
   useEffect(() => {
     void refreshEnvironment();
+    void refreshProvenance();
     void refreshBatchStatus();
-  }, [refreshEnvironment, refreshBatchStatus]);
+  }, [refreshEnvironment, refreshProvenance, refreshBatchStatus]);
 
   const busy =
     setupProgress?.status === 'installing' ||
@@ -526,9 +536,111 @@ export const AiWordSyncSettingsTab: React.FC = () => {
             </span>
           </label>
 
-          <div className="px-3 py-2 rounded-xl bg-black/30 border border-white/[0.08] text-[10.5px] font-mono text-white/70">
-            Auto Audio Source: <span className="text-white/90">vocals_dry → vocals → bandpass_mix</span>
+          <label className="inline-flex items-center gap-2.5 text-xs text-white/90 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings.preferRawVocals}
+              onChange={(e) => void updateSettings({ preferRawVocals: e.target.checked })}
+              className="accent-[var(--accent)]"
+            />
+            <span>
+              Prefer Raw Vocals stem when available
+              <span className="block text-[10.5px] text-white/45 font-mono">
+                vocals_dry → vocals → bandpass_mix
+              </span>
+            </span>
+          </label>
+        </div>
+      </div>
+
+      {/* Audio Source Provenance & Safe Upgrade Card */}
+      <div className="rounded-2xl p-5 bg-white/[0.03] border border-white/[0.08] space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Wand2 size={14} className="text-emerald-300" />
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-white/75">
+              Audio Source Provenance
+            </h3>
           </div>
+          <button
+            type="button"
+            onClick={() => void refreshProvenance()}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-[10.5px] font-medium text-white/75 transition"
+          >
+            <RefreshCw size={11} />
+            <span>Rescan</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-3 gap-3 text-center">
+          <div className="rounded-xl bg-emerald-500/10 border border-emerald-400/25 p-3">
+            <div className="text-lg font-bold font-mono text-emerald-200 tabular-nums">
+              {provenanceSummary?.rawVocalsCount ?? 0}
+            </div>
+            <div className="text-[10.5px] text-emerald-100/75 mt-0.5">Raw Vocals</div>
+          </div>
+          <div className="rounded-xl bg-sky-500/10 border border-sky-400/25 p-3">
+            <div className="text-lg font-bold font-mono text-sky-200 tabular-nums">
+              {provenanceSummary?.fullMixCount ?? 0}
+            </div>
+            <div className="text-[10.5px] text-sky-100/75 mt-0.5">Full Mix</div>
+          </div>
+          <div className="rounded-xl bg-amber-500/10 border border-amber-400/25 p-3">
+            <div className="text-lg font-bold font-mono text-amber-200 tabular-nums">
+              {provenanceSummary?.unknownCount ?? 0}
+            </div>
+            <div className="text-[10.5px] text-amber-100/75 mt-0.5">Legacy / Unknown</div>
+          </div>
+        </div>
+
+        <p className="text-[11px] text-white/55 leading-relaxed">
+          Legacy caches without recorded provenance are shown honestly as{' '}
+          <span className="font-mono text-amber-200/90">Unknown</span>. Upgrading writes atomically
+          with a single rollback backup (<span className="font-mono text-white/70">.prev.json</span>)
+          and never silently overwrites an existing Raw Vocals alignment with Full Mix.
+        </p>
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <label className="inline-flex items-center gap-2 text-[11px] text-white/70 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={includeUnknownUpgrade}
+              onChange={(e) => setIncludeUnknownUpgrade(e.target.checked)}
+              className="accent-[var(--accent)]"
+            />
+            <span>
+              Include Legacy / Unknown tracks with ready vocal stems (
+              {provenanceSummary?.upgradeableUnknownIds.length ?? 0})
+            </span>
+          </label>
+
+          <button
+            type="button"
+            disabled={busy || !env?.ready || upgradeCandidateIds.length === 0}
+            onClick={async () => {
+              const res = await enqueueBatchAlignment(upgradeCandidateIds, {
+                force: true,
+                preferRawVocals: true,
+                allowDowngradeToFullMix: false,
+                label: `Upgrade to Raw Vocals (${upgradeCandidateIds.length})`,
+              });
+              if (res.ok) {
+                pushToast(
+                  'Raw Vocals Upgrade Queued',
+                  `${res.enqueued} track${res.enqueued === 1 ? '' : 's'} queued sequentially through gpuLock.`,
+                  'success'
+                );
+              } else {
+                pushToast('Upgrade Queue', res.error || 'Could not start upgrade queue.', 'error');
+              }
+            }}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/35 text-xs font-semibold text-emerald-200 transition disabled:opacity-40 cursor-pointer"
+          >
+            <Wand2 size={13} />
+            <span>
+              Upgrade Ready Full-Mix Tracks → Raw Vocals ({upgradeCandidateIds.length})
+            </span>
+          </button>
         </div>
       </div>
 

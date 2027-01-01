@@ -13,6 +13,7 @@ import {
   type TrackAlignmentState,
   type WordSyncEnvironmentStatus,
   type WordSyncProgressEvent,
+  type WordSyncProvenanceSummary,
 } from '../audio/lyricSyncTypes';
 import { vaultApi } from '../utils/vaultBridge';
 
@@ -24,6 +25,8 @@ export interface EnsureTrackAlignedOptions {
   force?: boolean;
   mode?: LyricSyncMode;
   hasSyncedLyrics?: boolean;
+  audioSourcePreference?: 'auto' | 'full_mix';
+  allowDowngradeToFullMix?: boolean;
 }
 
 export interface EnsureTrackAlignedResult {
@@ -32,6 +35,7 @@ export interface EnsureTrackAlignedResult {
   cancelled?: boolean;
   yielded?: boolean;
   notInstalled?: boolean;
+  downgradeBlocked?: boolean;
   error?: string;
 }
 
@@ -43,6 +47,7 @@ interface LyricSyncState {
   settings: AiWordSyncSettings;
   env: WordSyncEnvironmentStatus | null;
   loadingEnv: boolean;
+  provenanceSummary: WordSyncProvenanceSummary | null;
   setupProgress: WordSyncProgressEvent | null;
   setupLogs: string[];
   alignProgressByTrack: Record<string, WordSyncProgressEvent>;
@@ -60,6 +65,7 @@ interface LyricSyncState {
   initSubscription: () => void;
   updateSettings: (patch: Partial<AiWordSyncSettings>) => Promise<void>;
   refreshEnvironment: () => Promise<WordSyncEnvironmentStatus | null>;
+  refreshProvenance: (trackIds?: string[]) => Promise<WordSyncProvenanceSummary | null>;
   installEngine: (opts?: { backend?: 'auto' | 'rocm' | 'cpu'; modelId?: string }) => Promise<{
     ok: boolean;
     error?: string;
@@ -84,12 +90,16 @@ interface LyricSyncState {
       priorityMs?: number;
       force?: boolean;
       isPreCache?: boolean;
+      preferRawVocals?: boolean;
+      audioSourcePreference?: 'auto' | 'full_mix';
+      allowDowngradeToFullMix?: boolean;
     }
   ) => Promise<{
     ok: boolean;
     cancelled?: boolean;
     yielded?: boolean;
     fromCache?: boolean;
+    downgradeBlocked?: boolean;
     error?: string;
   }>;
   ensureTrackAligned: (
@@ -105,7 +115,13 @@ interface LyricSyncState {
   preCacheNextTrackIfEnabled: (nextTrackId: string | null | undefined) => Promise<void>;
   enqueueBatchAlignment: (
     trackIds: string[],
-    opts?: { mode?: LyricSyncMode; force?: boolean; label?: string }
+    opts?: {
+      mode?: LyricSyncMode;
+      force?: boolean;
+      preferRawVocals?: boolean;
+      allowDowngradeToFullMix?: boolean;
+      label?: string;
+    }
   ) => Promise<{ ok: boolean; enqueued: number; error?: string }>;
   cancelBatchAlignment: () => Promise<boolean>;
   clearCompletedBatch: () => Promise<void>;
@@ -156,6 +172,7 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
   settings: { ...DEFAULT_AI_WORD_SYNC_SETTINGS },
   env: null,
   loadingEnv: false,
+  provenanceSummary: null,
   setupProgress: null,
   setupLogs: [],
   alignProgressByTrack: {},
@@ -407,6 +424,16 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
     }
   },
 
+  refreshProvenance: async (trackIds) => {
+    try {
+      const summary = await vaultApi.lyricsSync.getProvenance(trackIds);
+      set({ provenanceSummary: summary });
+      return summary;
+    } catch {
+      return null;
+    }
+  },
+
   installEngine: async (opts) => {
     set({
       setupLogs: [],
@@ -546,6 +573,9 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
         force: opts?.force,
         isPreCache: opts?.isPreCache,
         idleVramUnloadSec: settings.idleVramUnloadSec,
+        preferRawVocals: opts?.preferRawVocals ?? settings.preferRawVocals,
+        audioSourcePreference: opts?.audioSourcePreference,
+        allowDowngradeToFullMix: opts?.allowDowngradeToFullMix,
       });
 
       if (res.ok && res.entry) {
@@ -553,7 +583,7 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
           cacheByTrack: { ...state.cacheByTrack, [trackId]: res.entry! },
           canUpgradeDryByTrack: {
             ...state.canUpgradeDryByTrack,
-            [trackId]: Boolean(res.canUpgradeToDryVocals),
+            [trackId]: Boolean(res.canUpgradeToRawVocals || res.canUpgradeToDryVocals),
           },
           trackStateByTrack: {
             ...state.trackStateByTrack,
@@ -635,6 +665,7 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
         cancelled: res.cancelled,
         yielded: res.yielded,
         fromCache: res.fromCache,
+        downgradeBlocked: res.downgradeBlocked,
         error: res.error,
       };
     } catch (err) {
@@ -875,6 +906,8 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
       mode: opts?.mode ?? settings.alignmentMode,
       force: opts?.force ?? false,
       idleVramUnloadSec: settings.idleVramUnloadSec,
+      preferRawVocals: opts?.preferRawVocals ?? settings.preferRawVocals,
+      allowDowngradeToFullMix: opts?.allowDowngradeToFullMix ?? false,
       label: opts?.label,
     });
     if (res.batchState) {

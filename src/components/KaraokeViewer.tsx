@@ -1615,7 +1615,11 @@ export const KaraokeViewer: React.FC = () => {
               <div
                 className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[10.5px] font-semibold whitespace-nowrap ${
                   syncDisplay.pillTone === 'active'
-                    ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
+                    ? syncDisplay.sourceTone === 'mix'
+                      ? 'bg-sky-500/15 border-sky-400/35 text-sky-200'
+                      : syncDisplay.sourceTone === 'unknown'
+                        ? 'bg-amber-500/15 border-amber-400/35 text-amber-200'
+                        : 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
                     : syncDisplay.pillTone === 'working'
                       ? 'bg-violet-500/15 border-violet-400/35 text-violet-200'
                       : syncDisplay.pillTone === 'queued'
@@ -1710,14 +1714,15 @@ export const KaraokeViewer: React.FC = () => {
               onClick={() =>
                 void alignTrack(track.id, {
                   force: true,
+                  preferRawVocals: true,
                   priorityMs: Math.max(0, Math.round(karaokeClock.getLastSmoothTimeSec() * 1000)),
                 })
               }
               className="hidden md:flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-[10.5px] font-semibold text-emerald-200 transition whitespace-nowrap"
-              title="Upgrade cached bandpass alignment using newly isolated dry vocals"
+              title="Atomically upgrade cached alignment to use ready Raw Vocals stem (keeps existing cache intact on failure/cancel)"
             >
               <Sparkles size={11} />
-              <span>Re-Sync w/ Dry Vocals</span>
+              <span>Upgrade to Raw Vocals</span>
             </button>
           )}
 

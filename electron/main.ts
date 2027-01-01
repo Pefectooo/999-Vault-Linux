@@ -1193,6 +1193,14 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle(
+    'lyricsSync:getProvenance',
+    (_e, trackIds?: string[]) =>
+      lyricSyncService.getProvenanceSummary({
+        trackIds: Array.isArray(trackIds) ? trackIds.map(String) : undefined,
+      })
+  );
+
+  ipcMain.handle(
     'lyricsSync:alignTrack',
     (
       _e,
@@ -1203,6 +1211,9 @@ function registerIpcHandlers(): void {
         force?: boolean;
         isPreCache?: boolean;
         idleVramUnloadSec?: 0 | 90 | 300;
+        preferRawVocals?: boolean;
+        audioSourcePreference?: 'auto' | 'full_mix';
+        allowDowngradeToFullMix?: boolean;
       }
     ) =>
       lyricSyncService.alignTrack({
@@ -1212,6 +1223,9 @@ function registerIpcHandlers(): void {
         force: payload?.force,
         isPreCache: payload?.isPreCache,
         idleVramUnloadSec: payload?.idleVramUnloadSec,
+        preferRawVocals: payload?.preferRawVocals,
+        audioSourcePreference: payload?.audioSourcePreference,
+        allowDowngradeToFullMix: payload?.allowDowngradeToFullMix,
         onProgress: forwardSyncProgress,
       })
   );
@@ -1229,6 +1243,8 @@ function registerIpcHandlers(): void {
         mode?: LyricSyncMode;
         force?: boolean;
         idleVramUnloadSec?: 0 | 90 | 300;
+        preferRawVocals?: boolean;
+        allowDowngradeToFullMix?: boolean;
         label?: string;
       }
     ) =>
@@ -1237,6 +1253,8 @@ function registerIpcHandlers(): void {
         mode: payload?.mode,
         force: Boolean(payload?.force),
         idleVramUnloadSec: payload?.idleVramUnloadSec,
+        preferRawVocals: payload?.preferRawVocals,
+        allowDowngradeToFullMix: payload?.allowDowngradeToFullMix,
         label: typeof payload?.label === 'string' ? payload.label : undefined,
         onProgress: forwardSyncProgress,
       })

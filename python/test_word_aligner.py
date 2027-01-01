@@ -178,6 +178,34 @@ class TestWordAlignerCore(unittest.TestCase):
         exit_code = proc.wait(timeout=4)
         self.assertEqual(exit_code, 0)
 
+    def test_normalize_ctc_token_text_slang_and_adlibs(self):
+        self.assertEqual(wa.normalize_ctc_token_text("Gotta"), "gotta")
+        self.assertEqual(wa.normalize_ctc_token_text("I'd"), "i'd")
+        self.assertEqual(wa.normalize_ctc_token_text("can\u2019t"), "can't")
+        self.assertEqual(wa.normalize_ctc_token_text("fuckin'"), "fuckin")
+        self.assertEqual(wa.normalize_ctc_token_text("Fightin'"), "fightin")
+        self.assertEqual(wa.normalize_ctc_token_text("(Oh)"), "oh")
+        self.assertEqual(wa.normalize_ctc_token_text("girl,"), "girl")
+        self.assertEqual(wa.normalize_ctc_token_text("now?"), "now")
+        self.assertEqual(wa.normalize_ctc_token_text("..."), "")
+
+    def test_clamp_line_pre_roll_drift_raw_vocals(self):
+        # Observed Line 9: `Posted` spans 28429-29210 over lrcStartMs 29020 (591ms early)
+        clamped = wa.clamp_line_pre_roll_drift(
+            28429.0, 29210.0, 29020.0, is_raw_vocals=True
+        )
+        self.assertEqual(clamped, 28900.0)
+        # Full-mix path stays untouched (no aggressive clamp on beat-bleed lines)
+        self.assertEqual(
+            wa.clamp_line_pre_roll_drift(28429.0, 29210.0, 29020.0, is_raw_vocals=False),
+            28429.0,
+        )
+        # Small natural early entry (200ms before lrcStartMs) stays untouched
+        self.assertEqual(
+            wa.clamp_line_pre_roll_drift(28820.0, 29210.0, 29020.0, is_raw_vocals=True),
+            28820.0,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

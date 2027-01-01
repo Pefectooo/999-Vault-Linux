@@ -17,16 +17,23 @@ import {
 import {
   buildAlignmentCacheKey,
   buildLyricSyncCacheFilename,
+  computeAlignmentDiagnostics,
   computeBaseLrcHash,
   EMPTY_BATCH_ALIGNMENT_STATE,
   LYRIC_SYNC_CACHE_VERSION,
+  LYRIC_SYNC_SCORING_VERSION,
+  mapLyricAudioSourceToProvenance,
+  resolveAlignmentAudioSource,
   type AlignedLine,
+  type AlignmentAudioSource,
   type BatchAlignmentItem,
   type BatchAlignmentState,
   type LyricAudioSource,
   type LyricSyncCacheEntry,
   type LyricSyncMode,
+  type TrackProvenanceInfo,
   type WordSyncProgressEvent,
+  type WordSyncProvenanceSummary,
 } from '../src/audio/lyricSyncTypes.js';
 import { parseLrc } from '../src/utils/lrcParser.js';
 import { aiStemsManager } from './aiStems.js';
@@ -55,6 +62,9 @@ export interface AlignTrackRequest {
   force?: boolean;
   isPreCache?: boolean;
   idleVramUnloadSec?: 0 | 90 | 300;
+  preferRawVocals?: boolean;
+  audioSourcePreference?: 'auto' | 'full_mix';
+  allowDowngradeToFullMix?: boolean;
   onProgress?: (ev: WordSyncProgressEvent) => void;
   /** Internal flag used by batch runner to keep warm worker alive between tracks. */
   _suppressIdleUnload?: boolean;
@@ -65,7 +75,9 @@ export interface AlignTrackResult {
   cancelled?: boolean;
   yielded?: boolean;
   fromCache?: boolean;
+  downgradeBlocked?: boolean;
   canUpgradeToDryVocals?: boolean;
+  canUpgradeToRawVocals?: boolean;
   entry?: LyricSyncCacheEntry;
   error?: string;
 }
@@ -83,6 +95,8 @@ export interface BatchAlignRequest {
   mode?: LyricSyncMode;
   force?: boolean;
   idleVramUnloadSec?: 0 | 90 | 300;
+  preferRawVocals?: boolean;
+  allowDowngradeToFullMix?: boolean;
   label?: string;
   onProgress?: (ev: WordSyncProgressEvent) => void;
 }
@@ -148,11 +162,17 @@ export async function writeCacheEntryAtomic(
   cacheDir: string,
   entry: LyricSyncCacheEntry
 ): Promise<string> {
+  if (!Array.isArray(entry.lines) || entry.lines.length === 0) {
+    throw new Error('Refused to write empty AI Word-Sync cache entry.');
+  }
   await fsp.mkdir(cacheDir, { recursive: true });
   const filename = buildLyricSyncCacheFilename(entry.trackId, entry.lrcHash);
   const destPath = path.join(cacheDir, filename);
+  const prevPath = path.join(cacheDir, `${filename.replace(/\.json$/i, '')}.prev.json`);
   await assertContainedInRoot(destPath, cacheDir);
+  await assertContainedInRoot(prevPath, cacheDir);
 
+  const prov = mapLyricAudioSourceToProvenance(entry.audioSource);
   // Defensive strip: NEVER persist rmsDb anywhere in cached JSON!
   const compact: LyricSyncCacheEntry = {
     version: LYRIC_SYNC_CACHE_VERSION,
@@ -168,6 +188,15 @@ export async function writeCacheEntryAtomic(
     alignedLineCount: entry.alignedLineCount,
     fallbackLineCount: entry.fallbackLineCount,
     skippedLineCount: entry.skippedLineCount,
+    alignmentAudioSource: entry.alignmentAudioSource ?? prov.alignmentAudioSource,
+    alignmentAudioDetail: entry.alignmentAudioDetail ?? prov.alignmentAudioDetail,
+    scoringVersion: entry.scoringVersion ?? LYRIC_SYNC_SCORING_VERSION,
+    ...(typeof entry.avgWordConfidence === 'number'
+      ? { avgWordConfidence: entry.avgWordConfidence }
+      : {}),
+    ...(typeof entry.reliableWordRatio === 'number'
+      ? { reliableWordRatio: entry.reliableWordRatio }
+      : {}),
   };
 
   const nonce = crypto.randomBytes(6).toString('hex');
@@ -179,6 +208,17 @@ export async function writeCacheEntryAtomic(
   } finally {
     await fh.close();
   }
+
+  // Keep at most ONE bounded rollback copy (`.prev.json`) when replacing an existing cache file.
+  try {
+    await fsp.access(destPath, fs.constants.F_OK);
+    const prevTmp = path.join(cacheDir, `.${filename}.${nonce}.prev.tmp`);
+    await fsp.copyFile(destPath, prevTmp);
+    await fsp.rename(prevTmp, prevPath);
+  } catch {
+    // No previous file existed — nothing to back up.
+  }
+
   await fsp.rename(tmpPath, destPath);
   return destPath;
 }
@@ -379,6 +419,121 @@ export class LyricSyncService {
     if (filter?.modelId && entry.modelId !== filter.modelId) return null;
     if (filter?.mode && entry.mode !== filter.mode) return null;
     return entry;
+  }
+
+  /**
+   * Read-only provenance audit over existing AI Word-Sync cache JSON files.
+   * Reuses `aiStemsManager.checkCachedStems` strictly read-only to report which
+   * `full_mix` / `unknown` cached tracks already have a ready raw vocal stem on disk.
+   */
+  public async getProvenanceSummary(opts?: {
+    pathsOverride?: WordSyncPaths;
+    trackIds?: string[];
+  }): Promise<WordSyncProvenanceSummary> {
+    const paths = opts?.pathsOverride ?? getWordSyncPaths();
+    const filterSet =
+      Array.isArray(opts?.trackIds) && opts.trackIds.length > 0
+        ? new Set(opts.trackIds.map(String))
+        : null;
+
+    const cachedByTrack = new Map<string, AlignmentAudioSource>();
+    try {
+      const files = await fsp.readdir(paths.cacheDir);
+      for (const name of files) {
+        if (!name.endsWith('.json') || name.endsWith('.prev.json') || name.startsWith('.')) {
+          continue;
+        }
+        try {
+          const raw = await fsp.readFile(path.join(paths.cacheDir, name), 'utf8');
+          const parsed = JSON.parse(raw) as Partial<LyricSyncCacheEntry>;
+          if (
+            !parsed ||
+            parsed.version !== LYRIC_SYNC_CACHE_VERSION ||
+            typeof parsed.trackId !== 'string' ||
+            !Array.isArray(parsed.lines)
+          ) {
+            continue;
+          }
+          if (filterSet && !filterSet.has(parsed.trackId)) continue;
+          const src = resolveAlignmentAudioSource(parsed as LyricSyncCacheEntry);
+          const prev = cachedByTrack.get(parsed.trackId);
+          // Prefer reporting the highest-quality cached source if multiple hash entries exist
+          if (!prev || src === 'raw_vocals' || (prev === 'unknown' && src === 'full_mix')) {
+            cachedByTrack.set(parsed.trackId, src);
+          }
+        } catch {
+          // ignore unreadable/corrupt single entry
+        }
+      }
+    } catch {
+      // missing cache dir is fine
+    }
+
+    const lib = await readJsonStore<{ tracks?: AudioTrack[] }>('library', {}).catch(() => ({
+      tracks: [] as AudioTrack[],
+    }));
+    const trackMap = new Map<string, AudioTrack>();
+    for (const t of lib.tracks ?? []) {
+      trackMap.set(t.id, t);
+    }
+
+    let rawVocalsCount = 0;
+    let fullMixCount = 0;
+    let unknownCount = 0;
+    const upgradeableFullMixIds: string[] = [];
+    const upgradeableUnknownIds: string[] = [];
+    const byTrack: Record<string, TrackProvenanceInfo> = {};
+
+    const idsToInspect = new Set<string>([
+      ...cachedByTrack.keys(),
+      ...(filterSet ? Array.from(filterSet) : []),
+    ]);
+
+    for (const trackId of idsToInspect) {
+      const cachedSource = cachedByTrack.get(trackId) ?? 'none';
+      if (cachedSource === 'raw_vocals') rawVocalsCount += 1;
+      else if (cachedSource === 'full_mix') fullMixCount += 1;
+      else if (cachedSource === 'unknown') unknownCount += 1;
+
+      let hasRawVocalStem = false;
+      let hasDryVocalStem = false;
+      const track = trackMap.get(trackId);
+      if (track) {
+        const stems = await aiStemsManager
+          .checkCachedStems(track.filePath, track.fileSize, track.mtimeMs)
+          .catch(() => null);
+        if (stems?.cached) {
+          hasDryVocalStem = Boolean(stems.dryVocalsPath);
+          hasRawVocalStem = Boolean(stems.dryVocalsPath || stems.vocalsPath);
+        }
+      }
+
+      const canUpgradeToRawVocals =
+        hasRawVocalStem && (cachedSource === 'full_mix' || cachedSource === 'unknown');
+      if (canUpgradeToRawVocals && cachedSource === 'full_mix') {
+        upgradeableFullMixIds.push(trackId);
+      } else if (canUpgradeToRawVocals && cachedSource === 'unknown') {
+        upgradeableUnknownIds.push(trackId);
+      }
+
+      byTrack[trackId] = {
+        trackId,
+        cachedSource,
+        hasRawVocalStem,
+        hasDryVocalStem,
+        canUpgradeToRawVocals,
+      };
+    }
+
+    return {
+      totalCached: cachedByTrack.size,
+      rawVocalsCount,
+      fullMixCount,
+      unknownCount,
+      upgradeableFullMixIds,
+      upgradeableUnknownIds,
+      byTrack,
+    };
   }
 
   private waitForGpuAvailable(registerCancel: (fn: (() => void) | null) => void): Promise<boolean> {
@@ -924,14 +1079,18 @@ export class LyricSyncService {
     let rawLrc: string;
     let audioPath: string;
     let audioSource: LyricAudioSource;
+    let hasRawVocals = false;
     let hasDryVocals = false;
     let vocabJson: Record<string, number> | null = null;
+    const preferRaw = req.audioSourcePreference === 'full_mix' ? false : req.preferRawVocals !== false;
 
     if (opts?.resolvedTrackOverride) {
       track = opts.resolvedTrackOverride.track;
       rawLrc = opts.resolvedTrackOverride.rawLrc;
       audioPath = opts.resolvedTrackOverride.audioPath;
       audioSource = opts.resolvedTrackOverride.audioSource;
+      hasRawVocals = audioSource === 'vocals_dry' || audioSource === 'vocals';
+      hasDryVocals = audioSource === 'vocals_dry';
       vocabJson = opts.resolvedTrackOverride.vocabJson ?? null;
     } else {
       const lib = await readJsonStore<{ tracks?: AudioTrack[] }>('library', {});
@@ -949,11 +1108,13 @@ export class LyricSyncService {
       const stems = await aiStemsManager
         .checkCachedStems(track.filePath, track.fileSize, track.mtimeMs)
         .catch(() => null);
-      if (stems?.cached && stems.dryVocalsPath) {
+      hasDryVocals = Boolean(stems?.cached && stems.dryVocalsPath);
+      hasRawVocals = Boolean(stems?.cached && (stems.dryVocalsPath || stems.vocalsPath));
+
+      if (preferRaw && stems?.cached && stems.dryVocalsPath) {
         audioPath = stems.dryVocalsPath;
         audioSource = 'vocals_dry';
-        hasDryVocals = true;
-      } else if (stems?.cached && stems.vocalsPath) {
+      } else if (preferRaw && stems?.cached && stems.vocalsPath) {
         audioPath = stems.vocalsPath;
         audioSource = 'vocals';
       } else {
@@ -977,6 +1138,7 @@ export class LyricSyncService {
 
     const lrcHash = computeBaseLrcHash(parsed.lines);
     const resolvedModelId = spec?.id ?? modelId;
+    const incomingProv = mapLyricAudioSourceToProvenance(audioSource);
     const flightKey = buildAlignmentCacheKey({
       trackId: track.id,
       audioSource,
@@ -985,17 +1147,37 @@ export class LyricSyncService {
       lrcHash,
     });
 
+    const existingCached = await readCacheEntry(paths.cacheDir, track.id, lrcHash);
+    const existingSource = resolveAlignmentAudioSource(existingCached);
+
     if (!req.force) {
-      const cached = await readCacheEntry(paths.cacheDir, track.id, lrcHash);
-      if (cached && cached.modelId === resolvedModelId && cached.mode === mode) {
-        const canUpgrade = cached.audioSource === 'bandpass_mix' && hasDryVocals;
+      if (existingCached && existingCached.modelId === resolvedModelId && existingCached.mode === mode) {
+        const canUpgrade =
+          hasRawVocals && (existingSource === 'full_mix' || existingSource === 'unknown');
         return {
           ok: true,
           fromCache: true,
-          canUpgradeToDryVocals: canUpgrade,
-          entry: cached,
+          canUpgradeToDryVocals: canUpgrade || (existingCached.audioSource === 'bandpass_mix' && hasDryVocals),
+          canUpgradeToRawVocals: canUpgrade,
+          entry: existingCached,
         };
       }
+    }
+
+    // Downgrade guard: never silently overwrite an existing Raw Vocals alignment with Full Mix.
+    if (
+      existingCached &&
+      existingSource === 'raw_vocals' &&
+      incomingProv.alignmentAudioSource === 'full_mix' &&
+      !req.allowDowngradeToFullMix
+    ) {
+      return {
+        ok: false,
+        downgradeBlocked: true,
+        entry: existingCached,
+        error:
+          'Refused to overwrite existing Raw Vocals alignment with Full Mix. Pass explicit downgrade confirmation to replace it.',
+      };
     }
 
     // Deduplicate identical in-flight alignment requests instead of cancelling & restarting!
@@ -1188,6 +1370,7 @@ export class LyricSyncService {
                   rmsDb: msg.rmsDb,
                   rmsStartMs: msg.rmsStartMs,
                   rmsHopMs: msg.rmsHopMs ?? 10,
+                  audioSource,
                 },
                 baseByIdx,
                 nextStartByIdx,
@@ -1237,16 +1420,8 @@ export class LyricSyncService {
               const lines = Array.from(mergedByIdx.values()).sort(
                 (a, b) => a.lineIndex - b.lineIndex
               );
-              const alignedLines = lines.filter((l) => l.source === 'aligned');
-              const fallbackCount = lines.filter((l) => l.source === 'fallback_linear').length;
-              const skippedCount = lines.filter((l) => l.source === 'skipped_nonvocal').length;
-              const avgConf =
-                alignedLines.length > 0
-                  ? Math.round(
-                      (alignedLines.reduce((a, b) => a + b.confidence, 0) / alignedLines.length) *
-                        1000
-                    ) / 1000
-                  : 0;
+              const diag = computeAlignmentDiagnostics(lines);
+              const prov = mapLyricAudioSourceToProvenance(audioSource);
 
               const entry: LyricSyncCacheEntry = {
                 version: LYRIC_SYNC_CACHE_VERSION,
@@ -1258,10 +1433,15 @@ export class LyricSyncService {
                 createdAt: Date.now(),
                 durationMs: msg.durationMs ?? trackDurationMs,
                 lines,
-                avgConfidence: avgConf,
-                alignedLineCount: alignedLines.length,
-                fallbackLineCount: fallbackCount,
-                skippedLineCount: skippedCount,
+                avgConfidence: diag.avgConfidence,
+                alignedLineCount: diag.alignedLineCount,
+                fallbackLineCount: diag.fallbackLineCount,
+                skippedLineCount: diag.skippedLineCount,
+                alignmentAudioSource: prov.alignmentAudioSource,
+                alignmentAudioDetail: prov.alignmentAudioDetail,
+                scoringVersion: LYRIC_SYNC_SCORING_VERSION,
+                avgWordConfidence: diag.avgWordConfidence,
+                reliableWordRatio: diag.reliableWordRatio,
               };
               resolve({ ok: true, entry });
             }

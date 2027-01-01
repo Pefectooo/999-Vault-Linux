@@ -31,7 +31,12 @@ import { useThemeStore } from '../stores/useThemeStore';
 import { useUIStore } from '../stores/useUIStore';
 import { useTrackEnrichment } from '../hooks/useTrackEnrichment';
 import { getEraAccent, resolveCanonicalEra } from '../constants/eras';
-import { computeBaseLrcHash } from '../audio/lyricSyncTypes';
+import {
+  computeBaseLrcHash,
+  formatAlignmentSourceLabel,
+  formatAlignmentSourceShortTag,
+  resolveAlignmentAudioSource,
+} from '../audio/lyricSyncTypes';
 import {
   buildKaraokeTrackIdentity,
   formatPacingTooltip,
@@ -731,19 +736,48 @@ export const LyricsPanel: React.FC = () => {
                 <span className="text-[11px] font-bold tracking-wide text-white/92">Live Lyrics</span>
                 {/* Tooltip holds the nerdy pacer counts and anomaly flags so the sidebar
                  * doesn't turn into an air-traffic-control cockpit full of blinking pills. */}
-                {activeAiLines && activeAiLines.length > 0 && (
-                  <span
-                    className="px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-400/35 text-[9px] font-mono font-bold text-violet-200"
-                    title={formatPacingTooltip(
-                      pacedAiResult?.stats,
-                      focus.lineIndex >= 0
-                        ? activeAiLines.find((l) => l.lineIndex === timeline.lines[focus.lineIndex]?.index)?.timingFlags
-                        : undefined
-                    )}
-                  >
-                    AI
-                  </span>
-                )}
+                {activeAiLines && activeAiLines.length > 0 && (() => {
+                  const provSource = resolveAlignmentAudioSource(aiCacheEntry);
+                  const shortTag = formatAlignmentSourceShortTag(provSource);
+                  const sourceLabel = formatAlignmentSourceLabel(provSource);
+                  const badgeToneClass =
+                    provSource === 'raw_vocals'
+                      ? 'bg-emerald-500/20 border-emerald-400/35 text-emerald-200'
+                      : provSource === 'full_mix'
+                        ? 'bg-sky-500/20 border-sky-400/35 text-sky-200'
+                        : 'bg-amber-500/15 border-amber-400/35 text-amber-200';
+                  const diagParts: string[] = [`Source: ${sourceLabel}`];
+                  if (aiCacheEntry && Number.isFinite(aiCacheEntry.avgConfidence) && aiCacheEntry.avgConfidence > 0) {
+                    diagParts.push(`Avg CTC prob: ${Math.round(aiCacheEntry.avgConfidence * 100)}%`);
+                  }
+                  if (aiCacheEntry && typeof aiCacheEntry.reliableWordRatio === 'number') {
+                    diagParts.push(`Reliable (≥35%): ${Math.round(aiCacheEntry.reliableWordRatio * 100)}%`);
+                  }
+                  if (aiCacheEntry && typeof aiCacheEntry.fallbackLineCount === 'number') {
+                    diagParts.push(`Fallback lines: ${aiCacheEntry.fallbackLineCount}`);
+                  }
+                  const pacerTip = formatPacingTooltip(
+                    pacedAiResult?.stats,
+                    focus.lineIndex >= 0
+                      ? activeAiLines.find((l) => l.lineIndex === timeline.lines[focus.lineIndex]?.index)?.timingFlags
+                      : undefined
+                  );
+                  const fullTip = [
+                    `AI Word-Sync — ${diagParts.join(' · ')}`,
+                    '(CTC confidence is raw acoustic probability, not human sync %.)',
+                    pacerTip,
+                  ]
+                    .filter(Boolean)
+                    .join('\n');
+                  return (
+                    <span
+                      className={`shrink-0 whitespace-nowrap px-1.5 py-0.5 rounded border text-[9px] font-mono font-bold ${badgeToneClass}`}
+                      title={fullTip}
+                    >
+                      AI · {shortTag}
+                    </span>
+                  );
+                })()}
                 <span className="text-[9.5px] font-mono text-white/45 truncate">
                   {activeAiLines && activeAiLines.length > 0
                     ? 'AI Word-Sync'

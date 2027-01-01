@@ -11,7 +11,10 @@ import { describe, expect, it, vi, afterEach } from 'vitest';
 import {
   buildAlignmentCacheKey,
   buildLyricSyncCacheFilename,
+  computeAlignmentDiagnostics,
   computeBaseLrcHash,
+  formatAudioSourceShortName,
+  resolveAlignmentAudioSource,
   resolveKaraokeSyncDisplayStatus,
   sanitizeAiWordSyncSettings,
   type AlignedLine,
@@ -55,7 +58,11 @@ import {
   writeEngineManifestAtomic,
   readEngineManifest,
 } from '../../electron/lyricSyncInstaller';
-import { LyricSyncService } from '../../electron/lyricSyncService';
+import {
+  LyricSyncService,
+  readCacheEntry,
+  writeCacheEntryAtomic,
+} from '../../electron/lyricSyncService';
 import {
   getGpuLockOwner,
   releaseGpuLock,
@@ -1083,8 +1090,10 @@ describe('Wave 5 — First-Click Toggle Reliability, Batch Queue, gpuLock Auto-R
       }),
     });
     expect(activeCached.headerLabel).toBe('AI Word-Sync');
-    expect(activeCached.headerDetail).toBe('MMS-300M • Balanced • vocals_dry');
-    expect(activeCached.pillLabel).toBe('AI Active (Cached)');
+    expect(activeCached.headerDetail).toBe('MMS-300M • Balanced • Raw Vocals');
+    expect(activeCached.pillLabel).toBe('AI · RAW');
+    expect(activeCached.sourceBadge).toBe('RAW');
+    expect(activeCached.sourceTone).toBe('raw');
     expect(activeCached.pillTone).toBe('active');
 
     // 2. Aligning in progress -> does NOT falsely claim AI Word-Sync in header before active
@@ -1724,6 +1733,299 @@ describe('Wave 6 — Word/Line Timing Pacer, Offscreen Culling, Frame Evaluation
     expect(panelSrc.indexOf('upNextEntries')).toBeLessThan(
       panelSrc.indexOf("if (position === 'hidden') return null;")
     );
+  });
+});
+
+describe('Wave 7 — Audio Source Provenance, Safe Upgrade & Raw-Vocal Audit', () => {
+  it('resolves legacy cache entries without audio source honestly to unknown', () => {
+    const legacyEntry = {
+      audioSource: undefined as unknown as import('../audio/lyricSyncTypes').LyricAudioSource,
+    };
+    expect(resolveAlignmentAudioSource(legacyEntry)).toBe('unknown');
+    expect(formatAudioSourceShortName(undefined)).toBe('unknown');
+
+    const status = resolveKaraokeSyncDisplayStatus({
+      trackId: 'trk_legacy',
+      effectiveSyncMode: 'ai',
+      hasLyrics: true,
+      hasSyncedLyrics: true,
+      hasNativeWordSync: false,
+      engineReady: true,
+      aiActive: true,
+      aiFromCache: true,
+      cacheEntry: {
+        modelId: 'mms-300m-1130-forced-aligner',
+        mode: 'balanced',
+        audioSource: undefined as unknown as import('../audio/lyricSyncTypes').LyricAudioSource,
+        avgConfidence: 0.32,
+        fallbackLineCount: 2,
+      },
+    });
+    expect(status.pillLabel).toBe('AI · ?');
+    expect(status.sourceBadge).toBe('?');
+    expect(status.sourceTone).toBe('unknown');
+    expect(status.tooltip).toContain('Unknown (legacy cache)');
+    expect(status.tooltip).toContain('Fallback lines: 2');
+    expect(status.tooltip).toContain('raw acoustic probability');
+  });
+
+  it('persists alignmentAudioSource, creates single .prev.json backup, and preserves full_mix on empty/failed write', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), '999-vault-w7-prov-'));
+    try {
+      const baseLine: AlignedLine = {
+        lineIndex: 0,
+        lrcStartMs: 1000,
+        startMs: 1020,
+        endMs: 2400,
+        speechEndMs: 2300,
+        confidence: 0.62,
+        source: 'aligned',
+        words: [{ text: 'Remember', startMs: 1020, endMs: 1500, confidence: 0.75 }],
+      };
+
+      const fullMixEntry: import('../audio/lyricSyncTypes').LyricSyncCacheEntry = {
+        version: 1,
+        trackId: 'trk_prov',
+        lrcHash: 'aabbccddeeff',
+        modelId: 'mms-300m-1130-forced-aligner',
+        mode: 'balanced',
+        audioSource: 'bandpass_mix',
+        createdAt: 1000,
+        durationMs: 3000,
+        lines: [baseLine],
+        avgConfidence: 0.62,
+        alignedLineCount: 1,
+        fallbackLineCount: 0,
+        skippedLineCount: 0,
+      };
+
+      const destPath = await writeCacheEntryAtomic(tmp, fullMixEntry);
+      const originalRaw = await fs.readFile(destPath, 'utf8');
+      const parsedMix = await readCacheEntry(tmp, 'trk_prov', 'aabbccddeeff');
+      expect(parsedMix?.alignmentAudioSource).toBe('full_mix');
+      expect(parsedMix?.alignmentAudioDetail).toBe('full_mix');
+
+      // Failed/empty write must NEVER touch existing full_mix cache file
+      await expect(
+        writeCacheEntryAtomic(tmp, { ...fullMixEntry, audioSource: 'vocals_dry', lines: [] })
+      ).rejects.toThrow(/empty/i);
+      expect(await fs.readFile(destPath, 'utf8')).toBe(originalRaw);
+
+      // Successful upgrade to raw_vocals replaces atomically and writes single .prev.json backup
+      await writeCacheEntryAtomic(tmp, {
+        ...fullMixEntry,
+        audioSource: 'vocals_dry',
+        alignmentAudioSource: 'raw_vocals',
+        alignmentAudioDetail: 'ai_stem_vocals',
+        createdAt: 2000,
+      });
+      const upgraded = await readCacheEntry(tmp, 'trk_prov', 'aabbccddeeff');
+      expect(upgraded?.alignmentAudioSource).toBe('raw_vocals');
+      expect(upgraded?.alignmentAudioDetail).toBe('ai_stem_vocals');
+
+      const prevPath = path.join(tmp, `${buildLyricSyncCacheFilename('trk_prov', 'aabbccddeeff').replace(/\.json$/, '')}.prev.json`);
+      const backupRaw = await fs.readFile(prevPath, 'utf8');
+      expect(JSON.parse(backupRaw).alignmentAudioSource).toBe('full_mix');
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('blocks silent raw_vocals -> full_mix downgrade unless explicitly allowed', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), '999-vault-w7-guard-'));
+    const svc = new LyricSyncService();
+    svc.setCustomSpawnerForTests(() => {
+      const ee = new EventEmitter() as unknown as ChildProcess;
+      const stdout = new PassThrough();
+      const stderr = new PassThrough();
+      const stdin = new PassThrough();
+      (ee as unknown as Record<string, unknown>).stdout = stdout;
+      (ee as unknown as Record<string, unknown>).stderr = stderr;
+      (ee as unknown as Record<string, unknown>).stdin = stdin;
+      (ee as unknown as Record<string, unknown>).pid = undefined;
+      (ee as unknown as Record<string, unknown>).exitCode = null;
+      (ee as unknown as Record<string, unknown>).killed = false;
+      (ee as unknown as Record<string, unknown>).kill = () => {
+        (ee as unknown as Record<string, unknown>).killed = true;
+        return true;
+      };
+      setImmediate(() => {
+        stdout.write(JSON.stringify({ type: 'ready', device: 'cpu', backend: 'cpu' }) + '\n');
+      });
+      let buf = '';
+      stdin.on('data', (chunk: Buffer) => {
+        buf += chunk.toString('utf8');
+        const lines = buf.split('\n');
+        buf = lines.pop() ?? '';
+        for (const ln of lines) {
+          if (!ln.trim()) continue;
+          const cmd = JSON.parse(ln) as { cmd?: string; requestId?: string; lines?: Array<{ lineIndex: number; lrcStartMs: number; lrcEndMs: number; tokens?: Array<{ index: number; originalText: string; isPunctuation: boolean }> }> };
+          if (cmd.cmd === 'align' && cmd.requestId) {
+            const alignedLines = (cmd.lines ?? []).map((pl) => ({
+              lineIndex: pl.lineIndex,
+              startMs: pl.lrcStartMs,
+              endMs: pl.lrcEndMs,
+              words: (pl.tokens ?? [])
+                .filter((t) => !t.isPunctuation)
+                .map((t, i) => ({
+                  wordIndex: t.index,
+                  text: t.originalText,
+                  startMs: pl.lrcStartMs + i * 250,
+                  endMs: pl.lrcStartMs + (i + 1) * 250,
+                  confidence: 0.72,
+                })),
+            }));
+            setImmediate(() => {
+              stdout.write(
+                JSON.stringify({
+                  type: 'window_done',
+                  requestId: cmd.requestId,
+                  windowIndex: 0,
+                  totalWindows: 1,
+                  progress: 100,
+                  lines: alignedLines,
+                }) + '\n'
+              );
+              stdout.write(
+                JSON.stringify({
+                  type: 'done',
+                  requestId: cmd.requestId,
+                  totalWindows: 1,
+                  durationMs: 10000,
+                }) + '\n'
+              );
+            });
+          }
+        }
+      });
+      return ee;
+    });
+    try {
+      const paths = getWordSyncPaths({ configDir: tmp, cacheDir: path.join(tmp, 'cache') });
+      const rawLrc = '[00:01.00]Remember me\n[00:03.20]Hold on';
+      const track = makeFakeTrack('trk_guard');
+
+      // Initial Raw Vocals alignment succeeds
+      const r1 = await svc.alignTrack(
+        { trackId: track.id, mode: 'balanced' },
+        {
+          pathsOverride: paths,
+          resolvedTrackOverride: {
+            track,
+            rawLrc,
+            audioPath: '/tmp/trk_guard_vocals.flac',
+            audioSource: 'vocals_dry',
+          },
+        }
+      );
+      expect(r1.ok).toBe(true);
+      expect(r1.entry?.alignmentAudioSource).toBe('raw_vocals');
+
+      // Forced Full Mix run without explicit allowDowngradeToFullMix is blocked!
+      const r2 = await svc.alignTrack(
+        { trackId: track.id, mode: 'balanced', force: true },
+        {
+          pathsOverride: paths,
+          resolvedTrackOverride: {
+            track,
+            rawLrc,
+            audioPath: '/tmp/trk_guard_mix.mp3',
+            audioSource: 'bandpass_mix',
+          },
+        }
+      );
+      expect(r2.ok).toBe(false);
+      expect(r2.downgradeBlocked).toBe(true);
+
+      const hash = computeBaseLrcHash(parseLrc(rawLrc, 'sidecar').lines);
+      const stillRaw = await readCacheEntry(paths.cacheDir, track.id, hash);
+      expect(stillRaw?.alignmentAudioSource).toBe('raw_vocals');
+
+      // Explicit allowDowngradeToFullMix permits replacement
+      const r3 = await svc.alignTrack(
+        { trackId: track.id, mode: 'balanced', force: true, allowDowngradeToFullMix: true },
+        {
+          pathsOverride: paths,
+          resolvedTrackOverride: {
+            track,
+            rawLrc,
+            audioPath: '/tmp/trk_guard_mix.mp3',
+            audioSource: 'bandpass_mix',
+          },
+        }
+      );
+      expect(r3.ok).toBe(true);
+      expect(r3.entry?.alignmentAudioSource).toBe('full_mix');
+    } finally {
+      svc.shutdownAll();
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('computes honest reliableWordRatio excluding isAdlib and punctuation without mutating raw confidence', () => {
+    const lines: AlignedLine[] = [
+      {
+        lineIndex: 0,
+        lrcStartMs: 1000,
+        startMs: 1000,
+        endMs: 4000,
+        speechEndMs: 3200,
+        confidence: 0.474,
+        source: 'aligned',
+        words: [
+          { text: 'on', startMs: 1000, endMs: 1300, confidence: 0.82 },
+          { text: 'me', startMs: 1300, endMs: 1600, confidence: 0.637 },
+          { text: 'I', startMs: 1600, endMs: 1660, confidence: 0.01 },
+          { text: '—', startMs: 1660, endMs: 1660, confidence: 1, isPunctuation: true },
+          { text: '(Oh)', startMs: 3200, endMs: 4000, confidence: 0.002, isAdlib: true },
+        ],
+      },
+    ];
+    const diag = computeAlignmentDiagnostics(lines);
+    // Non-adlib, non-punctuation words: on (0.82), me (0.637), I (0.01) => 2/3 reliable >= 0.35
+    expect(diag.reliableWordRatio).toBeCloseTo(0.667, 2);
+    expect(diag.avgConfidence).toBe(0.474);
+    expect(lines[0]!.words[2]!.confidence).toBe(0.01); // raw probability untouched!
+    expect(lines[0]!.words[4]!.confidence).toBe(0.002); // adlib untouched!
+  });
+
+  it('clamps extreme raw-vocal pre-roll grab across lrcStartMs and preserves scroll identity across upgrades', () => {
+    const baseLines = new Map([
+      [9, { index: 9, text: 'Posted on the block', startMs: 29020, endMs: 31500 }],
+    ]);
+    const nextMap = new Map([[9, 31800]]);
+    const processed = postprocessAlignedWindow(
+      {
+        audioSource: 'vocals_dry',
+        rmsStartMs: 28000,
+        rmsHopMs: 10,
+        rmsDb: new Array(400).fill(-22),
+        lines: [
+          {
+            lineIndex: 9,
+            startMs: 28429,
+            endMs: 31200,
+            words: [
+              { wordIndex: 0, text: 'Posted', startMs: 28429, endMs: 29210, confidence: 0.208 },
+              { wordIndex: 1, text: 'on', startMs: 29210, endMs: 29400, confidence: 0.5 },
+              { wordIndex: 2, text: 'the', startMs: 29400, endMs: 29550, confidence: 0.1 },
+              { wordIndex: 3, text: 'block', startMs: 29550, endMs: 30100, confidence: 0.6 },
+            ],
+          },
+        ],
+      },
+      baseLines,
+      nextMap,
+      60000
+    );
+    expect(processed.length).toBe(1);
+    expect(processed[0]!.words[0]!.startMs).toBeGreaterThanOrEqual(28900);
+    expect(processed[0]!.words[0]!.confidence).toBe(0.208);
+
+    // Track identity key stays identical across full_mix -> raw_vocals upgrade so scroll never resets
+    const idBefore = buildKaraokeTrackIdentity('trk_9', 'hash999', true);
+    const idAfter = buildKaraokeTrackIdentity('trk_9', 'hash999', true);
+    expect(shouldResetKaraokeScrollTrack(idBefore, idAfter)).toBe(false);
   });
 });
 
