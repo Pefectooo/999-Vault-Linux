@@ -166,9 +166,9 @@ export const TopBar: React.FC = () => {
               type="button"
               onClick={() => void handleImport()}
               disabled={scanning}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white text-[#0a0b0e] hover:bg-white/90 shadow-[0_4px_16px_rgba(0,0,0,0.28)] transition disabled:opacity-50 whitespace-nowrap shrink-0"
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-[var(--accent)]/18 hover:bg-[var(--accent)]/28 border border-[var(--accent)]/40 text-white shadow-[0_4px_16px_rgba(0,0,0,0.22)] transition disabled:opacity-50 whitespace-nowrap shrink-0"
             >
-              <FolderPlus size={13} />
+              <FolderPlus size={13} style={{ color: 'var(--accent)' }} />
               <span className="hidden sm:inline">{scanning ? 'Scanning...' : 'Import'}</span>
             </button>
           </VaultTooltip>

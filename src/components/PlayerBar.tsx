@@ -13,11 +13,8 @@ import {
   Info,
   Maximize2,
   ListMusic,
-  Sliders,
-  SlidersHorizontal,
   Disc3,
   PictureInPicture2,
-  Scissors,
   MoreHorizontal,
   Square,
   CloudRain,
@@ -71,15 +68,11 @@ export const PlayerBar: React.FC = () => {
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite);
   const openSongInfo = useUIStore((s) => s.openSongInfo);
   const openCoverPicker = useUIStore((s) => s.openCoverPicker);
-  const openClipMaker = useUIStore((s) => s.openClipMaker);
   const karaokeOpen = useUIStore((s) => s.karaokeOpen);
   const setKaraokeOpen = useUIStore((s) => s.setKaraokeOpen);
   const cinemaOpen = useUIStore((s) => s.cinemaOpen);
-  const setCinemaOpen = useUIStore((s) => s.setCinemaOpen);
-  const setStudioFxOpen = useUIStore((s) => s.setStudioFxOpen);
   const queueOpen = useUIStore((s) => s.queueOpen);
   const setQueueOpen = useUIStore((s) => s.setQueueOpen);
-  const setEqModalOpen = useUIStore((s) => s.setEqModalOpen);
   const floatingMiniPlayerOpen = useUIStore((s) => s.floatingMiniPlayerOpen);
   const toggleFloatingMiniPlayer = useUIStore((s) => s.toggleFloatingMiniPlayer);
   const pushHudToast = useUIStore((s) => s.pushHudToast);
@@ -321,9 +314,9 @@ export const PlayerBar: React.FC = () => {
           <VocalIsolatorControl compact popoverPlacement="up" popoverAlign="right" />
           <SlowedReverbControl compact popoverAlign="right" />
 
-          {/* Always-available 3-dots Studio Tools overflow menu */}
+          {/* Always-available 3-dots Playback Options overflow menu */}
           <div className="relative inline-flex items-center shrink-0" ref={toolsRef}>
-            <VaultTooltip label="More Studio Tools (Sleep Timer, Clip, FX, EQ, Visualizer)">
+            <VaultTooltip label={toolsOpen ? '' : 'Playback Options (Stop After, Auto-Mix, Sleep Timer)'}>
               <button
                 type="button"
                 onClick={() => setToolsOpen((v) => !v)}
@@ -333,7 +326,8 @@ export const PlayerBar: React.FC = () => {
                     : 'text-[var(--text-muted)] hover:text-white hover:bg-white/[0.08]'
                 }`}
                 style={overflowToolsActive ? { color: 'var(--accent)' } : undefined}
-                aria-label="More Studio Tools"
+                aria-label="Playback Options"
+                aria-expanded={toolsOpen}
               >
                 <MoreHorizontal size={15} />
                 {overflowToolsActive && (
@@ -348,82 +342,8 @@ export const PlayerBar: React.FC = () => {
             {toolsOpen && (
               <div className="vault-popover absolute right-0 bottom-full mb-2.5 w-64 p-2 z-50 space-y-1 animate-pop-in">
                 <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-white/45">
-                  Studio Tools
+                  Playback Options
                 </div>
-                <button
-                  type="button"
-                  disabled={!track}
-                  onClick={() => {
-                    setToolsOpen(false);
-                    if (track) openClipMaker(track.id);
-                  }}
-                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs text-white/85 hover:bg-white/[0.08] disabled:opacity-35 transition"
-                >
-                  <span className="flex items-center gap-2">
-                    <Scissors size={14} /> Cut Audio Clip
-                  </span>
-                  <kbd className="text-[10px] font-mono text-white/45">C</kbd>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setToolsOpen(false);
-                    setAmbientModalOpen(true);
-                  }}
-                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs text-white/85 hover:bg-white/[0.08] transition"
-                >
-                  <span className="flex items-center gap-2">
-                    <CloudRain size={14} style={ambientActive ? { color: 'var(--accent)' } : undefined} />
-                    Ambient Soundscape Lab
-                  </span>
-                  {ambientActive && <span className="text-[10px] text-emerald-400 font-semibold">ON</span>}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setToolsOpen(false);
-                    setStudioFxOpen(true);
-                  }}
-                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs text-white/85 hover:bg-white/[0.08] transition"
-                >
-                  <span className="flex items-center gap-2">
-                    <SlidersHorizontal size={14} style={studioFxActive ? { color: 'var(--accent)' } : undefined} />
-                    Studio FX Lab
-                  </span>
-                  {studioFxActive ? (
-                    <span className="text-[10px] text-emerald-400 font-semibold">ON</span>
-                  ) : (
-                    <kbd className="text-[10px] font-mono text-white/45">X</kbd>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setToolsOpen(false);
-                    setEqModalOpen(true);
-                  }}
-                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs text-white/85 hover:bg-white/[0.08] transition"
-                >
-                  <span className="flex items-center gap-2">
-                    <Sliders size={14} style={eqEnabled ? { color: 'var(--accent)' } : undefined} />
-                    10-Band Equalizer
-                  </span>
-                  {eqEnabled && <span className="text-[10px] text-emerald-400 font-semibold">ON</span>}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setToolsOpen(false);
-                    setCinemaOpen(!cinemaOpen);
-                  }}
-                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs text-white/85 hover:bg-white/[0.08] transition"
-                >
-                  <span className="flex items-center gap-2">
-                    <Disc3 size={14} style={cinemaOpen ? { color: 'var(--accent)' } : undefined} />
-                    Cinema Visualizer
-                  </span>
-                  <kbd className="text-[10px] font-mono text-white/45">V</kbd>
-                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -488,6 +408,19 @@ export const PlayerBar: React.FC = () => {
                 <div className="pt-1 border-t border-white/[0.08] flex items-center justify-between px-2.5 py-1.5">
                   <span className="text-[11px] text-white/60">Sleep Timer</span>
                   <SleepTimerControl popoverAlign="right" />
+                </div>
+                <div className="pt-1 border-t border-white/[0.08]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setToolsOpen(false);
+                      window.dispatchEvent(new CustomEvent('vault:open-studio-drawer'));
+                    }}
+                    className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[11.5px] font-medium text-white/70 hover:text-white hover:bg-white/[0.08] transition"
+                  >
+                    <span>Open Studio Drawer</span>
+                    <span aria-hidden="true" className="text-white/45">→</span>
+                  </button>
                 </div>
               </div>
             )}

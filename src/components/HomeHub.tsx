@@ -1,17 +1,19 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Disc3,
   FolderPlus,
   Gamepad2,
   Infinity as InfinityIcon,
+  Info,
   ListMusic,
   Maximize2,
   Pause,
   Play,
   Radio,
-  Search,
   Shuffle,
   TextQuote,
   TrendingUp,
@@ -20,6 +22,7 @@ import { useLibraryStore } from '../stores/useLibraryStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useStatsStore } from '../stores/useStatsStore';
 import { useRadioStore } from '../stores/useRadioStore';
+import { useThemeStore } from '../stores/useThemeStore';
 import { useUIStore } from '../stores/useUIStore';
 import { useXpStore } from '../stores/useXpStore';
 import { fetchDailySong, fetchOnThisDaySongs } from '../api/juicewrldApi';
@@ -67,13 +70,17 @@ export const HomeHub: React.FC = () => {
 
   const selectStation = useRadioStore((s) => s.selectStation);
   const resolveStationTracks = useRadioStore((s) => s.resolveStationTracks);
+  const rightPanelPosition = useThemeStore((s) => s.layout.lyricsPanelPosition);
 
   const setActiveView = useUIStore((s) => s.setActiveView);
   const setKaraokeOpen = useUIStore((s) => s.setKaraokeOpen);
-  const setCommandSearchOpen = useUIStore((s) => s.setCommandSearchOpen);
+  const openSongInfo = useUIStore((s) => s.openSongInfo);
   const setQueueOpen = useUIStore((s) => s.setQueueOpen);
   const openContextMenu = useUIStore((s) => s.openContextMenu);
   const pushToast = useUIStore((s) => s.pushToast);
+
+  const recentRailRef = useRef<HTMLDivElement | null>(null);
+  const showHomeUpNext = rightPanelPosition === 'hidden';
 
   const dailyGrailRolls = useXpStore((s) => s.dailyGrailRolls);
   const rollDailyGrail = useXpStore((s) => s.rollDailyGrail);
@@ -186,7 +193,19 @@ export const HomeHub: React.FC = () => {
 
   const losslessPct =
     tracks.length > 0
-      ? Math.round((tracks.filter((t) => t.lossless).length / tracks.length) * 100)
+      ? Math.round(
+          (tracks.filter(
+            (t) =>
+              t.lossless ||
+              /\.(flac|wav|alac|aiff|aif)$/i.test(t.fileName || t.filePath || '')
+          ).length /
+            tracks.length) *
+            100
+        )
+      : 0;
+  const taggedEraPct =
+    tracks.length > 0
+      ? Math.round((tracks.filter((t) => Boolean(t.eraCode)).length / tracks.length) * 100)
       : 0;
   const lyricsPct =
     tracks.length > 0
@@ -239,41 +258,40 @@ export const HomeHub: React.FC = () => {
       {/* Band 1: Live Collector Profile, Level, Prestige, Streak & Daily Quests */}
       <HomeCollectorStrip />
 
-      {/* Band 2: Editorial Bento Hero Stage (7-col Now Spinning + 5-col Real Up Next Queue) */}
+      {/* Band 2: Editorial Bento Hero Stage (expands full width when right sidebar already hosts Up Next) */}
       <section
         aria-label="Now Spinning and Up Next"
         className="grid grid-cols-1 @4xl:grid-cols-12 gap-5 items-stretch"
       >
-        {/* Left 7 Cols: Now Spinning Editorial Hero */}
+        {/* Now Spinning Editorial Hero */}
         <div
           onContextMenu={(e) => {
             if (!currentTrack) return;
             e.preventDefault();
             openContextMenu({ track: currentTrack, x: e.clientX, y: e.clientY });
           }}
-          className="@4xl:col-span-7 vault-glass rounded-[calc(var(--radius-ui)+8px)] border border-white/[0.08] p-6 flex flex-col justify-between gap-6 relative overflow-hidden"
+          className={`${showHomeUpNext ? '@4xl:col-span-7' : '@4xl:col-span-12'} vault-glass rounded-[calc(var(--radius-ui)+8px)] border border-white/[0.08] p-5 flex flex-col justify-between gap-4 relative overflow-hidden`}
           style={{
             background:
               'linear-gradient(128deg, color-mix(in srgb, var(--bg-aura-1) 20%, rgba(16,17,24,0.68)) 0%, rgba(11,12,17,0.78) 58%, color-mix(in srgb, var(--bg-aura-2) 14%, rgba(9,10,14,0.82)) 100%)',
           }}
         >
-          <div className="flex-1 flex flex-col justify-center min-w-0">
-            <div className="flex flex-col @lg:flex-row items-start @lg:items-center gap-6 min-w-0">
+          <div className="flex flex-col @lg:flex-row items-start @lg:items-center gap-5 min-w-0">
             <div
-              className="w-28 h-28 @xl:w-36 @xl:h-36 rounded-2xl overflow-hidden bg-white/[0.05] border border-white/[0.1] shrink-0"
+              className="w-24 h-24 @xl:w-32 @xl:h-32 rounded-2xl overflow-hidden bg-white/[0.05] border border-white/[0.1] shrink-0"
               style={{ boxShadow: 'var(--artwork-shadow)' }}
             >
               <TrackCover
                 track={currentTrack}
                 src={!currentTrack ? daily?.song?.cover : null}
                 title={currentTrack?.title ?? daily?.title ?? '999'}
-                iconSize={42}
+                iconSize={40}
                 loading="eager"
               />
             </div>
 
             <div className="min-w-0 flex-1">
-              <div className="text-[11px] font-medium text-[var(--text-muted)] mb-1">
+              <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-white/60 mb-1">
                 {currentTrack && currentTrackId === currentTrack.id && isPlaying
                   ? 'Now Spinning'
                   : currentTrack
@@ -282,14 +300,14 @@ export const HomeHub: React.FC = () => {
               </div>
 
               <h1
-                className="text-2xl @2xl:text-[30px] font-bold tracking-tight text-white leading-tight break-words"
+                className="text-2xl @2xl:text-[28px] font-bold tracking-tight text-white leading-tight break-words"
                 style={{ textWrap: 'balance' }}
               >
                 {currentTrack ? currentTrack.title : 'Your Local 999 Archive'}
               </h1>
 
               {/* Clean unboxed metadata row */}
-              <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs @lg:text-[13px] text-[var(--text-secondary)]">
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs @lg:text-[13px] text-white/75">
                 {currentTrack ? (
                   <>
                     <span className="truncate max-w-[240px]">{currentTrack.artist}</span>
@@ -307,7 +325,7 @@ export const HomeHub: React.FC = () => {
                     {currentTrack.codec && (
                       <>
                         <span aria-hidden="true" className="text-white/25">·</span>
-                        <span className="font-mono text-xs text-[var(--text-muted)]">
+                        <span className="font-mono text-xs text-white/60">
                           {currentTrack.codec}
                         </span>
                       </>
@@ -315,7 +333,7 @@ export const HomeHub: React.FC = () => {
                     {currentTrack.duration > 0 && (
                       <>
                         <span aria-hidden="true" className="text-white/25">·</span>
-                        <span className="font-mono tabular-nums text-xs text-[var(--text-muted)]">
+                        <span className="font-mono tabular-nums text-xs text-white/60">
                           {formatDuration(currentTrack.duration)}
                         </span>
                       </>
@@ -329,7 +347,7 @@ export const HomeHub: React.FC = () => {
               </div>
 
               {/* Primary + Secondary Action Controls */}
-              <div className="flex flex-wrap items-center gap-2 mt-5">
+              <div className="flex flex-wrap items-center gap-2 mt-4">
                 {currentTrack ? (
                   <button
                     type="button"
@@ -338,7 +356,7 @@ export const HomeHub: React.FC = () => {
                         ? void togglePlayPause()
                         : void playOrToggleTrack(currentTrack, tracks)
                     }
-                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold bg-white text-[#0a0b0e] hover:bg-white/90 transition active:scale-[0.98] whitespace-nowrap"
+                    className="inline-flex items-center gap-2 px-5 py-2 rounded-xl text-xs font-bold bg-white text-[#0a0b0e] hover:bg-white/90 transition active:scale-[0.98] whitespace-nowrap"
                   >
                     {currentTrackId === currentTrack.id && isPlaying ? (
                       <>
@@ -354,7 +372,7 @@ export const HomeHub: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void addFoldersAndScan()}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold transition hover:brightness-110 active:scale-[0.98] whitespace-nowrap"
+                    className="inline-flex items-center gap-2 px-5 py-2 rounded-xl text-xs font-bold transition hover:brightness-110 active:scale-[0.98] whitespace-nowrap"
                     style={{ background: 'var(--accent)', color: 'var(--accent-contrast, #0b0c10)' }}
                   >
                     <FolderPlus size={14} /> Scan Music Folder
@@ -364,7 +382,7 @@ export const HomeHub: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleShuffleVault}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-xs font-medium text-white transition whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-xs font-medium text-white transition whitespace-nowrap"
                 >
                   <Shuffle size={13} /> Shuffle
                 </button>
@@ -372,45 +390,46 @@ export const HomeHub: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setKaraokeOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.11] border border-white/[0.08] text-xs font-medium text-white transition whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.11] border border-white/[0.08] text-xs font-medium text-white transition whitespace-nowrap"
                 >
                   <Maximize2 size={13} /> Fullscreen
                 </button>
 
                 <button
                   type="button"
-                  onClick={() => setCommandSearchOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/[0.07] text-xs font-medium text-[var(--text-secondary)] hover:text-white transition whitespace-nowrap"
+                  onClick={() => (currentTrack ? openSongInfo(currentTrack.id) : setActiveView('library'))}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/[0.07] text-xs font-medium text-white/80 hover:text-white transition whitespace-nowrap"
                 >
-                  <Search size={13} /> Command
+                  <Info size={13} /> {currentTrack ? 'Track Info' : 'Browse Vault'}
                 </button>
               </div>
             </div>
           </div>
-          </div>
 
           {/* Crisp Hairline Vault Snapshot KPI Row */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-4 border-t border-white/[0.08]">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-3.5 border-t border-white/[0.08]">
             <div>
-              <div className="text-[11px] text-[var(--text-muted)]">Vault Files</div>
+              <div className="text-[11px] font-medium text-white/60">Vault Files</div>
               <div className="text-lg font-bold font-mono tabular-nums text-white mt-0.5">
                 {tracks.length.toLocaleString()}
               </div>
             </div>
             <div>
-              <div className="text-[11px] text-[var(--text-muted)]">Lossless</div>
+              <div className="text-[11px] font-medium text-white/60">
+                {losslessPct > 0 ? 'Lossless' : 'Tagged Eras'}
+              </div>
               <div className="text-lg font-bold font-mono tabular-nums text-emerald-400 mt-0.5">
-                {losslessPct}%
+                {losslessPct > 0 ? losslessPct : taggedEraPct}%
               </div>
             </div>
             <div>
-              <div className="text-[11px] text-[var(--text-muted)]">Synced Lyrics</div>
+              <div className="text-[11px] font-medium text-white/60">Synced Lyrics</div>
               <div className="text-lg font-bold font-mono tabular-nums text-sky-400 mt-0.5">
                 {lyricsPct}%
               </div>
             </div>
             <div>
-              <div className="text-[11px] text-[var(--text-muted)]">Listening Time</div>
+              <div className="text-[11px] font-medium text-white/60">Listening Time</div>
               <div
                 className="text-lg font-bold font-mono tabular-nums mt-0.5"
                 style={{ color: 'var(--accent)' }}
@@ -421,7 +440,8 @@ export const HomeHub: React.FC = () => {
           </div>
         </div>
 
-        {/* Right 5 Cols: Authoritative Up Next Queue Preview */}
+        {/* Right 5 Cols: Authoritative Up Next Queue Preview (only when right sidebar is hidden) */}
+        {showHomeUpNext && (
         <div className="@4xl:col-span-5 vault-glass rounded-[calc(var(--radius-ui)+8px)] border border-white/[0.08] p-5 flex flex-col justify-between gap-3">
           <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/[0.07]">
             <div className="min-w-0">
@@ -554,27 +574,10 @@ export const HomeHub: React.FC = () => {
             </div>
           )}
         </div>
+        )}
       </section>
 
-      {/* Band 3: Unified Daily Vault (Song of the Day + Grail Roll + On This Day) & Inline Ambient Lab */}
-      <HomeDailyAndAmbientBento
-        todayLabel={todayLabel}
-        loadingApi={loadingApi}
-        daily={daily}
-        dailyLocal={dailyLocal}
-        onThisDay={onThisDay}
-        todayGrail={todayGrail}
-        tracks={tracks}
-        trackById={trackById}
-        currentTrackId={currentTrackId}
-        isPlaying={isPlaying}
-        findLocalMatch={findLocalMatch}
-        onPlayOrToggleTrack={(tr, list) => void playOrToggleTrack(tr, list)}
-        onPlayTrack={(tr, list) => void playTrack(tr, list)}
-        onRollDailyGrail={handleRollDailyGrail}
-      />
-
-      {/* Band 4A: Recently Played / Recently Added Shelf */}
+      {/* Band 3A: Recently Played / Recently Added Shelf (promoted near top fold with arrows + edge fade) */}
       <section aria-label="Recently Played">
         <div className="flex items-center justify-between mb-3 gap-3">
           <div className="flex items-center gap-2">
@@ -583,19 +586,41 @@ export const HomeHub: React.FC = () => {
               {recentTracks.isFallback ? 'Recently Added' : 'Recently Played'}
             </h2>
           </div>
-          {tracks.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setActiveView('library')}
-              className="inline-flex items-center gap-1 text-xs font-medium text-[var(--text-secondary)] hover:text-white transition whitespace-nowrap"
-            >
-              All Tracks <ArrowRight size={13} />
-            </button>
-          )}
+          <div className="flex items-center gap-2">
+            {recentTracks.items.length > 3 && (
+              <div className="hidden sm:flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => recentRailRef.current?.scrollBy({ left: -340, behavior: 'smooth' })}
+                  className="h-7 w-7 inline-flex items-center justify-center rounded-lg bg-white/[0.06] hover:bg-white/[0.14] border border-white/[0.08] text-white/75 hover:text-white transition"
+                  aria-label="Scroll Recently Played left"
+                >
+                  <ChevronLeft size={14} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => recentRailRef.current?.scrollBy({ left: 340, behavior: 'smooth' })}
+                  className="h-7 w-7 inline-flex items-center justify-center rounded-lg bg-white/[0.06] hover:bg-white/[0.14] border border-white/[0.08] text-white/75 hover:text-white transition"
+                  aria-label="Scroll Recently Played right"
+                >
+                  <ChevronRight size={14} />
+                </button>
+              </div>
+            )}
+            {tracks.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveView('library')}
+                className="inline-flex items-center gap-1 text-xs font-medium text-white/75 hover:text-white transition whitespace-nowrap"
+              >
+                All Tracks <ArrowRight size={13} />
+              </button>
+            )}
+          </div>
         </div>
 
         {recentTracks.items.length === 0 ? (
-          <div className="p-5 vault-glass rounded-2xl border border-white/[0.08] text-xs text-[var(--text-muted)] flex items-center justify-between gap-3">
+          <div className="p-5 vault-glass rounded-2xl border border-white/[0.08] text-xs text-white/65 flex items-center justify-between gap-3">
             <span>Scan a local folder to populate your listening shelf.</span>
             <button
               type="button"
@@ -607,7 +632,14 @@ export const HomeHub: React.FC = () => {
             </button>
           </div>
         ) : (
-          <div className="flex gap-3.5 overflow-x-auto pb-2">
+          <div
+            ref={recentRailRef}
+            className="flex gap-3.5 overflow-x-auto no-scrollbar pb-2 pr-8"
+            style={{
+              maskImage: 'linear-gradient(to right, black 0%, black 93%, transparent 100%)',
+              WebkitMaskImage: 'linear-gradient(to right, black 0%, black 93%, transparent 100%)',
+            }}
+          >
             {recentTracks.items.map((track) => {
               const active = currentTrackId === track.id;
               const accent = getEraAccent(track.eraCode);
@@ -643,7 +675,7 @@ export const HomeHub: React.FC = () => {
                     </div>
                   </div>
                   <div className="text-xs font-semibold text-white truncate">{track.title}</div>
-                  <div className="text-[11px] text-[var(--text-muted)] truncate mt-0.5 flex items-center gap-1">
+                  <div className="text-[11px] text-white/60 truncate mt-0.5 flex items-center gap-1">
                     <span className="truncate">{track.artist}</span>
                     {track.eraCode && (
                       <>
@@ -661,7 +693,25 @@ export const HomeHub: React.FC = () => {
         )}
       </section>
 
-      {/* Band 4B: Quick Era & Mood Radios + Top Verified Plays & Studio Launchers */}
+      {/* Band 3B: Unified Daily Vault (Song of the Day + Grail Roll + On This Day) & Compact Ambient Bar */}
+      <HomeDailyAndAmbientBento
+        todayLabel={todayLabel}
+        loadingApi={loadingApi}
+        daily={daily}
+        dailyLocal={dailyLocal}
+        onThisDay={onThisDay}
+        todayGrail={todayGrail}
+        tracks={tracks}
+        trackById={trackById}
+        currentTrackId={currentTrackId}
+        isPlaying={isPlaying}
+        findLocalMatch={findLocalMatch}
+        onPlayOrToggleTrack={(tr, list) => void playOrToggleTrack(tr, list)}
+        onPlayTrack={(tr, list) => void playTrack(tr, list)}
+        onRollDailyGrail={handleRollDailyGrail}
+      />
+
+      {/* Band 4B: Quick Era & Mood Radios + Top Verified Plays */}
       <section
         aria-label="Quick Radios and Top Plays"
         className="grid grid-cols-1 @4xl:grid-cols-12 gap-5 items-stretch"
@@ -678,7 +728,7 @@ export const HomeHub: React.FC = () => {
             <button
               type="button"
               onClick={() => setActiveView('radio')}
-              className="inline-flex items-center gap-1 text-xs font-medium text-[var(--text-secondary)] hover:text-white transition whitespace-nowrap"
+              className="inline-flex items-center gap-1 text-xs font-medium text-white/75 hover:text-white transition whitespace-nowrap"
             >
               All Stations <ArrowRight size={12} />
             </button>
@@ -707,7 +757,7 @@ export const HomeHub: React.FC = () => {
                     <div className="text-sm font-bold text-white truncate mt-0.5">
                       {station.shortName}
                     </div>
-                    <div className="text-[11px] font-mono tabular-nums text-white/60 mt-0.5">
+                    <div className="text-[11px] font-mono tabular-nums text-white/70 mt-0.5">
                       {count.toLocaleString()} {count === 1 ? 'track' : 'tracks'}
                     </div>
                   </div>
@@ -727,7 +777,7 @@ export const HomeHub: React.FC = () => {
           </div>
         </div>
 
-        {/* Right 5 Cols: Top Verified Plays + Compact Studio Launchers */}
+        {/* Right 5 Cols: Top Verified Plays */}
         <div className="@4xl:col-span-5 vault-glass rounded-[calc(var(--radius-ui)+6px)] border border-white/[0.08] p-5 flex flex-col justify-between gap-4">
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
@@ -740,14 +790,14 @@ export const HomeHub: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setActiveView('stats')}
-                className="inline-flex items-center gap-1 text-xs font-medium text-[var(--text-secondary)] hover:text-white transition whitespace-nowrap"
+                className="inline-flex items-center gap-1 text-xs font-medium text-white/75 hover:text-white transition whitespace-nowrap"
               >
                 Full Stats <ArrowRight size={12} />
               </button>
             </div>
 
             {topVerifiedTracks.length === 0 ? (
-              <div className="py-5 text-xs text-[var(--text-muted)] leading-relaxed">
+              <div className="py-5 text-xs text-white/65 leading-relaxed">
                 No verified plays yet. Listen past{' '}
                 <span className="text-white font-semibold">70%</span> of a track without skipping forward to log verified plays.
               </div>
@@ -769,7 +819,7 @@ export const HomeHub: React.FC = () => {
                         isCurrent ? 'bg-white/[0.06]' : ''
                       }`}
                     >
-                      <span className="w-4 text-right font-mono tabular-nums text-[11px] font-semibold text-[var(--text-muted)]">
+                      <span className="w-4 text-right font-mono tabular-nums text-[11px] font-semibold text-white/60">
                         {idx + 1}
                       </span>
                       <div className="relative w-8 h-8 rounded-md overflow-hidden bg-white/[0.05] shrink-0">
@@ -793,7 +843,7 @@ export const HomeHub: React.FC = () => {
                         >
                           {track.title}
                         </div>
-                        <div className="text-[10.5px] text-[var(--text-muted)] truncate flex items-center gap-1">
+                        <div className="text-[10.5px] text-white/60 truncate flex items-center gap-1">
                           <span className="truncate">{track.artist}</span>
                           {track.eraCode && (
                             <>
@@ -805,7 +855,7 @@ export const HomeHub: React.FC = () => {
                           )}
                         </div>
                       </div>
-                      <span className="text-[11px] font-mono tabular-nums text-white/75 shrink-0">
+                      <span className="text-[11px] font-mono tabular-nums text-white/80 shrink-0">
                         {count}
                       </span>
                     </button>
@@ -814,52 +864,60 @@ export const HomeHub: React.FC = () => {
               </div>
             )}
           </div>
-
-          {/* Hairline-separated Quick Creative Studios Bar */}
-          <div className="pt-3 border-t border-white/[0.07] grid grid-cols-3 gap-2">
-            <button
-              type="button"
-              onClick={() => setActiveView('mixtapes')}
-              className="min-w-0 px-2.5 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.06] text-left transition"
-            >
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-white truncate">
-                <Disc3 size={13} style={{ color: 'var(--accent)' }} className="shrink-0" />
-                <span className="truncate">Tape Deck</span>
-              </div>
-              <div className="text-[10.5px] font-mono tabular-nums text-[var(--text-muted)] mt-0.5 truncate">
-                {customMixtapesCount} saved
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveView('bar-finder')}
-              className="min-w-0 px-2.5 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.06] text-left transition"
-            >
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-white truncate">
-                <TextQuote size={13} style={{ color: 'var(--accent)' }} className="shrink-0" />
-                <span className="truncate">Bar Finder</span>
-              </div>
-              <div className="text-[10.5px] text-[var(--text-muted)] mt-0.5 truncate">
-                Search .LRC
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveView('games')}
-              className="min-w-0 px-2.5 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.06] text-left transition"
-            >
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-white truncate">
-                <Gamepad2 size={13} style={{ color: 'var(--accent)' }} className="shrink-0" />
-                <span className="truncate">Vault Bingo</span>
-              </div>
-              <div className="text-[10.5px] text-[var(--text-muted)] mt-0.5 truncate">
-                5×5 &amp; Arena
-              </div>
-            </button>
-          </div>
         </div>
+      </section>
+
+      {/* Band 5: Dedicated Slim Creative Studios Quick-Launch Row */}
+      <section
+        aria-label="Creative Studios"
+        className="grid grid-cols-1 sm:grid-cols-3 gap-3"
+      >
+        <button
+          type="button"
+          onClick={() => setActiveView('mixtapes')}
+          className="vault-glass flex items-center justify-between gap-3 px-4 py-3 rounded-2xl border border-white/[0.08] hover:border-white/[0.18] hover:bg-white/[0.06] text-left transition"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Disc3 size={16} style={{ color: 'var(--accent)' }} className="shrink-0" />
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-white truncate">999 Tape Deck</div>
+              <div className="text-[11px] font-mono tabular-nums text-white/60 truncate">
+                {customMixtapesCount} saved mixtapes
+              </div>
+            </div>
+          </div>
+          <ArrowRight size={13} className="text-white/45 shrink-0" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveView('bar-finder')}
+          className="vault-glass flex items-center justify-between gap-3 px-4 py-3 rounded-2xl border border-white/[0.08] hover:border-white/[0.18] hover:bg-white/[0.06] text-left transition"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <TextQuote size={16} style={{ color: 'var(--accent)' }} className="shrink-0" />
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-white truncate">Bar Finder</div>
+              <div className="text-[11px] text-white/60 truncate">Search local .LRC lyrics</div>
+            </div>
+          </div>
+          <ArrowRight size={13} className="text-white/45 shrink-0" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveView('games')}
+          className="vault-glass flex items-center justify-between gap-3 px-4 py-3 rounded-2xl border border-white/[0.08] hover:border-white/[0.18] hover:bg-white/[0.06] text-left transition"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Gamepad2 size={16} style={{ color: 'var(--accent)' }} className="shrink-0" />
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-white truncate">Vault Bingo &amp; Arena</div>
+              <div className="text-[11px] text-white/60 truncate">Weekly 5×5 &amp; Grail Battles</div>
+            </div>
+          </div>
+          <ArrowRight size={13} className="text-white/45 shrink-0" />
+        </button>
       </section>
     </div>
   );

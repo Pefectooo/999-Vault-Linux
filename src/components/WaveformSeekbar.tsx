@@ -229,10 +229,10 @@ export const WaveformSeekbar: React.FC<WaveformSeekbarProps> = ({ variant = 'def
               clearAbLoop();
               pushHudToast('A–B Loop OFF', undefined, 'info');
             }}
-            className={`inline-flex items-center justify-center w-8 h-5 rounded-md text-[9px] font-mono font-bold border transition shrink-0 ${
+            className={`inline-flex items-center justify-center min-w-[34px] h-6 px-1.5 rounded-md text-[10px] font-mono font-bold border transition shrink-0 ${
               loopA !== null
-                ? 'border-[var(--accent)] bg-white/[0.12] text-white'
-                : 'border-white/[0.08] bg-white/[0.03] text-[var(--text-muted)] hover:text-white hover:border-white/20'
+                ? 'border-[var(--accent)] bg-white/[0.14] text-white'
+                : 'border-white/[0.12] bg-white/[0.05] text-white/70 hover:text-white hover:border-white/25'
             }`}
             style={loopA !== null ? { color: 'var(--accent)' } : undefined}
             aria-label="A–B Loop"
@@ -249,16 +249,16 @@ export const WaveformSeekbar: React.FC<WaveformSeekbarProps> = ({ variant = 'def
                 e.stopPropagation();
                 openClipMaker(track.id, loopA, loopB);
               }}
-              className="inline-flex items-center justify-center w-5 h-5 rounded-md border border-[var(--accent)]/50 bg-[var(--accent)]/15 text-[var(--accent)] hover:bg-[var(--accent)] hover:text-black transition shrink-0"
+              className="inline-flex items-center justify-center w-6 h-6 rounded-md border border-[var(--accent)]/50 bg-[var(--accent)]/15 text-[var(--accent)] hover:bg-[var(--accent)] hover:text-black transition shrink-0"
               aria-label="Cut A–B Loop"
             >
-              <Scissors size={10} />
+              <Scissors size={11} />
             </button>
           </VaultTooltip>
         )}
       </div>
 
-      <span className="text-[10.5px] font-mono text-[var(--text-muted)] w-9 text-right tabular-nums shrink-0">
+      <span className="text-[11px] font-mono text-white/75 w-10 text-right tabular-nums shrink-0">
         {formatDuration(currentTime)}
       </span>
 

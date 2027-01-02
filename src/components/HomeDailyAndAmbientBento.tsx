@@ -1,6 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
-  Activity,
   ArrowRight,
   Calendar,
   CloudRain,
@@ -15,7 +14,6 @@ import {
   Sparkles,
   Volume2,
 } from 'lucide-react';
-import { ambientSoundscapeEngine } from '../audio/AmbientSoundscapeEngine';
 import {
   AMBIENT_CHANNEL_META,
   AMBIENT_PRESETS,
@@ -75,33 +73,17 @@ export const HomeDailyAndAmbientBento: React.FC<HomeDailyAndAmbientBentoProps> =
   const ambientEnabled = useAmbientStore((s) => s.enabled);
   const ambientMasterVolume = useAmbientStore((s) => s.masterVolume);
   const ambientLoudnessBoost = useAmbientStore((s) => s.loudnessBoost);
-  const ambientActivity = useAmbientStore((s) => s.activity);
-  const ambientSpace = useAmbientStore((s) => s.space);
   const autoPauseWithMusic = useAmbientStore((s) => s.autoPauseWithMusic);
   const activePresetId = useAmbientStore((s) => s.activePresetId);
   const customPresets = useAmbientStore((s) => s.customPresets);
   const toggleAmbient = useAmbientStore((s) => s.toggleEnabled);
   const setAmbientEnabled = useAmbientStore((s) => s.setEnabled);
   const setAmbientMasterVolume = useAmbientStore((s) => s.setMasterVolume);
-  const setAmbientActivity = useAmbientStore((s) => s.setActivity);
-  const setAmbientSpace = useAmbientStore((s) => s.setSpace);
   const setPlayWhilePaused = useAmbientStore((s) => s.setPlayWhilePaused);
   const applyAmbientPreset = useAmbientStore((s) => s.applyPreset);
   const setAmbientModalOpen = useAmbientStore((s) => s.setModalOpen);
 
   const [dailyTab, setDailyTab] = useState<'picks' | 'on-this-day'>('picks');
-  const [rmsLevel, setRmsLevel] = useState(0);
-
-  useEffect(() => {
-    if (!ambientEnabled) {
-      setRmsLevel(0);
-      return;
-    }
-    const id = window.setInterval(() => {
-      setRmsLevel(ambientSoundscapeEngine.getMasterRmsLevel());
-    }, 85);
-    return () => window.clearInterval(id);
-  }, [ambientEnabled]);
 
   const grailTrack = todayGrail ? trackById.get(todayGrail.trackId) : undefined;
   const grailIsPlaying = Boolean(grailTrack && currentTrackId === grailTrack.id && isPlaying);
@@ -121,7 +103,6 @@ export const HomeDailyAndAmbientBento: React.FC<HomeDailyAndAmbientBentoProps> =
       isCustom: true,
     })),
   ];
-  const activePreset = allQuickPresets.find((p) => p.id === activePresetId);
   const playWhilePaused = !autoPauseWithMusic;
 
   const handleSelectAmbientPreset = (presetId: string) => {
@@ -134,10 +115,10 @@ export const HomeDailyAndAmbientBento: React.FC<HomeDailyAndAmbientBentoProps> =
   return (
     <section
       aria-label="Daily Vault Discovery & Ambient Soundscape"
-      className="grid grid-cols-1 @4xl:grid-cols-12 gap-5 items-stretch"
+      className="flex flex-col gap-3.5"
     >
-      {/* Left 8 Cols: Unified Daily Vault Hub (Song of the Day + Daily Grail + On This Day) */}
-      <div className="@4xl:col-span-8 vault-glass rounded-[calc(var(--radius-ui)+6px)] border border-white/[0.08] p-5 flex flex-col justify-between gap-4">
+      {/* Unified Daily Vault Hub (Song of the Day + Daily Grail + On This Day) */}
+      <div className="vault-glass rounded-[calc(var(--radius-ui)+6px)] border border-white/[0.08] p-5 flex flex-col justify-between gap-4">
         {/* Header with Segmented Switcher */}
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/[0.07]">
           <div>
@@ -540,82 +521,62 @@ export const HomeDailyAndAmbientBento: React.FC<HomeDailyAndAmbientBentoProps> =
         )}
       </div>
 
-      {/* Right 4 Cols: Inline Ambient Soundscape Quick-Deck */}
-      <div className="@4xl:col-span-4 vault-glass rounded-[calc(var(--radius-ui)+6px)] border border-white/[0.08] p-5 flex flex-col justify-between gap-3.5">
-        <div className="flex items-center justify-between gap-2.5">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <CloudRain
-                size={15}
-                style={{ color: ambientEnabled ? 'var(--accent)' : 'var(--text-secondary)' }}
-              />
-              <h2 className="text-[15px] font-bold text-white tracking-tight truncate">
-                Ambient Lab
-              </h2>
-              {ambientLoudnessBoost && (
-                <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/35 text-[9.5px] font-semibold text-amber-200 leading-none">
-                  +6 dB
-                </span>
-              )}
-            </div>
-            <p className="text-xs text-[var(--text-muted)] mt-0.5 truncate">
-              {ambientEnabled
-                ? `Active · ${activePreset?.name ?? 'Custom Mix'}`
-                : 'Evolving stereo rain, thunder, vinyl & booth air'}
-            </p>
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setPlayWhilePaused(!playWhilePaused)}
-              aria-pressed={playWhilePaused}
-              title={
-                playWhilePaused
-                  ? 'Play while music is paused: ON (click to auto-pause with music)'
-                  : 'Play while music is paused: OFF (click to audition solo)'
-              }
-              className={`p-1.5 rounded-xl border transition ${
-                playWhilePaused
-                  ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
-                  : 'bg-white/[0.05] border-white/[0.08] text-[var(--text-muted)] hover:text-white hover:bg-white/[0.1]'
-              }`}
-            >
-              <Headphones size={13} />
-            </button>
-
-            <button
-              type="button"
-              onClick={toggleAmbient}
-              aria-pressed={ambientEnabled}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border ${
-                ambientEnabled
-                  ? 'border-transparent shadow-[0_0_16px_rgba(245,158,11,0.35)]'
-                  : 'bg-white/[0.06] hover:bg-white/[0.12] text-white border-white/[0.08]'
-              }`}
-              style={
-                ambientEnabled
-                  ? { background: 'var(--accent)', color: 'var(--accent-contrast, #0b0c10)' }
-                  : undefined
-              }
-            >
-              <Power size={13} />
-              {ambientEnabled ? 'On' : 'Off'}
-            </button>
-          </div>
+      {/* Compact Quick Ambient Soundscape Bar */}
+      <div className="vault-glass rounded-[calc(var(--radius-ui)+4px)] border border-white/[0.08] px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0 shrink-0">
+          <CloudRain
+            size={15}
+            style={{ color: ambientEnabled ? 'var(--accent)' : 'var(--text-secondary)' }}
+          />
+          <span className="text-xs font-bold text-white whitespace-nowrap">Ambient</span>
+          <button
+            type="button"
+            onClick={toggleAmbient}
+            aria-pressed={ambientEnabled}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition inline-flex items-center gap-1 whitespace-nowrap shrink-0 border ${
+              ambientEnabled
+                ? 'border-transparent'
+                : 'bg-white/[0.06] hover:bg-white/[0.12] text-white border-white/[0.08]'
+            }`}
+            style={
+              ambientEnabled
+                ? { background: 'var(--accent)', color: 'var(--accent-contrast, #0b0c10)' }
+                : undefined
+            }
+          >
+            <Power size={11} />
+            {ambientEnabled ? 'On' : 'Off'}
+          </button>
+          {ambientLoudnessBoost && (
+            <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/35 text-[9.5px] font-semibold text-amber-200 leading-none">
+              +6 dB
+            </span>
+          )}
         </div>
 
-        {/* Master Bed Level + Live Micro RMS Meter */}
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between text-[11px]">
-            <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
-              <Volume2 size={12} /> Master Bed Level
-            </span>
-            <span className="font-mono tabular-nums text-white font-semibold">
-              {Math.round(ambientMasterVolume * 100)}%
-            </span>
-          </div>
-          <div className="flex items-center h-4">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0 flex-1 py-0.5">
+          {allQuickPresets.slice(0, 6).map((preset) => {
+            const isSelected = activePresetId === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => handleSelectAmbientPreset(preset.id)}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap shrink-0 border transition ${
+                  isSelected && ambientEnabled
+                    ? 'bg-white/[0.14] border-[var(--accent)]/60 text-white'
+                    : 'bg-white/[0.03] border-white/[0.07] text-[var(--text-secondary)] hover:text-white hover:bg-white/[0.08]'
+                }`}
+              >
+                {preset.name}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex items-center gap-2.5 shrink-0">
+          <div className="hidden sm:flex items-center gap-1.5">
+            <Volume2 size={12} className="text-[var(--text-muted)]" />
             <input
               type="range"
               min={0}
@@ -623,103 +584,37 @@ export const HomeDailyAndAmbientBento: React.FC<HomeDailyAndAmbientBentoProps> =
               value={Math.round(ambientMasterVolume * 100)}
               onChange={(e) => setAmbientMasterVolume(Number(e.target.value) / 100)}
               aria-label="Ambient Soundscape Master Volume"
-              className="w-full h-1.5 accent-[var(--accent)] cursor-pointer"
+              className="w-20 h-1 accent-[var(--accent)] cursor-pointer"
             />
+            <span className="font-mono tabular-nums text-[10.5px] text-white/75 w-8 text-right">
+              {Math.round(ambientMasterVolume * 100)}%
+            </span>
           </div>
-          <div
-            className="h-1.5 w-full rounded-full bg-white/[0.06] overflow-hidden"
-            aria-label="Ambient Bus Output Meter"
+          <button
+            type="button"
+            onClick={() => setPlayWhilePaused(!playWhilePaused)}
+            aria-pressed={playWhilePaused}
+            title={
+              playWhilePaused
+                ? 'Play while music is paused: ON'
+                : 'Play while music is paused: OFF'
+            }
+            className={`p-1.5 rounded-lg border transition ${
+              playWhilePaused
+                ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
+                : 'bg-white/[0.05] border-white/[0.08] text-[var(--text-muted)] hover:text-white hover:bg-white/[0.1]'
+            }`}
           >
-            <div
-              className="h-full rounded-full transition-[width] duration-75"
-              style={{
-                width: `${ambientEnabled ? Math.min(100, Math.max(4, Math.round(rmsLevel * 100))) : 0}%`,
-                background:
-                  rmsLevel > 0.82
-                    ? 'linear-gradient(90deg, #f59e0b 0%, #fb7185 100%)'
-                    : 'linear-gradient(90deg, #34d399 0%, #f59e0b 100%)',
-              }}
-            />
-          </div>
+            <Headphones size={12.5} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setAmbientModalOpen(true)}
+            className="px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-[11px] font-medium text-white transition inline-flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <Sliders size={12} /> Mixer ({AMBIENT_CHANNEL_META.length})
+          </button>
         </div>
-
-        {/* Compact Macro Controls: Activity + Space */}
-        <div className="grid grid-cols-2 gap-2.5">
-          <div className="space-y-1">
-            <div className="flex items-center justify-between text-[10.5px]">
-              <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
-                <Activity size={11} /> Activity
-              </span>
-              <span className="font-mono tabular-nums text-white/85">
-                {Math.round(ambientActivity * 100)}%
-              </span>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              value={Math.round(ambientActivity * 100)}
-              onChange={(e) => setAmbientActivity(Number(e.target.value) / 100)}
-              aria-label="Ambient Activity"
-              className="w-full h-1 accent-[var(--accent)] cursor-pointer"
-            />
-          </div>
-
-          <div className="space-y-1">
-            <div className="flex items-center justify-between text-[10.5px]">
-              <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
-                <Sparkles size={11} /> Space
-              </span>
-              <span className="font-mono tabular-nums text-white/85">
-                {Math.round(ambientSpace * 100)}%
-              </span>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              value={Math.round(ambientSpace * 100)}
-              onChange={(e) => setAmbientSpace(Number(e.target.value) / 100)}
-              aria-label="Ambient Stereo Space"
-              className="w-full h-1 accent-[var(--accent)] cursor-pointer"
-            />
-          </div>
-        </div>
-
-        {/* Scrollable 2-Column Presets Grid (Curated + Custom) */}
-        <div className="grid grid-cols-2 gap-1.5 max-h-[164px] overflow-y-auto pr-0.5">
-          {allQuickPresets.map((preset) => {
-            const isSelected = activePresetId === preset.id;
-            return (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() => handleSelectAmbientPreset(preset.id)}
-                className={`px-2.5 py-2 rounded-xl border text-left transition duration-150 ${
-                  isSelected && ambientEnabled
-                    ? 'bg-white/[0.11] border-[var(--accent)]/60 text-white'
-                    : isSelected
-                      ? 'bg-white/[0.06] border-white/[0.14] text-white'
-                      : 'bg-white/[0.025] border-white/[0.06] text-[var(--text-secondary)] hover:bg-white/[0.06] hover:text-white'
-                }`}
-              >
-                <div className="text-[11.5px] font-semibold truncate">{preset.name}</div>
-                <div className="text-[10px] text-[var(--text-muted)] truncate mt-0.5">
-                  {isSelected && ambientEnabled ? 'Playing now' : preset.sub}
-                </div>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Full Mixer Launch */}
-        <button
-          type="button"
-          onClick={() => setAmbientModalOpen(true)}
-          className="w-full py-2 px-3 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-white transition inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
-        >
-          <Sliders size={13} /> Open {AMBIENT_CHANNEL_META.length}-Channel Mixer
-        </button>
       </div>
     </section>
   );

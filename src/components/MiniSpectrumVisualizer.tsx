@@ -5,12 +5,14 @@ import { useThemeStore } from '../stores/useThemeStore';
 interface MiniSpectrumVisualizerProps {
   bars?: number;
   height?: number;
+  active?: boolean;
   className?: string;
 }
 
 export const MiniSpectrumVisualizer: React.FC<MiniSpectrumVisualizerProps> = ({
   bars = 28,
   height = 38,
+  active = true,
   className = '',
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -41,7 +43,7 @@ export const MiniSpectrumVisualizer: React.FC<MiniSpectrumVisualizerProps> = ({
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           ctx.clearRect(0, 0, w, h);
 
-          const raw = audioEngine.getSpectrumBars(bars);
+          const raw = active ? audioEngine.getSpectrumBars(bars) : null;
           const smooth = smoothedRef.current;
           const gap = 3;
           const barW = Math.max(2, (w - gap * (bars - 1)) / bars);
@@ -52,17 +54,17 @@ export const MiniSpectrumVisualizer: React.FC<MiniSpectrumVisualizerProps> = ({
           ctx.fillStyle = grad;
 
           for (let i = 0; i < bars; i++) {
-            const target = raw[i] ?? 0.08;
-            const prev = smooth[i] ?? 0.08;
-            const next = prev + (target - prev) * (target > prev ? 0.36 : 0.16);
+            const target = active ? (raw?.[i] ?? 0.04) : 0.04;
+            const prev = smooth[i] ?? 0.04;
+            const next = prev + (target - prev) * (target > prev ? 0.36 : 0.18);
             smooth[i] = next;
 
-            const barH = Math.max(3, Math.round(next * (h - 4)));
+            const barH = active ? Math.max(3, Math.round(next * (h - 4))) : 3;
             const x = i * (barW + gap);
             const y = h - barH;
             const r = Math.min(barW / 2, barH / 2, 3);
 
-            ctx.globalAlpha = 0.25 + next * 0.72;
+            ctx.globalAlpha = active ? 0.28 + next * 0.7 : 0.18;
             ctx.beginPath();
             ctx.roundRect(x, y, barW, barH, r);
             ctx.fill();
@@ -70,12 +72,14 @@ export const MiniSpectrumVisualizer: React.FC<MiniSpectrumVisualizerProps> = ({
           ctx.globalAlpha = 1;
         }
       }
-      rafId = window.requestAnimationFrame(render);
+      if (active) {
+        rafId = window.requestAnimationFrame(render);
+      }
     };
 
     rafId = window.requestAnimationFrame(render);
     return () => window.cancelAnimationFrame(rafId);
-  }, [bars, height, accent, accentSecondary]);
+  }, [bars, height, active, accent, accentSecondary]);
 
   return (
     <canvas

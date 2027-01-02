@@ -6,6 +6,17 @@ import { useUIStore } from '../stores/useUIStore';
 import { KARAOKE_PRESETS } from '../constants/karaokePresets';
 import { KARAOKE_FONT_OPTIONS } from '../constants/themes';
 import { PLAYER_DOCK_OPTIONS, SCRUBBER_OPTIONS } from '../utils/dockStyles';
+import {
+  KARAOKE_ACTIVE_BADGES,
+  KARAOKE_ACTIVE_CARD_STYLES,
+  KARAOKE_BACKGROUND_STYLES,
+  KARAOKE_HIGHLIGHT_EFFECTS,
+  KARAOKE_MOTION_CURVES,
+  KARAOKE_TOTAL_EFFECTS,
+  KARAOKE_TRANSITION_EFFECTS,
+  KARAOKE_VISUAL_MODES,
+  KARAOKE_WORD_ANIMATIONS,
+} from '../constants/karaokeEffectsRegistry';
 import type {
   AppLayoutConfig,
   KaraokeActiveBadge,
@@ -351,53 +362,45 @@ export const KaraokeStudioControls: React.FC<KaraokeStudioControlsProps> = ({
 
       {/* Visual Effects & Motion */}
       <section className={`${compact ? 'space-y-3 pt-3 border-t border-white/[0.08]' : 'vault-glass rounded-2xl border p-6 space-y-4'}`}>
-        <h3 className={`${compact ? 'text-[11px] uppercase tracking-[0.14em] text-white/60' : 'text-sm text-white'} font-bold`}>
-          Visual Effects &amp; Motion
-        </h3>
+        <div className="flex items-center justify-between gap-2">
+          <h3 className={`${compact ? 'text-[11px] uppercase tracking-[0.14em] text-white/60' : 'text-sm text-white'} font-bold`}>
+            Visual Effects &amp; Motion
+          </h3>
+          <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-white/[0.06] text-white/60 border border-white/[0.08]">
+            {KARAOKE_TOTAL_EFFECTS} effects
+          </span>
+        </div>
         <div className={`grid gap-3 ${compact ? 'grid-cols-2' : 'grid-cols-1 @md:grid-cols-2 @3xl:grid-cols-4'}`}>
           <div>
             <label className="block text-[11px] text-[var(--text-secondary)] mb-1">Visual Mode</label>
             <select value={karaoke.visualMode} onChange={(e) => karaoke.updateConfig({ visualMode: e.target.value as KaraokeVisualMode })} className="w-full px-2.5 py-2 rounded-xl vault-input text-xs">
-              <option value="verse">Verse</option>
-              <option value="word">Word</option>
-              <option value="pop">Pop</option>
-              <option value="letter">Letter</option>
-              <option value="fill">Fill</option>
-              <option value="spotlight">Spotlight</option>
-              <option value="bounce">Bounce</option>
+              {KARAOKE_VISUAL_MODES.map((opt) => (
+                <option key={opt.value} value={opt.value}>{opt.label}</option>
+              ))}
             </select>
           </div>
           <div>
             <label className="block text-[11px] text-[var(--text-secondary)] mb-1">Highlight Effect</label>
             <select value={karaoke.highlightEffect} onChange={(e) => karaoke.updateConfig({ highlightEffect: e.target.value as KaraokeHighlightEffect })} className="w-full px-2.5 py-2 rounded-xl vault-input text-xs">
-              <option value="gradient-wipe">Gradient Wipe</option>
-              <option value="neon-glow">Neon Glow</option>
-              <option value="scale-pop">Scale Pop</option>
-              <option value="bold-lift">Bold Lift</option>
-              <option value="underline-sweep">Underline Sweep</option>
-              <option value="soft-halo">Soft Halo</option>
-              <option value="chromatic-shine">Chromatic Shine</option>
+              {KARAOKE_HIGHLIGHT_EFFECTS.map((opt) => (
+                <option key={opt.value} value={opt.value}>{opt.label}</option>
+              ))}
             </select>
           </div>
           <div>
             <label className="block text-[11px] text-[var(--text-secondary)] mb-1">Line Transition</label>
             <select value={karaoke.transitionEffect} onChange={(e) => karaoke.updateConfig({ transitionEffect: e.target.value as KaraokeTransitionEffect })} className="w-full px-2.5 py-2 rounded-xl vault-input text-xs">
-              <option value="spring-slide">Spring Slide</option>
-              <option value="cross-fade">Cross-Fade</option>
-              <option value="depth-blur">Depth-Blur</option>
-              <option value="kinetic-zoom">Kinetic Zoom</option>
-              <option value="smooth-drift">Smooth Drift</option>
-              <option value="snappy-cut">Snappy Cut</option>
+              {KARAOKE_TRANSITION_EFFECTS.map((opt) => (
+                <option key={opt.value} value={opt.value}>{opt.label}</option>
+              ))}
             </select>
           </div>
           <div>
             <label className="block text-[11px] text-[var(--text-secondary)] mb-1">Motion Curve</label>
             <select value={karaoke.motionCurve} onChange={(e) => karaoke.updateConfig({ motionCurve: e.target.value as KaraokeMotionCurve })} className="w-full px-2.5 py-2 rounded-xl vault-input text-xs">
-              <option value="smooth">Smooth</option>
-              <option value="spring">Spring</option>
-              <option value="heartbeat">Bass Heartbeat</option>
-              <option value="elastic">Elastic</option>
-              <option value="linear">Linear</option>
+              {KARAOKE_MOTION_CURVES.map((opt) => (
+                <option key={opt.value} value={opt.value}>{opt.label}</option>
+              ))}
             </select>
           </div>
           <div>
@@ -407,16 +410,9 @@ export const KaraokeStudioControls: React.FC<KaraokeStudioControlsProps> = ({
               onChange={(e) => karaoke.updateConfig({ backgroundStyle: e.target.value as KaraokeBackgroundStyle })}
               className="w-full px-2.5 py-2 rounded-xl vault-input text-xs"
             >
-              <option value="cover-orbs">Cover + Ambient Orbs</option>
-              <option value="blurred-cover">Adaptive Blurred Cover</option>
-              <option value="audio-orbs">Audio-Reactive Orbs</option>
-              <option value="audio-waveform">Live Audio Waveform</option>
-              <option value="floating-particles">Floating Particles</option>
-              <option value="bass-pulse-rings">Bass Pulse Rings</option>
-              <option value="dynamic-aura">Dynamic Era Aura</option>
-              <option value="vinyl-spotlight">Vinyl Spotlight</option>
-              <option value="gradient-mesh">Gradient Mesh</option>
-              <option value="solid-obsidian">Solid Obsidian</option>
+              {KARAOKE_BACKGROUND_STYLES.map((opt) => (
+                <option key={opt.value} value={opt.value}>{opt.label}</option>
+              ))}
             </select>
           </div>
           <div>
@@ -426,13 +422,9 @@ export const KaraokeStudioControls: React.FC<KaraokeStudioControlsProps> = ({
               onChange={(e) => karaoke.updateConfig({ wordAnimationStyle: e.target.value as KaraokeWordAnimation })}
               className="w-full px-2.5 py-2 rounded-xl vault-input text-xs"
             >
-              <option value="color-fill">Color Fill</option>
-              <option value="glow-lift">Glow Lift</option>
-              <option value="scale-pop">Scale Pop</option>
-              <option value="underline-sweep">Underline Sweep</option>
-              <option value="gradient-shift">Gradient Shift</option>
-              <option value="soft-float">Soft Float</option>
-              <option value="bright-pulse">Bright Pulse</option>
+              {KARAOKE_WORD_ANIMATIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>{opt.label}</option>
+              ))}
             </select>
           </div>
           <div>
@@ -442,24 +434,17 @@ export const KaraokeStudioControls: React.FC<KaraokeStudioControlsProps> = ({
               onChange={(e) => karaoke.updateConfig({ activeCardStyle: e.target.value as KaraokeActiveCardStyle })}
               className="w-full px-2.5 py-2 rounded-xl vault-input text-xs"
             >
-              <option value="none">None</option>
-              <option value="subtle-glass">Subtle Glass</option>
-              <option value="frosted-pill">Frosted Pill</option>
-              <option value="gradient-glass">Gradient Glass</option>
-              <option value="hairline-frame">Hairline Frame</option>
-              <option value="left-accent-bar">Left Accent Bar</option>
-              <option value="neon-outline">Neon Outline</option>
+              {KARAOKE_ACTIVE_CARD_STYLES.map((opt) => (
+                <option key={opt.value} value={opt.value}>{opt.label}</option>
+              ))}
             </select>
           </div>
           <div>
             <label className="block text-[11px] text-[var(--text-secondary)] mb-1">Active Line Badge</label>
             <select value={karaoke.activeBadge} onChange={(e) => karaoke.updateConfig({ activeBadge: e.target.value as KaraokeActiveBadge })} className="w-full px-2.5 py-2 rounded-xl vault-input text-xs">
-              <option value="none">None</option>
-              <option value="flame">Flame</option>
-              <option value="dot">Dot</option>
-              <option value="glow-bar">Glow Bar</option>
-              <option value="eq-bars">EQ Bars</option>
-              <option value="sparkle">Sparkle</option>
+              {KARAOKE_ACTIVE_BADGES.map((opt) => (
+                <option key={opt.value} value={opt.value}>{opt.label}</option>
+              ))}
             </select>
           </div>
         </div>

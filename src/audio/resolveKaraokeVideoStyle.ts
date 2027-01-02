@@ -7,6 +7,7 @@ import {
   type ClipVideoDimensions,
   type LayoutRect,
 } from './karaokeVideoLayout.js';
+import { resolveBaseClipAnimationMode } from '../constants/karaokeEffectsRegistry.js';
 import type {
   AdaptivePalette,
   ClipVideoAnimationMode,
@@ -58,6 +59,8 @@ export function formatClipAnimationModeLabel(mode: ClipVideoAnimationMode): stri
       return 'Spotlight';
     case 'bounce':
       return 'Bounce';
+    default:
+      return mode;
   }
 }
 
@@ -454,8 +457,8 @@ function resolveAnimationMode(
   if (override && override !== 'match' && isValidClipAnimationMode(override)) {
     return override;
   }
-  if (activeKaraoke?.visualMode && isValidClipAnimationMode(activeKaraoke.visualMode)) {
-    return activeKaraoke.visualMode;
+  if (activeKaraoke?.visualMode) {
+    return resolveBaseClipAnimationMode(activeKaraoke.visualMode);
   }
   return fallback;
 }

@@ -12,10 +12,8 @@ import {
   BookOpen,
   MoreHorizontal,
   Maximize2,
-  Flame,
   ArrowDown,
   Info,
-  BarChart2,
   Upload,
   Wand2,
   EyeOff,
@@ -58,9 +56,16 @@ import { vaultApi } from '../utils/vaultBridge';
 import { parseLrc } from '../utils/lrcParser';
 import { buildAuthoritativeUpNext } from '../utils/queueHelpers';
 import { isSessionEditTrack, shouldShowKaraokeLyrics } from '../utils/sessionEdits';
+import {
+  getMotionCurveCss,
+  getTransitionDurationMs,
+  getTransitionExtraBlurPx,
+  getTransitionTransform,
+} from '../constants/karaokeEffectsRegistry';
 import { TrackCover } from './TrackCover';
 import { SnippetPlayer } from './SnippetPlayer';
 import {
+  KaraokeActiveBadgeMark,
   KaraokeLineContent,
   applyKaraokeLineDomFrame,
   getActiveCardStyles,
@@ -496,15 +501,8 @@ export const LyricsPanel: React.FC = () => {
     sidebarAlign === 'left' ? 'flex-start' : sidebarAlign === 'right' ? 'flex-end' : 'center';
   const sidebarOrigin =
     sidebarAlign === 'left' ? 'left center' : sidebarAlign === 'right' ? 'right center' : 'center';
-  const sidebarEasing =
-    karaoke.motionCurve === 'linear'
-      ? 'linear'
-      : karaoke.motionCurve === 'elastic'
-        ? 'cubic-bezier(0.34, 1.56, 0.64, 1)'
-        : karaoke.motionCurve === 'spring'
-          ? 'cubic-bezier(0.22, 1.25, 0.36, 1)'
-          : 'cubic-bezier(0.22, 1, 0.36, 1)';
-  const sidebarTransitionMs = karaoke.transitionEffect === 'snappy-cut' ? 110 : 260;
+  const sidebarEasing = getMotionCurveCss(karaoke.motionCurve);
+  const sidebarTransitionMs = getTransitionDurationMs(karaoke.transitionEffect, true);
 
   const coverDimensionPx = coverSizeMode === 'compact' ? 112 : coverSizeMode === 'large' ? 180 : 144;
   const activePadX = Math.max(10, Math.min(18, Math.round((karaoke.activePaddingX ?? 18) * 0.72)));
@@ -579,7 +577,7 @@ export const LyricsPanel: React.FC = () => {
               <button
                 type="button"
                 onClick={() => openCoverPicker(track.id)}
-                className="relative rounded-2xl overflow-hidden bg-white/[0.05] border border-white/[0.1] shrink-0 group transition hover:scale-[1.02]"
+                className="relative mx-auto block aspect-square rounded-2xl overflow-hidden bg-white/[0.05] border border-white/[0.1] shrink-0 group transition hover:scale-[1.02]"
                 style={{
                   width: `${coverDimensionPx}px`,
                   height: `${coverDimensionPx}px`,
@@ -588,7 +586,7 @@ export const LyricsPanel: React.FC = () => {
                 }}
                 title="Change Cover Art"
               >
-                <TrackCover track={track} iconSize={34} />
+                <TrackCover track={track} iconSize={34} className="w-full h-full object-cover" />
               </button>
 
               <div className="w-full flex items-center justify-between gap-2 min-w-0">
@@ -736,7 +734,7 @@ export const LyricsPanel: React.FC = () => {
                  * the AI pill like a cheap rented suit. Does it still work? Yes.
                  * Is it getting redesigned during a comments-only pass? Fuck no.
                  * File a ticket and let Future Me deal with Flexbox roulette. */}
-                <span className="text-[11px] font-bold tracking-wide text-white/92">Live Lyrics</span>
+                <span className="text-[11px] font-bold tracking-wide text-white/92 whitespace-nowrap shrink-0">Live Lyrics</span>
                 {/* Tooltip holds the nerdy pacer counts and anomaly flags so the sidebar
                  * doesn't turn into an air-traffic-control cockpit full of blinking pills. */}
                 {activeAiLines && activeAiLines.length > 0 && (() => {
@@ -809,37 +807,37 @@ export const LyricsPanel: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setLyricCardModalOpen(true)}
-                  className="p-1.5 rounded-lg hover:bg-white/[0.1] text-white/55 hover:text-white transition"
+                  className="h-7 w-7 inline-flex items-center justify-center rounded-lg hover:bg-white/[0.1] text-white/60 hover:text-white transition"
                   title="Lyric Quote Card Studio"
                 >
-                  <ImagePlus size={12.5} />
+                  <ImagePlus size={13.5} />
                 </button>
                 <button
                   type="button"
                   onClick={() => setSettingsTab('karaoke')}
-                  className="p-1.5 rounded-lg hover:bg-white/[0.1] text-white/55 hover:text-white transition"
+                  className="h-7 w-7 inline-flex items-center justify-center rounded-lg hover:bg-white/[0.1] text-white/60 hover:text-white transition"
                   title="Karaoke Studio Settings"
                 >
-                  <SlidersHorizontal size={12.5} />
+                  <SlidersHorizontal size={13.5} />
                 </button>
                 <button
                   type="button"
                   disabled={!track}
                   onClick={() => track && openLrcCreator(track.id)}
-                  className="p-1.5 rounded-lg hover:bg-white/[0.1] text-white/55 hover:text-white disabled:opacity-30 transition"
+                  className="h-7 w-7 inline-flex items-center justify-center rounded-lg hover:bg-white/[0.1] text-white/60 hover:text-white disabled:opacity-30 transition"
                   title="Create or Edit .LRC"
                 >
-                  <Wand2 size={12.5} />
+                  <Wand2 size={13.5} />
                 </button>
                 {!sessionLyricsDisabled && (
                   <button
                     type="button"
                     disabled={!track}
                     onClick={() => track && openLyricsSync(track.id)}
-                    className="p-1.5 rounded-lg hover:bg-white/[0.1] text-white/55 hover:text-white disabled:opacity-30 transition"
+                    className="h-7 w-7 inline-flex items-center justify-center rounded-lg hover:bg-white/[0.1] text-white/60 hover:text-white disabled:opacity-30 transition"
                     title="Sync Lyrics (Auto or Search)"
                   >
-                    <RefreshCw size={12.5} className={lyricsLoading ? 'animate-spin' : ''} />
+                    <RefreshCw size={13.5} className={lyricsLoading ? 'animate-spin' : ''} />
                   </button>
                 )}
                 {isSessionEdit && track?.customSessionLyrics && (
@@ -849,10 +847,10 @@ export const LyricsPanel: React.FC = () => {
                       updateTrack(track.id, { customSessionLyrics: false });
                       setCurrentLyrics(null);
                     }}
-                    className="p-1.5 rounded-lg hover:bg-rose-500/20 text-white/50 hover:text-rose-200 transition"
+                    className="h-7 w-7 inline-flex items-center justify-center rounded-lg hover:bg-rose-500/20 text-white/55 hover:text-rose-200 transition"
                     title="Disable custom session lyrics"
                   >
-                    <EyeOff size={12.5} />
+                    <EyeOff size={13.5} />
                   </button>
                 )}
               </div>
@@ -999,9 +997,10 @@ export const LyricsPanel: React.FC = () => {
                               ? 0.24
                               : 0.14;
                     }
+                    const extraBlur = getTransitionExtraBlurPx(karaoke.transitionEffect);
                     const blurPx =
-                      !isActive && (karaoke.transitionEffect === 'depth-blur' || karaoke.inactiveBlurPx > 0)
-                        ? Math.min(1.6, Math.max(0.2, karaoke.inactiveBlurPx * 0.35 + (distance - 1) * 0.25))
+                      !isActive && (extraBlur > 0 || karaoke.inactiveBlurPx > 0)
+                        ? Math.min(2.2, Math.max(0.2, karaoke.inactiveBlurPx * 0.35 + extraBlur * 0.45 + (distance - 1) * 0.25))
                         : 0;
                     const afterBreak =
                       karaoke.showInstrumentalDots !== false
@@ -1011,7 +1010,7 @@ export const LyricsPanel: React.FC = () => {
                       karaoke.activeBadge !== 'none'
                         ? karaoke.activeBadge === 'glow-bar'
                           ? 10
-                          : 20
+                          : 22
                         : 0;
                     const linePadX = Math.max(karaoke.activeCardStyle !== 'none' ? activePadX : 4, badgePad);
 
@@ -1044,11 +1043,12 @@ export const LyricsPanel: React.FC = () => {
                                 '--base-op': baseOpacity.toFixed(3),
                                 pointerEvents: baseOpacity <= 0.01 ? 'none' : 'auto',
                                 filter: blurPx > 0.18 ? `blur(${blurPx.toFixed(1)}px)` : 'none',
-                                transform: isActive
-                                  ? `scale(${Math.min(1.045, karaoke.activeScale).toFixed(3)})`
-                                  : karaoke.transitionEffect === 'kinetic-zoom'
-                                    ? `scale(${Math.max(0.9, 1 - distance * 0.03).toFixed(3)})`
-                                    : 'scale(1)',
+                                transform: getTransitionTransform(karaoke.transitionEffect, {
+                                  isActive,
+                                  isPast,
+                                  activeScale: Math.min(1.045, karaoke.activeScale),
+                                  compact: true,
+                                }),
                                 transformOrigin: sidebarOrigin,
                                 transitionProperty: 'transform, opacity, filter',
                                 transitionDuration: `${sidebarTransitionMs}ms`,
@@ -1080,42 +1080,11 @@ export const LyricsPanel: React.FC = () => {
                                 {formatDuration(line.startMs / 1000)}
                               </span>
                             )}
-                            {isActive && karaoke.activeBadge === 'glow-bar' && (
-                              <span
-                                aria-hidden="true"
-                                className="pointer-events-none absolute left-1.5 top-1.5 bottom-1.5 w-0.5 rounded-full"
-                                style={{ background: wordColor, boxShadow: '0 0 10px var(--karaoke-glow)' }}
-                              />
-                            )}
-                            {isActive && karaoke.activeBadge === 'flame' && (
-                              <Flame
-                                aria-hidden="true"
-                                size={12}
-                                className="pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2 text-orange-400"
-                                fill="currentColor"
-                              />
-                            )}
-                            {isActive && karaoke.activeBadge === 'dot' && (
-                              <span
-                                aria-hidden="true"
-                                className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full"
-                                style={{ background: wordColor, boxShadow: '0 0 8px var(--karaoke-glow)' }}
-                              />
-                            )}
-                            {isActive && karaoke.activeBadge === 'eq-bars' && (
-                              <BarChart2
-                                aria-hidden="true"
-                                size={12}
-                                className="pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2"
-                                style={{ color: wordColor }}
-                              />
-                            )}
-                            {isActive && karaoke.activeBadge === 'sparkle' && (
-                              <Sparkles
-                                aria-hidden="true"
-                                size={11.5}
-                                className="pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2"
-                                style={{ color: wordColor }}
+                            {isActive && (
+                              <KaraokeActiveBadgeMark
+                                badge={karaoke.activeBadge}
+                                wordColor={wordColor}
+                                compact
                               />
                             )}
                             <span className="inline-flex items-center justify-center text-center max-w-full">

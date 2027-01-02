@@ -23,6 +23,7 @@ import { useLibraryStore } from '../stores/useLibraryStore';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { useStatsStore } from '../stores/useStatsStore';
 import { useGamesStore } from '../stores/useGamesStore';
+import { useStemsStore } from '../stores/useStemsStore';
 import { useUIStore } from '../stores/useUIStore';
 import { computeCollectorBadges, computeVaultCompletion } from '../utils/vaultExplorer';
 import {
@@ -54,6 +55,7 @@ export const VaultMapView: React.FC = () => {
   const totalPlays = useStatsStore((s) => s.totalPlays);
   const trackPlays = useStatsStore((s) => s.trackPlays);
   const gamesStats = useGamesStore((s) => s.stats);
+  const stemsReadyByTrackId = useStemsStore((s) => s.readyByTrackId);
   const setActiveView = useUIStore((s) => s.setActiveView);
   const openSongInfo = useUIStore((s) => s.openSongInfo);
   const openCatalogSongInfo = useUIStore((s) => s.openCatalogSongInfo);
@@ -64,6 +66,8 @@ export const VaultMapView: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [displayMode, setDisplayMode] = useState<MapDisplayMode>('constellation');
   const [lens, setLens] = useState<VaultMapLens>('all');
+  const [gridSort, setGridSort] = useState<'chronological' | 'least-complete' | 'most-complete' | 'most-tracks'>('chronological');
+  const [edgeFilter, setEdgeFilter] = useState<'all' | 'strong' | 'gaps'>('all');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [mapSearch, setMapSearch] = useState('');
@@ -73,10 +77,19 @@ export const VaultMapView: React.FC = () => {
   const [missingStatus, setMissingStatus] = useState<MissingStatusFilter>('all');
   const [inspectorSearch, setInspectorSearch] = useState('');
 
-  // Interactive SVG Pan & Zoom transform state
-  const [zoom, setZoom] = useState<number>(1);
+  // Interactive SVG Pan & Zoom transform state (auto-fits graph nicely on initial view)
+  const [zoom, setZoom] = useState<number>(1.08);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
+
+  useEffect(() => {
+    if (!selectedNodeId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectedNodeId(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedNodeId]);
   const dragOriginRef = useRef<{ clientX: number; clientY: number; panX: number; panY: number } | null>(null);
   const didDragMoveRef = useRef(false);
   const mapContainerRef = useRef<HTMLElement | null>(null);
@@ -468,6 +481,32 @@ export const VaultMapView: React.FC = () => {
           })}
         </div>
 
+        {/* Edge Filter Pills (Constellation Mode) */}
+        {displayMode === 'constellation' && (
+          <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-black/30 border border-white/[0.07]">
+            {(
+              [
+                { id: 'all', label: 'All Connections' },
+                { id: 'strong', label: 'Strong Collabs' },
+                { id: 'gaps', label: 'Missing Gaps' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setEdgeFilter(opt.id)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition whitespace-nowrap ${
+                  edgeFilter === opt.id
+                    ? 'bg-white/[0.14] text-white'
+                    : 'text-white/60 hover:text-white'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* Search & Mode Controls */}
         <div className="flex flex-wrap items-center gap-2.5 flex-1 justify-end min-w-[240px]">
           <div className="relative flex-1 max-w-[230px]">
@@ -680,6 +719,17 @@ export const VaultMapView: React.FC = () => {
                 const a = nodeById.get(edge.fromId);
                 const b = nodeById.get(edge.toId);
                 if (!a || !b) return null;
+                if (edgeFilter === 'strong' && edge.kind !== 'timeline' && edge.weight < 3) {
+                  return null;
+                }
+                if (
+                  edgeFilter === 'gaps' &&
+                  edge.kind !== 'timeline' &&
+                  a.missingObtainableCount === 0 &&
+                  b.missingObtainableCount === 0
+                ) {
+                  return null;
+                }
 
                 const isHighlighted =
                   activeFocusId !== null &&
@@ -1011,8 +1061,43 @@ export const VaultMapView: React.FC = () => {
       ) : (
         /* Classic Grid View (Preserved & Upgraded) */
         <section className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-white/45">
+              Sort Eras
+            </span>
+            <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.08]">
+              {(
+                [
+                  { id: 'chronological', label: 'Chronological' },
+                  { id: 'least-complete', label: 'Least Complete' },
+                  { id: 'most-complete', label: 'Most Complete' },
+                  { id: 'most-tracks', label: 'Most Tracks' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setGridSort(opt.id)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition ${
+                    gridSort === opt.id
+                      ? 'bg-white/[0.14] text-white'
+                      : 'text-white/55 hover:text-white hover:bg-white/[0.06]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {completion.eras.map((era) => {
+            {[...completion.eras]
+              .sort((a, b) => {
+                if (gridSort === 'least-complete') return a.obtainablePercent - b.obtainablePercent;
+                if (gridSort === 'most-complete') return b.obtainablePercent - a.obtainablePercent;
+                if (gridSort === 'most-tracks') return (b.totalCount || b.localCount) - (a.totalCount || a.localCount);
+                return 0;
+              })
+              .map((era) => {
               const nodeId = `era:${era.eraCode}`;
               const node = nodeById.get(nodeId);
               const isSelected = selectedNodeId === nodeId;
@@ -1177,6 +1262,49 @@ export const VaultMapView: React.FC = () => {
               </button>
             </div>
           </div>
+
+          {/* Live Local Slice Readiness (computed strictly from owned local tracks) */}
+          {selectedNodeLocalTracks.length > 0 && (() => {
+            const total = selectedNodeLocalTracks.length;
+            const syncedCount = selectedNodeLocalTracks.filter((t) => t.hasSyncedLyrics).length;
+            const stemsCount = selectedNodeLocalTracks.filter((t) => Boolean(stemsReadyByTrackId[t.id])).length;
+            const syncedPct = Math.round((syncedCount / total) * 100);
+            const stemsPct = Math.round((stemsCount / total) * 100);
+            return (
+              <div className="grid grid-cols-3 gap-2.5 pt-2 border-t border-white/[0.07]">
+                <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2">
+                  <div className="text-[10px] font-mono uppercase tracking-wider text-white/55">
+                    Synced Lyrics
+                  </div>
+                  <div className="text-sm font-bold font-mono tabular-nums text-sky-300 mt-0.5">
+                    {syncedPct}%{' '}
+                    <span className="text-[10px] font-normal text-white/50">
+                      ({syncedCount}/{total})
+                    </span>
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2">
+                  <div className="text-[10px] font-mono uppercase tracking-wider text-white/55">
+                    Stems Ready
+                  </div>
+                  <div className="text-sm font-bold font-mono tabular-nums text-emerald-300 mt-0.5">
+                    {stemsPct}%{' '}
+                    <span className="text-[10px] font-normal text-white/50">
+                      ({stemsCount}/{total})
+                    </span>
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2">
+                  <div className="text-[10px] font-mono uppercase tracking-wider text-white/55">
+                    Unheard Cuts
+                  </div>
+                  <div className="text-sm font-bold font-mono tabular-nums text-amber-300 mt-0.5">
+                    {selectedNodeUnheardTracks.length}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Rich Era / Producer Context Strip (Owned vs Missing vs Grails + Top Producers + Notable Cuts) */}
           {(selectedNode.topProducers.length > 0 || selectedNode.notableTracks.length > 0) && (

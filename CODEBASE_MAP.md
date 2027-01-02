@@ -251,7 +251,7 @@
   - `src/components/TrackRow.tsx` — `TrackRow`, `TrackRowDensity`; virtualized track row with ratings, tags, era badge, and quick actions.
   - `src/components/TrackCover.tsx` — `TrackCover`; resilient cover art image loader with candidate fallbacks.
   - `src/components/MiniRowWaveform.tsx` — `MiniRowWaveform`; inline compact waveform preview strip.
-  - `src/components/VaultMapView.tsx` — `VaultMapView`; interactive pan/zoom SVG Era & Producer Constellation (`Constellation | Grid` toggle, 4 status lenses, non-passive wheel zoom lock, direct Play Era/Producer & Play Unheard).
+  - `src/components/VaultMapView.tsx` — `VaultMapView`; interactive pan/zoom SVG Era & Producer Constellation (`Constellation | Grid` toggle with sortable Grid pills, 4 status lenses, 3 edge filter pills, hover/click dimming, `Escape`-closeable Inspector with live local slice readiness).
   - `src/components/TrackerView.tsx` — `TrackerView`; chronological `juicewrld.io` catalog & timeline matched against local tracks with status/credit/date filters and deterministic `trackerDateSort` leak sorting.
   - `src/components/PlaylistDuplicatesModal.tsx` — `PlaylistDuplicatesModal`; Exact/Potential duplicate review modal with quality-aware quick-select and 1-click Undo removal.
   - `src/components/SnippetsVault.tsx` — `SnippetsVault`; unsurfaced & custom audio snippets vault.
@@ -276,7 +276,7 @@
 - **App Chrome, Overlays & Controls**:
   - `src/components/TopBar.tsx` — `TopBar`; primary top navigation (`Home`, `Library`, `Stems`, `Mashup`, `Tracker`, `Snippets`, `Radio`, `Stats`), quick search trigger, and import action.
   - `src/components/Sidebar.tsx` — `Sidebar`; Collection links, Library Eras filter pills, Playlists list, and pinned items.
-  - `src/components/SidebarStudioDock.tsx` — `SidebarStudioDock`; compact bottom-left Studio Tools dock with categorized expandable Studio Drawer.
+  - `src/components/SidebarStudioDock.tsx` — `SidebarStudioDock`; compact bottom-left Studio Tools dock with categorized expandable Studio Drawer (also triggered via `vault:open-studio-drawer` from `PlayerBar`'s `Playback Options` popover).
   - `src/components/PlayerBar.tsx` — `PlayerBar`; bottom transport bar across 7 dock styles with DSP, stem, queue, and fullscreen triggers.
   - `src/components/WaveformSeekbar.tsx` — `WaveformSeekbar`; interactive waveform scrubber with 8 color-coded cue pins and draggable A–B loop handles.
   - `src/components/QueueDrawer.tsx` — `QueueDrawer`; drag-and-drop Up Next & History drawer with Play Next, Shuffle Remaining, and live filter.
@@ -309,6 +309,7 @@
 - `src/types/index.ts` — Canonical renderer types (`ActiveView`, `AudioTrack`, `CreditPerson`, `XpProfileData`, `SmartPlaylist`, `KaraokePreset`, `ThemeTokens`, etc.).
 - `src/constants/eras.ts` — `ERA_STATIONS` (12), `MOOD_STATIONS` (8), `ALL_PREDEFINED_STATIONS`, `matchTracksForStation`, `getEraAccent`.
 - `src/constants/karaokePresets.ts` — `KARAOKE_PRESETS` (16 curated fullscreen karaoke visual presets).
+- `src/constants/karaokeEffectsRegistry.ts` — single-source-of-truth registry of all 107 Karaoke effects (`14` visual modes, `14` highlight effects, `12` line transitions, `10` motion curves, `18` background styles, `14` word animations, `13` active card styles, `12` active badges) plus exhaustive CSS/transition/Clip Maker mapping helpers (verified by `src/__tests__/wave11.test.ts`).
 - `src/constants/themes.ts` — `THEME_PRESETS` (16 curated UI themes), `FONT_OPTIONS`, `KARAOKE_FONT_OPTIONS`, `LAYOUT_PRESETS`.
 - `src/hooks/useAdaptiveTheme.ts` — `useAdaptiveTheme`; syncs theme tokens, adaptive cover palette, scrollbar colors, and CSS custom properties to `document.documentElement`.
 - `src/hooks/useKeyboardShortcuts.ts` — `useKeyboardShortcuts`; binds remappable shortcuts (`useShortcutsStore`) plus utility keys (`1`–`8` / `Shift+1`–`8` cues, `C` Clip Maker, `[` / `]` `±50ms` & `Shift+[` / `]` `±500ms` sync offset, `L` Karaoke, `V` Cinema, `X` Studio FX, `R` Repeat, `Ctrl+Z` Undo).

@@ -133,6 +133,12 @@ export const SidebarStudioDock: React.FC<SidebarStudioDockProps> = ({ compact })
     };
   }, [drawerOpen, updateDrawerPosition]);
 
+  useEffect(() => {
+    const onOpenDrawer = () => setDrawerOpen(true);
+    window.addEventListener('vault:open-studio-drawer', onOpenDrawer);
+    return () => window.removeEventListener('vault:open-studio-drawer', onOpenDrawer);
+  }, []);
+
   const handleScanFolder = async () => {
     setDrawerOpen(false);
     const added = await addFoldersAndScan();

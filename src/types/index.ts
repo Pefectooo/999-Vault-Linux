@@ -449,7 +449,14 @@ export type KaraokeHighlightEffect =
   | 'bold-lift'
   | 'underline-sweep'
   | 'soft-halo'
-  | 'chromatic-shine';
+  | 'chromatic-shine'
+  | 'liquid-ink'
+  | 'inverted-pill'
+  | 'ember-trail'
+  | 'double-stroke'
+  | 'highlighter-mark'
+  | 'split-curtain'
+  | 'frost-shimmer';
 
 export type KaraokeTransitionEffect =
   | 'spring-slide'
@@ -457,7 +464,13 @@ export type KaraokeTransitionEffect =
   | 'depth-blur'
   | 'kinetic-zoom'
   | 'smooth-drift'
-  | 'snappy-cut';
+  | 'snappy-cut'
+  | 'flip-3d'
+  | 'curtain-mask'
+  | 'side-glide'
+  | 'tilt-swing'
+  | 'focus-rack'
+  | 'elastic-drop';
 
 export type KaraokeVisualMode =
   | 'verse'
@@ -466,10 +479,41 @@ export type KaraokeVisualMode =
   | 'letter'
   | 'fill'
   | 'spotlight'
-  | 'bounce';
+  | 'bounce'
+  | 'syllable-sweep'
+  | 'typewriter'
+  | 'dual-line'
+  | 'cinema-sub'
+  | 'echo-stack'
+  | 'kinetic-center'
+  | 'cascade';
 
-export type KaraokeMotionCurve = 'smooth' | 'spring' | 'elastic' | 'heartbeat' | 'linear';
-export type KaraokeActiveBadge = 'none' | 'flame' | 'dot' | 'glow-bar' | 'eq-bars' | 'sparkle';
+export type KaraokeMotionCurve =
+  | 'smooth'
+  | 'spring'
+  | 'elastic'
+  | 'heartbeat'
+  | 'linear'
+  | 'cinematic'
+  | 'whip-snap'
+  | 'silk-ease'
+  | 'bouncy-land'
+  | 'stepped-beat';
+
+export type KaraokeActiveBadge =
+  | 'none'
+  | 'flame'
+  | 'dot'
+  | 'glow-bar'
+  | 'eq-bars'
+  | 'sparkle'
+  | 'triple-nine'
+  | 'vinyl-spin'
+  | 'chevron-play'
+  | 'wave-line'
+  | 'progress-ring'
+  | 'diamond-pulse';
+
 export type KaraokeBackgroundStyle =
   | 'cover-orbs'
   | 'blurred-cover'
@@ -480,7 +524,16 @@ export type KaraokeBackgroundStyle =
   | 'solid-obsidian'
   | 'audio-waveform'
   | 'floating-particles'
-  | 'bass-pulse-rings';
+  | 'bass-pulse-rings'
+  | 'aurora-ribbons'
+  | 'crt-scanlines'
+  | 'starfield-drift'
+  | 'liquid-blobs'
+  | 'horizon-grid'
+  | 'prism-sweep'
+  | 'rain-glass'
+  | 'deep-vignette';
+
 export type KaraokeWordAnimation =
   | 'color-fill'
   | 'glow-lift'
@@ -488,7 +541,15 @@ export type KaraokeWordAnimation =
   | 'underline-sweep'
   | 'gradient-shift'
   | 'soft-float'
-  | 'bright-pulse';
+  | 'bright-pulse'
+  | 'blur-reveal'
+  | 'letter-expand'
+  | 'tilt-bounce'
+  | 'wave-ripple'
+  | 'fade-behind'
+  | 'flash-strike'
+  | 'bass-jolt';
+
 export type KaraokeActiveCardStyle =
   | 'none'
   | 'subtle-glass'
@@ -496,7 +557,13 @@ export type KaraokeActiveCardStyle =
   | 'left-accent-bar'
   | 'hairline-frame'
   | 'neon-outline'
-  | 'gradient-glass';
+  | 'gradient-glass'
+  | 'spotlight-band'
+  | 'dual-rails'
+  | 'corner-brackets'
+  | 'top-bottom-rule'
+  | 'deep-elevated'
+  | 'underline-deck';
 
 export type KaraokeVisibleLinesMode = '3-line' | '5-line' | '7-line' | 'full';
 

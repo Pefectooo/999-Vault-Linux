@@ -198,5 +198,23 @@
   4. **Tracker Leak Dates & Playlist Deduplication** ([`src/utils/trackerDateSort.ts`](src/utils/trackerDateSort.ts), [`src/components/TrackerView.tsx`](src/components/TrackerView.tsx), [`src/utils/playlistDedup.ts`](src/utils/playlistDedup.ts), [`src/components/PlaylistDuplicatesModal.tsx`](src/components/PlaylistDuplicatesModal.tsx), [`src/components/PlaylistView.tsx`](src/components/PlaylistView.tsx)):
      - Deterministic date parser/sorter ranking `newest-leaked` / `oldest-leaked` strictly as dated leaks → unknown leaks → released/unsurfaced; clarified `Filter tracker catalog...` placeholder.
      - Playlist `Find Duplicates` button + modal with Exact/Potential tabs, quality-aware `Keep Highest Quality`, versioned-edit preservation (`[Session Edit]`, `(Stem)`, `(v2)`, `(Demo)`, `(Slowed)`), and 1-click Undo restore.
-- **Next**: Wave 11 queued next.
+- **Next**: All planned waves through Wave 11 implemented.
+
+---
+
+## Wave 11 / 11.1 — COMPLETED (Uncommitted / Ready for Review)
+- **Scope**:
+  1. **Karaoke Effects Library Expansion (`55 → 107`, 0 dead slugs, 0 duplicates)** ([`src/types/index.ts`](src/types/index.ts), [`src/constants/karaokeEffectsRegistry.ts`](src/constants/karaokeEffectsRegistry.ts), [`src/components/KaraokeStudioControls.tsx`](src/components/KaraokeStudioControls.tsx), [`src/components/KaraokeLineRenderer.tsx`](src/components/KaraokeLineRenderer.tsx), [`src/components/KaraokeViewer.tsx`](src/components/KaraokeViewer.tsx), [`src/components/LyricsPanel.tsx`](src/components/LyricsPanel.tsx), [`src/audio/resolveKaraokeVideoStyle.ts`](src/audio/resolveKaraokeVideoStyle.ts), [`src/index.css`](src/index.css)):
+     - Single-source-of-truth registry covering all 107 effects (`14` Visual Modes, `14` Highlight Effects, `12` Line Transitions, `10` Motion Curves, `18` Background Styles, `14` Word Animations, `13` Active Card Styles, `12` Active Line Badges).
+     - Shared `KaraokeActiveBadgeMark` (all 12 badges including live `--line-p` `progress-ring`), exhaustive `getMotionCurveCss` / `getTransitionDurationMs` / `getTransitionExtraBlurPx` / `getTransitionTransform` / `resolveBaseClipAnimationMode`, all 8 new GPU-light `backgroundStyle` layers, `.vault-input:focus-visible` single crisp ring, and `prefers-reduced-motion: reduce` guards.
+  2. **Fullscreen Karaoke Cleanup** ([`src/components/KaraokeViewer.tsx`](src/components/KaraokeViewer.tsx), [`src/components/MiniSpectrumVisualizer.tsx`](src/components/MiniSpectrumVisualizer.tsx)):
+     - Added uniform `h-8` `Tools ▾` popover (`Edit / Retime`, `Lyric Quote Card`, `Compare MMS vs HYB`, `Timing Offset`) with click-outside & `Escape` close; upgraded sub-header with curated mode pills + 14-mode `<select>` + `AA` (`ALL CAPS`) toggle + uniform `28x28` icons; wired honest `Live Spectrum` Active/Idle flatline when paused; aligned `Plays` metadata row.
+  3. **Studio Drawer vs Playback Options Deduplication** ([`src/components/PlayerBar.tsx`](src/components/PlayerBar.tsx), [`src/components/SidebarStudioDock.tsx`](src/components/SidebarStudioDock.tsx)):
+     - Trimmed the right `...` popover to **`Playback Options`** (`Stop After Current Track`, `Auto-Mix DJ`, `Sleep Timer`, plus `Open Studio Drawer →` via `vault:open-studio-drawer`) and suppressed its tooltip when open.
+  4. **Home, TopBar, WaveformSeekbar & Right Sidebar Polish** ([`src/components/HomeHub.tsx`](src/components/HomeHub.tsx), [`src/components/HomeDailyAndAmbientBento.tsx`](src/components/HomeDailyAndAmbientBento.tsx), [`src/components/TopBar.tsx`](src/components/TopBar.tsx), [`src/components/WaveformSeekbar.tsx`](src/components/WaveformSeekbar.tsx), [`src/components/LyricsPanel.tsx`](src/components/LyricsPanel.tsx)):
+     - Compact single-row Home Ambient bar; tighter Hero (`Track Info` replacing `Command`, `Tagged Eras` fallback when `Lossless` is `0%`, hiding redundant `Up Next` when right sidebar is visible); promoted `Recently Played` with scroll arrows + edge fade; slim bottom Creative Studios row; theme-matched `TopBar` `Import` pill; brighter `WaveformSeekbar` `A-B` & timestamps; centered right-sidebar `Now Playing` cover art & uniform `28x28` Live Lyrics icons.
+  5. **Vault Constellation Map** ([`src/components/VaultMapView.tsx`](src/components/VaultMapView.tsx)):
+     - Added edge filter pills (`All Connections`, `Strong Collabs`, `Missing Gaps`), sortable `Grid` pills (`Chronological`, `Least Complete`, `Most Complete`, `Most Tracks`), `Escape`-to-close Inspector, and live local slice readiness (`Synced Lyrics %`, `Stems Ready`, `Unheard Cuts`).
+  6. **Tests** ([`src/__tests__/wave11.test.ts`](src/__tests__/wave11.test.ts)):
+     - Vitest suite verifying exact counts (`107`), zero duplicates, Clip Maker mode mapping, motion curves/transitions, and an automated zero-dead-slug audit across all 107 effects.
 

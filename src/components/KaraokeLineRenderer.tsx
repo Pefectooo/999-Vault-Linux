@@ -138,6 +138,45 @@ export function getActiveCardStyles(
         backdropFilter: 'blur(16px)',
         boxShadow: '0 10px 28px -12px rgba(0,0,0,0.58)',
       };
+    case 'spotlight-band':
+      return {
+        backgroundImage: `linear-gradient(90deg, transparent 0%, color-mix(in srgb, ${activeColor} 20%, rgba(255,255,255,0.04)) 22%, color-mix(in srgb, ${activeColor} 20%, rgba(255,255,255,0.04)) 78%, transparent 100%)`,
+        border: '1px solid transparent',
+        boxShadow: `0 12px 34px -18px ${activeColor}`,
+      };
+    case 'dual-rails':
+      return {
+        backgroundColor: 'rgba(255,255,255,0.035)',
+        border: '1px solid transparent',
+        boxShadow: `inset 3px 0 0 0 ${activeColor}, inset -3px 0 0 0 ${activeColor}`,
+      };
+    case 'corner-brackets':
+      return {
+        backgroundColor: 'rgba(255,255,255,0.025)',
+        border: `1px solid color-mix(in srgb, ${activeColor} 38%, transparent)`,
+        boxShadow: `inset 0 0 0 1px rgba(255,255,255,0.04), 0 8px 26px -14px ${activeColor}`,
+      };
+    case 'top-bottom-rule':
+      return {
+        backgroundColor: 'rgba(255,255,255,0.02)',
+        borderTop: `1px solid color-mix(in srgb, ${activeColor} 65%, rgba(255,255,255,0.18))`,
+        borderBottom: `1px solid color-mix(in srgb, ${activeColor} 65%, rgba(255,255,255,0.18))`,
+        borderLeft: '1px solid transparent',
+        borderRight: '1px solid transparent',
+      };
+    case 'deep-elevated':
+      return {
+        backgroundColor: 'color-mix(in srgb, var(--bg-elevated, #12151c) 82%, transparent)',
+        border: '1px solid rgba(255,255,255,0.14)',
+        boxShadow: '0 22px 48px -18px rgba(0,0,0,0.85), inset 0 1px 0 rgba(255,255,255,0.12)',
+      };
+    case 'underline-deck':
+      return {
+        backgroundImage: `linear-gradient(180deg, rgba(255,255,255,0.02) 0%, color-mix(in srgb, ${activeColor} 12%, transparent) 100%)`,
+        border: '1px solid transparent',
+        borderBottom: `2px solid ${activeColor}`,
+        boxShadow: `0 10px 24px -14px ${activeColor}`,
+      };
     case 'subtle-glass':
     default:
       return karaoke.pillOpacity > 0
@@ -148,6 +187,181 @@ export function getActiveCardStyles(
         : { backgroundColor: 'transparent', border: '1px solid transparent' };
   }
 }
+
+export interface KaraokeActiveBadgeMarkProps {
+  badge: KaraokeConfig['activeBadge'];
+  wordColor: string;
+  fontSizePx?: number;
+  compact?: boolean;
+}
+
+/**
+ * Exhaustive renderer for all 12 `KaraokeActiveBadge` styles across both
+ * Fullscreen Karaoke and Right-Sidebar Live Lyrics.
+ */
+export const KaraokeActiveBadgeMark: React.FC<KaraokeActiveBadgeMarkProps> = React.memo(
+  ({ badge, wordColor, fontSizePx = 30, compact = false }) => {
+    const leftCls = compact ? 'left-1.5' : 'left-2';
+    const iconSize = compact ? 12 : Math.max(16, Math.round(fontSizePx * 0.48));
+
+    switch (badge) {
+      case 'none':
+        return null;
+      case 'glow-bar':
+        return (
+          <span
+            aria-hidden="true"
+            className={`pointer-events-none absolute ${leftCls} ${compact ? 'top-1.5 bottom-1.5 w-0.5' : 'top-2 bottom-2 w-1'} rounded-full`}
+            style={{ background: wordColor, boxShadow: '0 0 14px var(--karaoke-glow)' }}
+          />
+        );
+      case 'flame':
+        return (
+          <svg
+            aria-hidden="true"
+            width={iconSize}
+            height={iconSize}
+            viewBox="0 0 24 24"
+            fill="currentColor"
+            className={`pointer-events-none absolute ${leftCls} top-1/2 -translate-y-1/2 text-orange-400`}
+          >
+            <path d="M12 2c.7 3.2-1.2 5.4-2.7 7.1C7.6 11 6 12.8 6 15.5A6 6 0 0 0 18 15.5c0-3.3-2-5.9-3.6-7.8-.4 1.3-1.2 2.2-2.2 2.7.5-2.6.8-5.5-.2-8.4z" />
+          </svg>
+        );
+      case 'dot':
+        return (
+          <span
+            aria-hidden="true"
+            className={`pointer-events-none absolute ${compact ? 'left-2 w-1.5 h-1.5' : 'left-2.5 w-2.5 h-2.5'} top-1/2 -translate-y-1/2 rounded-full`}
+            style={{ background: wordColor, boxShadow: '0 0 12px var(--karaoke-glow)' }}
+          />
+        );
+      case 'eq-bars':
+        return (
+          <span
+            aria-hidden="true"
+            className={`pointer-events-none absolute ${leftCls} top-1/2 -translate-y-1/2 inline-flex items-end gap-[2px]`}
+            style={{ height: compact ? 11 : 15 }}
+          >
+            <span className="w-[2.5px] h-[55%] rounded-full" style={{ background: wordColor }} />
+            <span className="w-[2.5px] h-full rounded-full" style={{ background: wordColor }} />
+            <span className="w-[2.5px] h-[72%] rounded-full" style={{ background: wordColor }} />
+          </span>
+        );
+      case 'sparkle':
+        return (
+          <svg
+            aria-hidden="true"
+            width={iconSize}
+            height={iconSize}
+            viewBox="0 0 24 24"
+            fill="currentColor"
+            className={`pointer-events-none absolute ${leftCls} top-1/2 -translate-y-1/2`}
+            style={{ color: wordColor }}
+          >
+            <path d="M12 2l2.2 6.8L21 11l-6.8 2.2L12 20l-2.2-6.8L3 11l6.8-2.2L12 2z" />
+          </svg>
+        );
+      case 'triple-nine':
+        return (
+          <span
+            aria-hidden="true"
+            className={`pointer-events-none absolute ${leftCls} top-1/2 -translate-y-1/2 font-mono font-black tracking-tighter leading-none`}
+            style={{
+              color: wordColor,
+              fontSize: compact ? '9px' : '11px',
+              textShadow: '0 0 10px var(--karaoke-glow)',
+            }}
+          >
+            999
+          </span>
+        );
+      case 'vinyl-spin':
+        return (
+          <svg
+            aria-hidden="true"
+            width={iconSize}
+            height={iconSize}
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            className={`karaoke-badge-spin pointer-events-none absolute ${leftCls} top-1/2 -translate-y-1/2`}
+            style={{ color: wordColor }}
+          >
+            <circle cx="12" cy="12" r="9" />
+            <circle cx="12" cy="12" r="2.5" fill="currentColor" />
+            <path d="M12 6a6 6 0 0 1 6 6" opacity="0.6" />
+          </svg>
+        );
+      case 'chevron-play':
+        return (
+          <svg
+            aria-hidden="true"
+            width={iconSize}
+            height={iconSize}
+            viewBox="0 0 24 24"
+            fill="currentColor"
+            className={`karaoke-badge-pulse pointer-events-none absolute ${leftCls} top-1/2 -translate-y-1/2`}
+            style={{ color: wordColor }}
+          >
+            <path d="M7 5l11 7-11 7V5z" />
+          </svg>
+        );
+      case 'wave-line':
+        return (
+          <svg
+            aria-hidden="true"
+            width={compact ? 14 : 18}
+            height={compact ? 12 : 16}
+            viewBox="0 0 24 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className={`pointer-events-none absolute ${leftCls} top-1/2 -translate-y-1/2`}
+            style={{ color: wordColor }}
+          >
+            <path d="M2 8h3l2.5-5 3 10 3-8 2.5 5 2-2h4" />
+          </svg>
+        );
+      case 'progress-ring':
+        return (
+          <svg
+            aria-hidden="true"
+            width={compact ? 14 : 18}
+            height={compact ? 14 : 18}
+            viewBox="0 0 18 18"
+            className={`pointer-events-none absolute ${leftCls} top-1/2 -translate-y-1/2 -rotate-90`}
+          >
+            <circle cx="9" cy="9" r="6" fill="none" stroke="rgba(255,255,255,0.22)" strokeWidth="2.2" />
+            <circle
+              cx="9"
+              cy="9"
+              r="6"
+              fill="none"
+              stroke={wordColor}
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeDasharray="37.7"
+              style={{ strokeDashoffset: 'calc(37.7 * (1 - var(--line-p, 0)))' }}
+            />
+          </svg>
+        );
+      case 'diamond-pulse':
+        return (
+          <span
+            aria-hidden="true"
+            className={`karaoke-badge-pulse pointer-events-none absolute ${compact ? 'left-2 w-2 h-2' : 'left-2.5 w-2.5 h-2.5'} top-1/2 -translate-y-1/2 rotate-45`}
+            style={{ background: wordColor, boxShadow: '0 0 12px var(--karaoke-glow)' }}
+          />
+        );
+    }
+  }
+);
+
+KaraokeActiveBadgeMark.displayName = 'KaraokeActiveBadgeMark';
 
 interface KaraokeLineContentProps {
   rawText: string;
@@ -200,39 +414,60 @@ export const KaraokeLineContent: React.FC<KaraokeLineContentProps> = React.memo(
     const flexJustify = align === 'left' ? 'flex-start' : align === 'right' ? 'flex-end' : 'center';
     const gradAngle = karaoke.gradientAngleDeg ?? 90;
 
-    // WORD, POP, SPOTLIGHT & BOUNCE Modes
-    if (
-      (karaoke.visualMode === 'word' ||
+    // WORD, POP, SPOTLIGHT, BOUNCE & Wave 11 word-driven modes
+    const isWordDrivenMode =
+      karaoke.visualMode === 'word' ||
+      karaoke.visualMode === 'pop' ||
+      karaoke.visualMode === 'spotlight' ||
+      karaoke.visualMode === 'bounce' ||
+      karaoke.visualMode === 'syllable-sweep' ||
+      karaoke.visualMode === 'kinetic-center' ||
+      karaoke.visualMode === 'cascade' ||
+      karaoke.visualMode === 'echo-stack';
+    const isLetterMode =
+      karaoke.visualMode === 'letter' || karaoke.visualMode === 'typewriter';
+    const highlightAttr = karaoke.highlightEffect;
+
+    if (isWordDrivenMode && words.length > 0) {
+      const isPopMode =
         karaoke.visualMode === 'pop' ||
-        karaoke.visualMode === 'spotlight' ||
-        karaoke.visualMode === 'bounce') &&
-      words.length > 0
-    ) {
-      const isPopMode = karaoke.visualMode === 'pop' || wordAnim === 'scale-pop';
+        karaoke.visualMode === 'kinetic-center' ||
+        wordAnim === 'scale-pop';
       const animAttr =
-        karaoke.visualMode === 'bounce'
+        karaoke.visualMode === 'bounce' || karaoke.visualMode === 'cascade'
           ? 'bounce'
-          : wordAnim === 'soft-float'
-            ? 'soft-float'
-            : wordAnim === 'bright-pulse'
-              ? 'bright-pulse'
-              : wordAnim === 'gradient-shift'
-                ? 'gradient-shift'
-                : isPopMode
-                  ? 'pop'
-                  : wordAnim === 'glow-lift'
-                    ? 'glow-lift'
-                    : 'default';
+          : karaoke.visualMode === 'syllable-sweep'
+            ? 'syllable-sweep'
+            : wordAnim === 'soft-float' ||
+                wordAnim === 'blur-reveal' ||
+                wordAnim === 'letter-expand' ||
+                wordAnim === 'tilt-bounce' ||
+                wordAnim === 'wave-ripple' ||
+                wordAnim === 'fade-behind' ||
+                wordAnim === 'flash-strike' ||
+                wordAnim === 'bass-jolt' ||
+                wordAnim === 'bright-pulse' ||
+                wordAnim === 'gradient-shift' ||
+                wordAnim === 'glow-lift'
+              ? wordAnim
+              : isPopMode
+                ? 'pop'
+                : 'default';
       const useGradientOverlay =
         wordAnim === 'color-fill' ||
         wordAnim === 'gradient-shift' ||
         karaoke.highlightEffect === 'gradient-wipe' ||
+        karaoke.highlightEffect === 'liquid-ink' ||
+        karaoke.highlightEffect === 'frost-shimmer' ||
+        karaoke.highlightEffect === 'split-curtain' ||
         isChromatic;
       const showUnderline =
         wordAnim === 'underline-sweep' || karaoke.highlightEffect === 'underline-sweep';
 
       return (
         <span
+          data-highlight={highlightAttr}
+          data-vmode={karaoke.visualMode}
           className={`inline-flex flex-wrap gap-x-[0.26em] gap-y-[0.04em] ${textAlignClass} lyric-balance ${
             isHalo ? 'karaoke-halo-pulse' : ''
           }`}
@@ -265,7 +500,9 @@ export const KaraokeLineContent: React.FC<KaraokeLineContentProps> = React.memo(
                     className="karaoke-word-wipe"
                     style={{
                       backgroundImage:
-                        wordAnim === 'gradient-shift' || isChromatic
+                        wordAnim === 'gradient-shift' ||
+                        isChromatic ||
+                        karaoke.highlightEffect === 'frost-shimmer'
                           ? `linear-gradient(${gradAngle}deg, ${wordColor} 0%, ${endStop} 55%, ${activeColor} 100%)`
                           : wordColor === activeColor
                             ? `linear-gradient(${gradAngle}deg, ${wordColor} 0%, ${endStop} 100%)`
@@ -292,11 +529,13 @@ export const KaraokeLineContent: React.FC<KaraokeLineContentProps> = React.memo(
       );
     }
 
-    // LETTER Mode — smooth character-by-character progressive sweep
-    if (karaoke.visualMode === 'letter') {
+    // LETTER & TYPEWRITER Modes — smooth character-by-character progressive sweep
+    if (isLetterMode) {
       const chars = Array.from(display || '♪');
       return (
         <span
+          data-highlight={highlightAttr}
+          data-vmode={karaoke.visualMode}
           className={`inline ${textAlignClass} lyric-balance ${isHalo ? 'karaoke-halo-pulse' : ''}`}
           style={
             {
@@ -321,13 +560,21 @@ export const KaraokeLineContent: React.FC<KaraokeLineContentProps> = React.memo(
       );
     }
 
-    // VERSE & FILL Modes — GPU clip-path liquid wipe
+    // VERSE, FILL, DUAL-LINE & CINEMA-SUB Modes — GPU clip-path liquid wipe
     const useFillOverlay =
       karaoke.visualMode === 'fill' ||
       karaoke.highlightEffect === 'gradient-wipe' ||
+      karaoke.highlightEffect === 'liquid-ink' ||
+      karaoke.highlightEffect === 'frost-shimmer' ||
+      karaoke.highlightEffect === 'split-curtain' ||
       isChromatic;
     return (
-      <span className={`relative inline-block ${textAlignClass} lyric-balance ${isHalo ? 'karaoke-halo-pulse' : ''}`} style={{ textAlign: align }}>
+      <span
+        data-highlight={highlightAttr}
+        data-vmode={karaoke.visualMode}
+        className={`relative inline-block ${textAlignClass} lyric-balance ${isHalo ? 'karaoke-halo-pulse' : ''}`}
+        style={{ textAlign: align }}
+      >
         <span
           style={{
             color: !isActive
@@ -349,12 +596,6 @@ export const KaraokeLineContent: React.FC<KaraokeLineContentProps> = React.memo(
               backgroundImage: isChromatic
                 ? `linear-gradient(${gradAngle}deg, ${wordColor} 0%, ${endStop} 52%, ${activeColor} 100%)`
                 : `linear-gradient(${gradAngle}deg, ${wordColor} 0%, ${endStop} 100%)`,
-              // FUCK THAT SECOND `drop-shadow`.
-              // We used to run a live `filter: drop-shadow(...)` straight on the moving
-              // fill overlay while the base text underneath ALREADY had a static
-              // `textShadow` glow. Running a per-frame blur filter on top of an animated
-              // clip mask was pure goddamn self-harm. Static base glow stays; duplicate
-              // GPU misery dies here forever.
               filter: 'none',
             }}
           >
@@ -476,7 +717,11 @@ export function applyKaraokeLineDomFrame(
     visualMode === 'word' ||
     visualMode === 'pop' ||
     visualMode === 'spotlight' ||
-    visualMode === 'bounce'
+    visualMode === 'bounce' ||
+    visualMode === 'syllable-sweep' ||
+    visualMode === 'kinetic-center' ||
+    visualMode === 'cascade' ||
+    visualMode === 'echo-stack'
   ) {
     const wordEls = getCachedWords(lineEl, cache);
     const total = wordEls.length;
@@ -551,7 +796,7 @@ export function applyKaraokeLineDomFrame(
   // bar flies past at 11 syllables/sec and lights up characters like an
   // airport runway in a thunderstorm. Dirty-check `lastCharLeadIdx` so we
   // don't spam attribute writes when nothing actually moved.
-  if (visualMode === 'letter') {
+  if (visualMode === 'letter' || visualMode === 'typewriter') {
     const charEls = getCachedChars(lineEl, cache);
     const total = charEls.length;
     if (total === 0) return;

@@ -10,7 +10,6 @@ import {
   Upload,
   RefreshCw,
   BookOpen,
-  Flame,
   ImagePlus,
   Send,
   Trash2,
@@ -26,7 +25,6 @@ import {
   PencilLine,
   ArrowDown,
   Bookmark,
-  BarChart2,
   Shuffle,
   Repeat,
   Repeat1,
@@ -97,6 +95,14 @@ import { KaraokeStudioControls } from './KaraokeStudioControls';
 import { AudioReactiveBackground } from './AudioReactiveBackground';
 import { MiniSpectrumVisualizer } from './MiniSpectrumVisualizer';
 import {
+  KARAOKE_VISUAL_MODES,
+  getMotionCurveCss,
+  getTransitionDurationMs,
+  getTransitionExtraBlurPx,
+  getTransitionTransform,
+} from '../constants/karaokeEffectsRegistry';
+import {
+  KaraokeActiveBadgeMark,
   KaraokeLineContent,
   applyKaraokeLineDomFrame,
   getActiveCardStyles,
@@ -364,7 +370,15 @@ const KaraokeLineRow = React.memo<KaraokeLineRowProps>(
                 visibility: isCulled ? 'hidden' : 'visible',
                 pointerEvents: isCulled || baseOpacity <= 0.01 ? 'none' : 'auto',
                 filter: effectiveBlur ? `blur(${blurPx.toFixed(1)}px)` : 'none',
-                transform: `translate3d(0, ${translateYOffset}px, 0) scale(${scaleVal.toFixed(3)})`,
+                transform: isCulled
+                  ? 'translate3d(0, 0, 0) scale(1)'
+                  : isActive
+                    ? `translate3d(0, ${translateYOffset}px, 0) scale(${scaleVal.toFixed(3)})`
+                    : getTransitionTransform(karaoke.transitionEffect, {
+                        isActive: false,
+                        isPast: translateYOffset < 0,
+                        activeScale: scaleVal,
+                      }),
                 transformOrigin,
                 // Compositor-only transitions (never animate CSS filter per frame; omit transform on active heartbeat)
                 // DO NOT put `'transform'` back into `transitionProperty` while the
@@ -406,42 +420,11 @@ const KaraokeLineRow = React.memo<KaraokeLineRowProps>(
                 {formatDuration(line.startMs / 1000)}
               </span>
             )}
-            {isActive && karaoke.activeBadge === 'glow-bar' && (
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute left-2 top-2 bottom-2 w-1 rounded-full"
-                style={{ background: wordColor, boxShadow: '0 0 14px var(--karaoke-glow)' }}
-              />
-            )}
-            {isActive && karaoke.activeBadge === 'flame' && (
-              <Flame
-                aria-hidden="true"
-                size={Math.max(16, Math.round(karaoke.fontSizePx * 0.5))}
-                className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-orange-400"
-                fill="currentColor"
-              />
-            )}
-            {isActive && karaoke.activeBadge === 'dot' && (
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full"
-                style={{ background: wordColor, boxShadow: '0 0 12px var(--karaoke-glow)' }}
-              />
-            )}
-            {isActive && karaoke.activeBadge === 'eq-bars' && (
-              <BarChart2
-                aria-hidden="true"
-                size={Math.max(16, Math.round(karaoke.fontSizePx * 0.48))}
-                className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2"
-                style={{ color: wordColor }}
-              />
-            )}
-            {isActive && karaoke.activeBadge === 'sparkle' && (
-              <Sparkles
-                aria-hidden="true"
-                size={Math.max(15, Math.round(karaoke.fontSizePx * 0.46))}
-                className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2"
-                style={{ color: wordColor }}
+            {isActive && (
+              <KaraokeActiveBadgeMark
+                badge={karaoke.activeBadge}
+                wordColor={wordColor}
+                fontSizePx={karaoke.fontSizePx}
               />
             )}
             <span
@@ -589,6 +572,26 @@ export const KaraokeViewer: React.FC = () => {
   const [rightTab, setRightTab] = useState<RightTab>('lyrics');
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [timingOpen, setTimingOpen] = useState(false);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const toolsMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!toolsMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (toolsMenuRef.current && !toolsMenuRef.current.contains(e.target as Node)) {
+        setToolsMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setToolsMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [toolsMenuOpen]);
   const [aiInstallPopoverOpen, setAiInstallPopoverOpen] = useState(false);
   const [retimeOpen, setRetimeOpen] = useState(false);
   const [mergedStreamLines, setMergedStreamLines] = useState<AlignedLine[]>([]);
@@ -1423,24 +1426,8 @@ export const KaraokeViewer: React.FC = () => {
   const transformOrigin =
     align === 'left' ? 'left center' : align === 'right' ? 'right center' : 'center';
 
-  const motionEasing =
-    karaoke.motionCurve === 'linear'
-      ? 'linear'
-      : karaoke.motionCurve === 'elastic'
-        ? 'cubic-bezier(0.34, 1.56, 0.64, 1)'
-        : karaoke.motionCurve === 'spring'
-          ? 'cubic-bezier(0.22, 1.25, 0.36, 1)'
-          : karaoke.motionCurve === 'heartbeat'
-            ? 'cubic-bezier(0.18, 0.89, 0.32, 1.28)'
-            : 'cubic-bezier(0.22, 1, 0.36, 1)';
-  const transitionDurationMs =
-    karaoke.transitionEffect === 'snappy-cut'
-      ? 110
-      : karaoke.transitionEffect === 'smooth-drift'
-        ? 440
-        : karaoke.transitionEffect === 'cross-fade'
-          ? 340
-          : 280;
+  const motionEasing = getMotionCurveCss(karaoke.motionCurve);
+  const transitionDurationMs = getTransitionDurationMs(karaoke.transitionEffect, false);
 
   const bgStyle = karaoke.backgroundStyle ?? 'cover-orbs';
   const isLiveCanvasBg =
@@ -1463,7 +1450,11 @@ export const KaraokeViewer: React.FC = () => {
       style={{ background: 'var(--bg-base)' }}
     >
       {/* Rich Layered Full-Bleed Background with 650ms Dual-Layer Cover Crossfade */}
-      {(bgStyle === 'blurred-cover' || bgStyle === 'cover-orbs' || bgStyle === 'vinyl-spotlight') && (
+      {(bgStyle === 'blurred-cover' ||
+        bgStyle === 'cover-orbs' ||
+        bgStyle === 'vinyl-spotlight' ||
+        bgStyle === 'rain-glass' ||
+        bgStyle === 'deep-vignette') && (
         <>
           {/* Double-blur hazard zone: two full-viewport cover layers at blur(>=44px)
            * are strictly allowed ONLY during the 650ms track-switch crossfade. */}
@@ -1473,8 +1464,8 @@ export const KaraokeViewer: React.FC = () => {
               className="karaoke-backdrop-layer pointer-events-none absolute inset-0 transition-opacity duration-[650ms] ease-out"
               style={{
                 opacity: crossfadeCover.fading
-                  ? bgStyle === 'vinyl-spotlight'
-                    ? coverBackdropAlpha * 0.6
+                  ? bgStyle === 'vinyl-spotlight' || bgStyle === 'deep-vignette'
+                    ? coverBackdropAlpha * 0.55
                     : coverBackdropAlpha
                   : 0,
                 backgroundImage: `url(${crossfadeCover.previous})`,
@@ -1491,8 +1482,8 @@ export const KaraokeViewer: React.FC = () => {
               style={{
                 opacity: crossfadeCover.fading
                   ? 0
-                  : bgStyle === 'vinyl-spotlight'
-                    ? coverBackdropAlpha * 0.6
+                  : bgStyle === 'vinyl-spotlight' || bgStyle === 'deep-vignette'
+                    ? coverBackdropAlpha * 0.55
                     : coverBackdropAlpha,
                 backgroundImage: `url(${coverUrl})`,
                 backgroundSize: 'cover',
@@ -1504,7 +1495,8 @@ export const KaraokeViewer: React.FC = () => {
         </>
       )}
       {(bgStyle === 'audio-orbs' || bgStyle === 'cover-orbs' || bgStyle === 'dynamic-aura' || !coverUrl) &&
-        bgStyle !== 'solid-obsidian' && (
+        bgStyle !== 'solid-obsidian' &&
+        bgStyle !== 'deep-vignette' && (
           <div className="pointer-events-none absolute inset-0 opacity-80">
             <AudioReactiveBackground />
           </div>
@@ -1514,6 +1506,83 @@ export const KaraokeViewer: React.FC = () => {
           className="pointer-events-none absolute inset-0 karaoke-mesh-bg opacity-65"
           style={{
             backgroundImage: `radial-gradient(ellipse 68% 68% at 22% 38%, color-mix(in srgb, ${eraAccent} 30%, transparent) 0%, color-mix(in srgb, ${eraAccent} 12%, transparent) 38%, transparent 72%), radial-gradient(ellipse 64% 64% at 78% 64%, color-mix(in srgb, var(--karaoke-accent) 24%, transparent) 0%, color-mix(in srgb, var(--karaoke-accent) 8%, transparent) 40%, transparent 74%), linear-gradient(125deg, color-mix(in srgb, var(--karaoke-accent) 18%, var(--bg-base)) 0%, var(--bg-base) 52%, color-mix(in srgb, ${endStop} 12%, var(--bg-base)) 100%)`,
+          }}
+        />
+      )}
+      {bgStyle === 'aurora-ribbons' && (
+        <div
+          aria-hidden="true"
+          className="karaoke-bg-aurora pointer-events-none absolute -inset-12 opacity-70"
+          style={{
+            backgroundImage: `radial-gradient(ellipse 75% 42% at 25% 24%, color-mix(in srgb, ${eraAccent} 38%, transparent), transparent 70%), radial-gradient(ellipse 80% 44% at 76% 68%, color-mix(in srgb, ${endStop} 34%, transparent), transparent 72%), linear-gradient(115deg, rgba(16,185,129,0.16) 0%, transparent 45%, rgba(139,92,246,0.22) 100%)`,
+          }}
+        />
+      )}
+      {bgStyle === 'crt-scanlines' && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 opacity-65"
+          style={{
+            backgroundImage: `repeating-linear-gradient(0deg, rgba(255,255,255,0.045) 0px, rgba(255,255,255,0.045) 1px, transparent 1px, transparent 4px), radial-gradient(circle at 50% 50%, color-mix(in srgb, ${eraAccent} 18%, transparent), rgba(0,0,0,0.88) 82%)`,
+          }}
+        />
+      )}
+      {bgStyle === 'starfield-drift' && (
+        <div
+          aria-hidden="true"
+          className="karaoke-bg-starfield pointer-events-none absolute -inset-8 opacity-75"
+          style={{
+            backgroundImage:
+              'radial-gradient(1.5px 1.5px at 20px 30px, rgba(255,255,255,0.75), transparent), radial-gradient(1px 1px at 90px 70px, rgba(255,255,255,0.55), transparent), radial-gradient(1.5px 1.5px at 140px 120px, rgba(255,255,255,0.65), transparent), radial-gradient(1px 1px at 55px 150px, rgba(255,255,255,0.45), transparent)',
+            backgroundSize: '180px 180px',
+          }}
+        />
+      )}
+      {bgStyle === 'liquid-blobs' && (
+        <div
+          aria-hidden="true"
+          className="karaoke-bg-liquid pointer-events-none absolute -inset-10 opacity-70"
+          style={{
+            backgroundImage: `radial-gradient(circle 340px at 24% 36%, color-mix(in srgb, var(--karaoke-accent) 34%, transparent), transparent 72%), radial-gradient(circle 380px at 78% 66%, color-mix(in srgb, ${eraAccent} 30%, transparent), transparent 74%), radial-gradient(circle 280px at 58% 22%, color-mix(in srgb, ${endStop} 24%, transparent), transparent 70%)`,
+          }}
+        />
+      )}
+      {bgStyle === 'horizon-grid' && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 opacity-65"
+          style={{
+            backgroundImage: `linear-gradient(180deg, rgba(8,10,16,0.92) 0%, color-mix(in srgb, ${eraAccent} 18%, #0a0c14) 55%, #07080d 100%), linear-gradient(rgba(255,255,255,0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.06) 1px, transparent 1px)`,
+            backgroundSize: '100% 100%, 44px 44px, 44px 44px',
+          }}
+        />
+      )}
+      {bgStyle === 'prism-sweep' && (
+        <div
+          aria-hidden="true"
+          className="karaoke-bg-prism pointer-events-none absolute -inset-16 opacity-60"
+          style={{
+            backgroundImage: `linear-gradient(108deg, transparent 22%, color-mix(in srgb, ${eraAccent} 26%, transparent) 44%, rgba(255,255,255,0.14) 50%, color-mix(in srgb, ${endStop} 24%, transparent) 56%, transparent 78%)`,
+          }}
+        />
+      )}
+      {bgStyle === 'rain-glass' && (
+        <div
+          aria-hidden="true"
+          className="karaoke-bg-rain pointer-events-none absolute -inset-8 opacity-45"
+          style={{
+            backgroundImage:
+              'repeating-linear-gradient(102deg, transparent 0px, transparent 22px, rgba(255,255,255,0.06) 22px, rgba(255,255,255,0.06) 23px)',
+          }}
+        />
+      )}
+      {bgStyle === 'deep-vignette' && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background:
+              'radial-gradient(ellipse 64% 64% at 50% 48%, transparent 18%, rgba(4,5,8,0.92) 100%)',
           }}
         />
       )}
@@ -1966,41 +2035,20 @@ export const KaraokeViewer: React.FC = () => {
             )}
           </div>
 
-          {track && (
-            <button
-              type="button"
-              onClick={() => setRetimeOpen((v) => !v)}
-              className={`hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs transition ${
-                retimeOpen
-                  ? 'bg-white text-black border-white font-semibold'
-                  : 'bg-white/[0.07] hover:bg-white/[0.13] border-white/10 text-white'
-              }`}
-              title="Edit text & tap timestamps live"
-            >
-              <PencilLine size={13} />
-              <span>Edit / Retime</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setLyricCardModalOpen(true)}
-            className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.13] border border-white/10 text-xs text-white transition"
-            title="Open Lyric Quote Card Studio"
-          >
-            <ImagePlus size={13} />
-            <span>Card</span>
-          </button>
+          <span className="hidden sm:inline-block h-4 w-px bg-white/10" aria-hidden="true" />
 
           <button
             type="button"
             onClick={() =>
               setCustomizeOpen((v) => {
-                if (!v) setTimingOpen(false);
+                if (!v) {
+                  setTimingOpen(false);
+                  setToolsMenuOpen(false);
+                }
                 return !v;
               })
             }
-            className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition ${
+            className={`h-8 flex items-center gap-1.5 px-3 rounded-xl text-xs font-semibold border transition whitespace-nowrap ${
               customizeOpen
                 ? 'bg-white text-black border-white'
                 : 'bg-white/[0.08] border-white/10 text-white hover:bg-white/[0.14]'
@@ -2010,14 +2058,95 @@ export const KaraokeViewer: React.FC = () => {
             <span>Style</span>
           </button>
 
+          <div className="relative" ref={toolsMenuRef}>
+            <button
+              type="button"
+              onClick={() => {
+                setTimingOpen(false);
+                setToolsMenuOpen((v) => !v);
+              }}
+              aria-expanded={toolsMenuOpen}
+              className={`h-8 flex items-center gap-1 px-2.5 rounded-xl border text-xs font-semibold transition whitespace-nowrap ${
+                toolsMenuOpen || retimeOpen
+                  ? 'bg-white text-black border-white'
+                  : 'bg-white/[0.07] hover:bg-white/[0.13] border-white/10 text-white'
+              }`}
+              title={toolsMenuOpen ? undefined : 'More Karaoke Tools (Edit / Retime, Quote Card, Compare)'}
+            >
+              <span>Tools</span>
+              <span aria-hidden="true" className="text-[10px] opacity-75">▾</span>
+            </button>
+
+            {toolsMenuOpen && (
+              <div className="vault-popover absolute right-0 top-10 w-52 p-1.5 z-40 space-y-1 animate-pop-in">
+                {track && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setToolsMenuOpen(false);
+                      setRetimeOpen((v) => !v);
+                    }}
+                    className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs text-white/90 hover:bg-white/[0.08] transition"
+                  >
+                    <span className="flex items-center gap-2">
+                      <PencilLine size={13} />
+                      <span>Edit / Retime</span>
+                    </span>
+                    {retimeOpen && <span className="text-[10px] text-emerald-300 font-semibold">ON</span>}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    setLyricCardModalOpen(true);
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-white/90 hover:bg-white/[0.08] transition"
+                >
+                  <ImagePlus size={13} />
+                  <span>Lyric Quote Card</span>
+                </button>
+                {track && hasBothEngines && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setToolsMenuOpen(false);
+                      openCompareModal(track.id);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-white/90 hover:bg-white/[0.08] transition"
+                  >
+                    <RefreshCw size={13} />
+                    <span>Compare MMS vs HYB</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    setTimingOpen((v) => !v);
+                  }}
+                  className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs text-white/90 hover:bg-white/[0.08] transition"
+                >
+                  <span className="flex items-center gap-2">
+                    <Clock size={13} />
+                    <span>Timing Offset</span>
+                  </span>
+                  <span className="text-[10px] font-mono tabular-nums text-white/60">
+                    {trackSyncOffsetMs >= 0 ? `+${trackSyncOffsetMs}ms` : `${trackSyncOffsetMs}ms`}
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
             onClick={() => setKaraokeOpen(false)}
-            className="p-2 rounded-xl bg-white/[0.09] hover:bg-white/[0.18] text-white transition"
+            className="h-8 w-8 inline-flex items-center justify-center rounded-xl bg-white/[0.09] hover:bg-white/[0.18] text-white transition"
             title="Exit Fullscreen Karaoke (ESC / F / L)"
             aria-label="Exit Fullscreen Karaoke"
           >
-            <X size={17} />
+            <X size={16} />
           </button>
         </div>
       </div>
@@ -2131,11 +2260,13 @@ export const KaraokeViewer: React.FC = () => {
 
             {/* 1. Minimalist Live Audio Spectrum Visualizer */}
             <div className="p-3 rounded-2xl bg-white/[0.04] border border-white/[0.08] space-y-2">
-              <div className="flex items-center justify-between text-[9.5px] font-mono uppercase tracking-[0.14em] text-white/45">
+              <div className="flex items-center justify-between text-[9.5px] font-mono uppercase tracking-[0.14em] text-white/55">
                 <span>Live Spectrum</span>
-                <span>{track ? 'Active' : 'Idle'}</span>
+                <span className={track && isPlaying ? 'text-emerald-300/90' : 'text-white/40'}>
+                  {track && isPlaying ? 'Active' : 'Idle'}
+                </span>
               </div>
-              <MiniSpectrumVisualizer bars={28} height={36} />
+              <MiniSpectrumVisualizer bars={28} height={36} active={Boolean(track && isPlaying)} />
             </div>
 
             {/* 2. Quick Metadata & Specs Card */}
@@ -2204,8 +2335,9 @@ export const KaraokeViewer: React.FC = () => {
                     )}
                   </span>
                 </div>
-                <div className="flex items-center justify-end gap-2 pt-1.5 border-t border-white/[0.06] font-mono text-[10.5px]">
-                  <span style={{ color: 'var(--karaoke-accent)' }}>
+                <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/[0.06] text-[10.5px]">
+                  <span className="text-white/45 uppercase tracking-wider text-[10px]">Plays</span>
+                  <span className="font-mono tabular-nums font-semibold" style={{ color: 'var(--karaoke-accent)' }}>
                     {track.playCount} {track.playCount === 1 ? 'play' : 'plays'}
                   </span>
                 </div>
@@ -2295,17 +2427,17 @@ export const KaraokeViewer: React.FC = () => {
             </div>
 
             {rightTab === 'lyrics' && (
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <div className="flex items-center gap-1 p-1 rounded-full bg-white/[0.05] border border-white/10">
-                  {VISUAL_MODES.map((m) => (
+                  {VISUAL_MODES.slice(0, 5).map((m) => (
                     <button
                       key={m.id}
                       type="button"
                       onClick={() => karaoke.updateConfig({ visualMode: m.id })}
-                      className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition ${
+                      className={`h-6 px-2.5 rounded-full text-[11px] font-semibold transition ${
                         karaoke.visualMode === m.id
                           ? 'text-black'
-                          : 'text-white/60 hover:text-white'
+                          : 'text-white/65 hover:text-white'
                       }`}
                       style={
                         karaoke.visualMode === m.id ? { background: 'var(--karaoke-accent)' } : undefined
@@ -2314,7 +2446,40 @@ export const KaraokeViewer: React.FC = () => {
                       {m.label}
                     </button>
                   ))}
+                  <select
+                    aria-label="All 14 Visual Modes"
+                    value={karaoke.visualMode}
+                    onChange={(e) => karaoke.updateConfig({ visualMode: e.target.value as KaraokeVisualMode })}
+                    className="h-6 pl-2 pr-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[10.5px] font-semibold text-white/85 outline-none focus-visible:ring-1 focus-visible:ring-[var(--karaoke-accent)] cursor-pointer"
+                    title="Select from all 14 Visual Modes"
+                  >
+                    {KARAOKE_VISUAL_MODES.map((opt) => (
+                      <option key={opt.value} value={opt.value} className="bg-[#0d1018] text-white">
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
+
+                <span className="hidden md:inline-block h-4 w-px bg-white/10" aria-hidden="true" />
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    karaoke.updateConfig({
+                      textTransform: karaoke.textTransform === 'uppercase' ? 'none' : 'uppercase',
+                    })
+                  }
+                  aria-pressed={karaoke.textTransform === 'uppercase'}
+                  className={`h-7 px-2 rounded-lg border text-[10px] font-mono font-bold tracking-wider transition ${
+                    karaoke.textTransform === 'uppercase'
+                      ? 'bg-white/[0.16] border-white/25 text-white'
+                      : 'bg-white/[0.05] hover:bg-white/[0.11] border-white/10 text-white/60 hover:text-white'
+                  }`}
+                  title="Toggle ALL CAPS lyrics"
+                >
+                  AA
+                </button>
 
                 {track && (
                   <div className="hidden md:flex items-center gap-1">
@@ -2322,45 +2487,45 @@ export const KaraokeViewer: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => openLyricsSync(track.id)}
-                        className="p-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-white/80"
+                        className="h-7 w-7 inline-flex items-center justify-center rounded-lg bg-white/[0.06] hover:bg-white/[0.13] text-white/80 hover:text-white transition"
                         title="Sync Lyrics (Auto or Search)"
                       >
-                        <RefreshCw size={13} className={lyricsLoading ? 'animate-spin' : ''} />
+                        <RefreshCw size={13.5} className={lyricsLoading ? 'animate-spin' : ''} />
                       </button>
                     )}
                     <button
                       type="button"
                       onClick={() => openLrcCreator(track.id)}
-                      className="p-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-white/80"
+                      className="h-7 w-7 inline-flex items-center justify-center rounded-lg bg-white/[0.06] hover:bg-white/[0.13] text-white/80 hover:text-white transition"
                       title="Create or Edit .LRC from Text"
                     >
-                      <Wand2 size={13} />
+                      <Wand2 size={13.5} />
                     </button>
                     <button
                       type="button"
                       onClick={() => void handleImportLrc()}
-                      className="p-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-white/80"
+                      className="h-7 w-7 inline-flex items-center justify-center rounded-lg bg-white/[0.06] hover:bg-white/[0.13] text-white/80 hover:text-white transition"
                       title="Import local .LRC"
                     >
-                      <Upload size={13} />
+                      <Upload size={13.5} />
                     </button>
                     <button
                       type="button"
                       onClick={() => void handleExportLrc()}
                       disabled={!currentLyrics || sessionLyricsDisabled}
-                      className="p-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-white/80 disabled:opacity-35"
+                      className="h-7 w-7 inline-flex items-center justify-center rounded-lg bg-white/[0.06] hover:bg-white/[0.13] text-white/80 hover:text-white disabled:opacity-35 transition"
                       title="Export .LRC"
                     >
-                      <Download size={13} />
+                      <Download size={13.5} />
                     </button>
                     {isSessionEdit && track.customSessionLyrics && (
                       <button
                         type="button"
                         onClick={handleDisableSessionLyrics}
-                        className="p-1.5 rounded-lg bg-white/[0.06] hover:bg-rose-500/25 text-white/75 hover:text-rose-200 transition"
+                        className="h-7 w-7 inline-flex items-center justify-center rounded-lg bg-white/[0.06] hover:bg-rose-500/25 text-white/75 hover:text-rose-200 transition"
                         title="Disable custom karaoke lyrics for this session edit"
                       >
-                        <EyeOff size={13} />
+                        <EyeOff size={13.5} />
                       </button>
                     )}
                   </div>
@@ -2586,17 +2751,17 @@ export const KaraokeViewer: React.FC = () => {
                               )
                             : false;
 
+                          const extraTransitionBlur = getTransitionExtraBlurPx(karaoke.transitionEffect);
                           const blurPx =
                             !isActive &&
                             isBlurRange &&
-                            (karaoke.transitionEffect === 'depth-blur' || karaoke.inactiveBlurPx > 0)
+                            (extraTransitionBlur > 0 || karaoke.inactiveBlurPx > 0)
                               ? Math.min(
                                   4.2,
                                   Math.max(
                                     karaoke.inactiveBlurPx * 0.55,
                                     distance *
-                                      (karaoke.inactiveBlurPx * 0.3 +
-                                        (karaoke.transitionEffect === 'depth-blur' ? 0.55 : 0))
+                                      (karaoke.inactiveBlurPx * 0.3 + extraTransitionBlur)
                                   )
                                 )
                               : 0;
