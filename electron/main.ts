@@ -1175,6 +1175,11 @@ function registerIpcHandlers(): void {
   ipcMain.handle('lyricsSync:cancelJob', () => lyricSyncInstaller.cancelActiveJob());
 
   ipcMain.handle('lyricsSync:clearCache', () => lyricSyncService.clearCache());
+  ipcMain.handle(
+    'lyricsSync:deleteWordSyncCache',
+    (_e, trackKey: string, scope?: 'hybrid' | 'mms' | 'all') =>
+      lyricSyncService.deleteWordSyncCache(String(trackKey || ''), scope ?? 'all')
+  );
 
   ipcMain.handle(
     'lyricsSync:getCached',
@@ -1231,6 +1236,7 @@ function registerIpcHandlers(): void {
         mode?: LyricSyncMode;
         priorityMs?: number;
         force?: boolean;
+        forceRegenerate?: boolean;
         isPreCache?: boolean;
         idleVramUnloadSec?: 0 | 90 | 300;
         preferRawVocals?: boolean;
@@ -1245,6 +1251,7 @@ function registerIpcHandlers(): void {
         mode: payload?.mode,
         priorityMs: payload?.priorityMs,
         force: payload?.force,
+        forceRegenerate: payload?.forceRegenerate,
         isPreCache: payload?.isPreCache,
         idleVramUnloadSec: payload?.idleVramUnloadSec,
         preferRawVocals: payload?.preferRawVocals,

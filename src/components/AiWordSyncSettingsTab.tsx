@@ -26,8 +26,10 @@ import {
   formatAlignmentEngineLabel,
   formatAlignmentSourceShortTag,
   formatGpuOwnerLabel,
+  isEntryWave9,
   resolveAlignmentAudioSource,
   type AlignmentEngineId,
+  type DeleteWordSyncCacheScope,
   type HybridLanguagePref,
   type LyricSyncMode,
 } from '../audio/lyricSyncTypes';
@@ -98,7 +100,10 @@ export const AiWordSyncSettingsTab: React.FC = () => {
   const downloadModel = useLyricSyncStore((s) => s.downloadModel);
   const downloadHybridModels = useLyricSyncStore((s) => s.downloadHybridModels);
   const loadTrackEngines = useLyricSyncStore((s) => s.loadTrackEngines);
+  const alignTrack = useLyricSyncStore((s) => s.alignTrack);
   const alignTrackBothEngines = useLyricSyncStore((s) => s.alignTrackBothEngines);
+  const deleteWordSyncCache = useLyricSyncStore((s) => s.deleteWordSyncCache);
+  const preferredEngineByTrack = useLyricSyncStore((s) => s.preferredEngineByTrack);
   const openCompareModal = useLyricSyncStore((s) => s.openCompareModal);
   const setActiveModel = useLyricSyncStore((s) => s.setActiveModel);
   const deleteModel = useLyricSyncStore((s) => s.deleteModel);
@@ -119,7 +124,12 @@ export const AiWordSyncSettingsTab: React.FC = () => {
   const [batchSource, setBatchSource] = useState<string>('queue');
   const [batchForce, setBatchForce] = useState(false);
   const [includeUnknownUpgrade, setIncludeUnknownUpgrade] = useState(false);
+  const [forceOverwriteWave9, setForceOverwriteWave9] = useState(false);
   const [runningBoth, setRunningBoth] = useState(false);
+  const [resyncingCurrent, setResyncingCurrent] = useState(false);
+  const [clearCurrentOpen, setClearCurrentOpen] = useState(false);
+  const [clearCurrentScopeMode, setClearCurrentScopeMode] = useState<'active' | 'all'>('active');
+  const [clearingCurrent, setClearingCurrent] = useState(false);
   const [downloadingHybrid, setDownloadingHybrid] = useState(false);
 
   const currentTrack = useMemo(
@@ -127,6 +137,9 @@ export const AiWordSyncSettingsTab: React.FC = () => {
     [currentTrackId, tracks]
   );
   const currentTrackEngines = currentTrackId ? entriesByTrackEngine[currentTrackId] : undefined;
+  const currentActiveEngine: AlignmentEngineId = currentTrackId
+    ? preferredEngineByTrack[currentTrackId] ?? settings.defaultAlignmentEngine
+    : settings.defaultAlignmentEngine;
   const hybridCap = engineAvailability?.whisper_v3_hybrid ?? null;
 
   const upgradeCandidateIds = useMemo(() => {
@@ -134,6 +147,12 @@ export const AiWordSyncSettingsTab: React.FC = () => {
     const unk = includeUnknownUpgrade ? (provenanceSummary?.upgradeableUnknownIds ?? []) : [];
     return Array.from(new Set([...fm, ...unk]));
   }, [provenanceSummary, includeUnknownUpgrade]);
+
+  const wave9UpgradeCandidateIds = useMemo(() => {
+    const outdated = provenanceSummary?.outdatedWave9Ids ?? [];
+    const fm = provenanceSummary?.upgradeableFullMixIds ?? [];
+    return Array.from(new Set([...outdated, ...fm]));
+  }, [provenanceSummary]);
 
   const selectedBatchTarget = useMemo(() => {
     if (batchSource === 'queue') {
@@ -199,6 +218,61 @@ export const AiWordSyncSettingsTab: React.FC = () => {
       }
     } finally {
       setRunningBoth(false);
+    }
+  };
+
+  const handleForceResyncCurrent = async () => {
+    if (!currentTrackId) return;
+    setResyncingCurrent(true);
+    try {
+      const res = await alignTrack(currentTrackId, {
+        engineId: currentActiveEngine,
+        force: true,
+        forceRegenerate: true,
+      });
+      if (res.ok) {
+        pushToast(
+          'Force Re-sync Complete',
+          `Re-aligned with ${formatAlignmentEngineLabel(currentActiveEngine)}.`,
+          'success'
+        );
+        void refreshProvenance();
+      } else {
+        pushToast(
+          'Force Re-sync Failed',
+          res.error || 'Previous cached alignment was preserved.',
+          'error'
+        );
+      }
+    } finally {
+      setResyncingCurrent(false);
+    }
+  };
+
+  const handleConfirmClearCurrent = async () => {
+    if (!currentTrackId) return;
+    const scope: DeleteWordSyncCacheScope =
+      clearCurrentScopeMode === 'all'
+        ? 'all'
+        : currentActiveEngine === 'whisper_v3_hybrid'
+          ? 'hybrid'
+          : 'mms';
+    setClearingCurrent(true);
+    try {
+      const res = await deleteWordSyncCache(currentTrackId, scope);
+      if (res.ok) {
+        setClearCurrentOpen(false);
+        pushToast(
+          'Word-Sync Cache Cleared',
+          `Removed ${res.deleted.length} cache file(s). Audio, stems, and .lrc files were kept.`,
+          'info'
+        );
+        void refreshProvenance();
+      } else {
+        pushToast('Clear Failed', res.error || 'Could not clear word-sync cache.', 'error');
+      }
+    } finally {
+      setClearingCurrent(false);
     }
   };
 
@@ -580,17 +654,17 @@ export const AiWordSyncSettingsTab: React.FC = () => {
           </div>
           <input
             type="range"
-            min={-80}
-            max={80}
-            step={5}
+            min={-500}
+            max={500}
+            step={10}
             value={settings.wordLeadMs}
             onChange={(e) => void updateSettings({ wordLeadMs: parseInt(e.target.value, 10) })}
             className="vault-slider w-full"
           />
           <div className="flex justify-between text-[10.5px] text-white/45 font-mono">
-            <span>-80ms (Earlier)</span>
+            <span>-500ms (Earlier)</span>
             <span>-30ms (Default)</span>
-            <span>+80ms (Later)</span>
+            <span>+500ms (Later)</span>
           </div>
         </div>
 
@@ -714,6 +788,69 @@ export const AiWordSyncSettingsTab: React.FC = () => {
             <Wand2 size={13} />
             <span>
               Upgrade Ready Full-Mix Tracks → Raw Vocals ({upgradeCandidateIds.length})
+            </span>
+          </button>
+        </div>
+
+        {/* Wave 9 Pipeline Upgrade Summary */}
+        <div className="pt-3 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="text-[11px] font-mono text-white/80">
+              Wave 9: <strong className="text-emerald-300">{provenanceSummary?.wave9UpToDateCount ?? 0}</strong>{' '}
+              <span className="text-white/35">|</span> Pre-Wave 9:{' '}
+              <strong className="text-amber-300">{provenanceSummary?.wave9OutdatedCount ?? 0}</strong>
+            </div>
+            <label className="inline-flex items-center gap-2 text-[11px] text-white/65 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={forceOverwriteWave9}
+                onChange={(e) => setForceOverwriteWave9(e.target.checked)}
+                className="accent-[var(--accent)]"
+              />
+              <span>Force overwrite existing Wave 9 caches</span>
+            </label>
+          </div>
+          <button
+            type="button"
+            disabled={
+              busy ||
+              !env?.ready ||
+              (!forceOverwriteWave9 && wave9UpgradeCandidateIds.length === 0) ||
+              (forceOverwriteWave9 && tracks.length === 0)
+            }
+            onClick={async () => {
+              const targetIds = forceOverwriteWave9
+                ? queueIds.length > 0
+                  ? queueIds
+                  : wave9UpgradeCandidateIds
+                : wave9UpgradeCandidateIds;
+              if (targetIds.length === 0) {
+                pushToast('Upgrade Outdated', 'No outdated tracks found to upgrade.', 'info');
+                return;
+              }
+              const res = await enqueueBatchAlignment(targetIds, {
+                force: true,
+                preferRawVocals: true,
+                allowDowngradeToFullMix: false,
+                label: forceOverwriteWave9
+                  ? `Force Wave 9 Re-sync (${targetIds.length})`
+                  : `Upgrade Outdated to Wave 9 (${targetIds.length})`,
+              });
+              if (res.ok) {
+                pushToast(
+                  'Wave 9 Upgrade Queued',
+                  `${res.enqueued} track${res.enqueued === 1 ? '' : 's'} queued sequentially through gpuLock.`,
+                  'success'
+                );
+              } else {
+                pushToast('Wave 9 Upgrade', res.error || 'Could not start Wave 9 upgrade queue.', 'error');
+              }
+            }}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/35 text-xs font-semibold text-violet-100 transition disabled:opacity-40 cursor-pointer"
+          >
+            <RefreshCw size={13} />
+            <span>
+              Upgrade Outdated to Wave 9 ({provenanceSummary?.outdatedWave9Ids?.length ?? 0})
             </span>
           </button>
         </div>
@@ -1058,7 +1195,7 @@ export const AiWordSyncSettingsTab: React.FC = () => {
                 {currentTrack ? `${currentTrack.title} — ${currentTrack.artist}` : 'No track loaded'}
               </p>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
                 disabled={!currentTrack || runningBoth}
@@ -1070,11 +1207,33 @@ export const AiWordSyncSettingsTab: React.FC = () => {
               </button>
               <button
                 type="button"
+                disabled={!currentTrack || resyncingCurrent || clearingCurrent}
+                onClick={() => void handleForceResyncCurrent()}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-violet-500/18 hover:bg-violet-500/28 border border-violet-400/30 text-violet-100 transition disabled:opacity-40 cursor-pointer"
+              >
+                {resyncingCurrent ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
+                <span>Force Re-sync</span>
+              </button>
+              <button
+                type="button"
                 disabled={!currentTrack || (!currentTrackEngines?.mms_300m && !currentTrackEngines?.whisper_v3_hybrid)}
                 onClick={() => currentTrack && openCompareModal(currentTrack.id)}
                 className="px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-white/[0.08] hover:bg-white/[0.15] border border-white/10 text-white transition disabled:opacity-40 cursor-pointer"
               >
                 Open Compare
+              </button>
+              <button
+                type="button"
+                disabled={
+                  !currentTrack ||
+                  clearingCurrent ||
+                  (!currentTrackEngines?.mms_300m && !currentTrackEngines?.whisper_v3_hybrid)
+                }
+                onClick={() => setClearCurrentOpen((v) => !v)}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-rose-500/12 hover:bg-rose-500/22 border border-rose-400/25 text-rose-200 transition disabled:opacity-35 cursor-pointer"
+              >
+                <Trash2 size={12} />
+                <span>Clear Word-Sync</span>
               </button>
             </div>
           </div>
@@ -1083,23 +1242,84 @@ export const AiWordSyncSettingsTab: React.FC = () => {
             {(['mms_300m', 'whisper_v3_hybrid'] as AlignmentEngineId[]).map((eng) => {
               const entry = currentTrackEngines?.[eng];
               const src = entry ? resolveAlignmentAudioSource(entry) : null;
+              const isW9 = entry ? isEntryWave9(entry) : false;
               return (
                 <span
                   key={eng}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border ${
                     entry
-                      ? 'bg-emerald-500/10 border-emerald-400/30 text-emerald-200'
+                      ? src === 'full_mix' && eng === 'whisper_v3_hybrid'
+                        ? 'bg-amber-500/12 border-amber-400/35 text-amber-200'
+                        : 'bg-emerald-500/10 border-emerald-400/30 text-emerald-200'
                       : 'bg-white/[0.04] border-white/[0.08] text-white/45'
                   }`}
                 >
                   <span>{formatAlignmentEngineLabel(eng)}:</span>
                   <span className="font-semibold">
-                    {entry ? `Cached (${formatAlignmentSourceShortTag(src!)})` : 'Not run'}
+                    {entry
+                      ? `Cached (${formatAlignmentSourceShortTag(src!)}${isW9 ? ' · W9' : ' · Pre-W9'})`
+                      : 'Not run'}
                   </span>
                 </span>
               );
             })}
           </div>
+
+          {clearCurrentOpen && currentTrack && (
+            <div className="rounded-lg bg-rose-500/10 border border-rose-400/35 p-3 space-y-2.5">
+              <div className="flex items-start gap-2 text-xs text-rose-100">
+                <AlertTriangle size={13} className="shrink-0 text-rose-300 mt-0.5" />
+                <p className="text-[11px] leading-relaxed">
+                  Clear cached word-sync timings for <strong>{currentTrack.title}</strong>? Audio files, AI vocal stems, and <span className="font-mono">.lrc</span> files are <strong>NOT</strong> deleted.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-3 text-[11px] text-white/85">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="settings-clear-scope"
+                      checked={clearCurrentScopeMode === 'active'}
+                      onChange={() => setClearCurrentScopeMode('active')}
+                      className="accent-rose-400"
+                    />
+                    <span>
+                      Active engine only ({currentActiveEngine === 'whisper_v3_hybrid' ? 'Hybrid' : 'MMS-300M'})
+                    </span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="settings-clear-scope"
+                      checked={clearCurrentScopeMode === 'all'}
+                      onChange={() => setClearCurrentScopeMode('all')}
+                      className="accent-rose-400"
+                    />
+                    <span>All engines</span>
+                  </label>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={clearingCurrent}
+                    onClick={() => setClearCurrentOpen(false)}
+                    className="px-2.5 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] text-[11px] font-semibold text-white/85"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={clearingCurrent}
+                    onClick={() => void handleConfirmClearCurrent()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-500/80 hover:bg-rose-500 text-[11px] font-semibold text-white disabled:opacity-45"
+                  >
+                    {clearingCurrent ? <Loader2 size={11} className="animate-spin" /> : <Trash2 size={11} />}
+                    Confirm Clear
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

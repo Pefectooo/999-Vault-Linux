@@ -66,6 +66,16 @@ export interface DualEngineComparisonSummary {
   onlyMmsFallbackCount: number;
   onlyHybridFallbackCount: number;
   textMismatchCount: number;
+  hybridPipelineVersion?: string;
+  hybridDspProfile?: string;
+  hybridCompressedLinesCount?: number;
+  hybridCrushedWordsCount?: number;
+  hybridPass2RescuedCount?: number;
+  hybridTailExtendedCount?: number;
+  hybridMedianTailExtMs?: number;
+  hybridOnsetSnappedCount?: number;
+  hybridMedianOnsetSnapMs?: number;
+  unexpectedFullMixWarning: boolean;
   lines: ComparisonLineDiff[];
 }
 
@@ -152,7 +162,13 @@ export function compareEngineAlignments(
     if (hFb) hybridFallbackCount += 1;
     if (h?.alignmentStage === 'whisper_dtw' || h?.source === 'aligned_whisper') {
       hybridWhisperOnlyCount += 1;
-    } else if (h?.alignmentStage === 'whisper_ctc_refined') {
+    } else if (
+      h?.alignmentStage === 'whisper_ctc_refined' ||
+      h?.alignmentStage === 'ctc_refined' ||
+      h?.alignmentStage === 'ctc_expanded_retry' ||
+      h?.alignmentStage === 'ctc_core_only' ||
+      h?.alignmentStage === 'pass2_rescued'
+    ) {
       hybridCtcRefinedCount += 1;
     }
 
@@ -194,7 +210,7 @@ export function compareEngineAlignments(
             endMs: Math.round(m.endMs),
             source: m.source,
             stage: m.alignmentStage ?? (m.source === 'fallback_linear' ? 'fallback_linear' : 'ctc_mms'),
-            confidence: m.confidence,
+            confidence: m.source === 'fallback_linear' ? 0 : m.confidence,
           }
         : {
             present: false,
@@ -217,7 +233,7 @@ export function compareEngineAlignments(
                 : h.source === 'fallback_linear'
                   ? 'fallback_linear'
                   : 'whisper_ctc_refined'),
-            confidence: h.confidence,
+            confidence: h.source === 'fallback_linear' ? 0 : h.confidence,
           }
         : {
             present: false,
@@ -260,6 +276,16 @@ export function compareEngineAlignments(
     onlyMmsFallbackCount,
     onlyHybridFallbackCount,
     textMismatchCount,
+    hybridPipelineVersion: hybridEntry.pipelineVersion,
+    hybridDspProfile: hybridEntry.dspProfile,
+    hybridCompressedLinesCount: hybridEntry.compressedLinesCount,
+    hybridCrushedWordsCount: hybridEntry.crushedWordsCount,
+    hybridPass2RescuedCount: hybridEntry.pass2RescuedCount,
+    hybridTailExtendedCount: hybridEntry.tailExtendedCount,
+    hybridMedianTailExtMs: hybridEntry.medianTailExtMs,
+    hybridOnsetSnappedCount: hybridEntry.onsetSnappedCount,
+    hybridMedianOnsetSnapMs: hybridEntry.medianOnsetSnapMs,
+    unexpectedFullMixWarning: hybridAudioSource === 'full_mix',
     lines: diffs,
   };
 }

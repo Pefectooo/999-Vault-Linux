@@ -9,6 +9,8 @@ import {
   type AlignedLine,
   type AlignmentEngineId,
   type BatchAlignmentState,
+  type DeleteWordSyncCacheResult,
+  type DeleteWordSyncCacheScope,
   type EngineAvailabilityReport,
   type HybridLanguagePref,
   type LyricSyncCacheEntry,
@@ -95,6 +97,10 @@ interface LyricSyncState {
   uninstallEngine: () => Promise<void>;
   cancelJob: () => Promise<boolean>;
   clearCache: () => Promise<{ cleared: number }>;
+  deleteWordSyncCache: (
+    trackId: string,
+    scope?: DeleteWordSyncCacheScope
+  ) => Promise<DeleteWordSyncCacheResult>;
   unloadWorker: () => Promise<boolean>;
   loadCachedForTrack: (
     trackId: string,
@@ -109,6 +115,7 @@ interface LyricSyncState {
       mode?: LyricSyncMode;
       priorityMs?: number;
       force?: boolean;
+      forceRegenerate?: boolean;
       isPreCache?: boolean;
       preferRawVocals?: boolean;
       audioSourcePreference?: 'auto' | 'full_mix';
@@ -668,6 +675,56 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
     return res;
   },
 
+  deleteWordSyncCache: async (trackId, scope = 'all') => {
+    if (!trackId) return { ok: false, deleted: [], error: 'Missing track ID.' };
+    const res = await vaultApi.lyricsSync.deleteWordSyncCache(trackId, scope);
+    if (res.ok) {
+      set((state) => {
+        const nextCache = { ...state.cacheByTrack };
+        const nextStreaming = { ...state.streamingLinesByTrack };
+        const nextEntriesByEngine = { ...state.entriesByTrackEngine };
+        const nextTrackState = { ...state.trackStateByTrack };
+        const nextCanUpgrade = { ...state.canUpgradeDryByTrack };
+        const existingEngines = { ...(nextEntriesByEngine[trackId] ?? {}) };
+
+        if (scope === 'all') {
+          delete nextCache[trackId];
+          delete nextStreaming[trackId];
+          delete nextEntriesByEngine[trackId];
+          delete nextTrackState[trackId];
+          delete nextCanUpgrade[trackId];
+        } else {
+          const targetEng: AlignmentEngineId = scope === 'hybrid' ? 'whisper_v3_hybrid' : 'mms_300m';
+          delete existingEngines[targetEng];
+          nextEntriesByEngine[trackId] = existingEngines;
+
+          const activeEntry = nextCache[trackId];
+          if (activeEntry && resolveAlignmentEngine(activeEntry) === targetEng) {
+            const fallbackEng: AlignmentEngineId =
+              targetEng === 'whisper_v3_hybrid' ? 'mms_300m' : 'whisper_v3_hybrid';
+            if (existingEngines[fallbackEng]) {
+              nextCache[trackId] = existingEngines[fallbackEng]!;
+            } else {
+              delete nextCache[trackId];
+              delete nextStreaming[trackId];
+              delete nextTrackState[trackId];
+            }
+          }
+        }
+
+        return {
+          cacheByTrack: nextCache,
+          streamingLinesByTrack: nextStreaming,
+          entriesByTrackEngine: nextEntriesByEngine,
+          trackStateByTrack: nextTrackState,
+          canUpgradeDryByTrack: nextCanUpgrade,
+        };
+      });
+      await get().refreshProvenance().catch(() => {});
+    }
+    return res;
+  },
+
   unloadWorker: async () => {
     const ok = await vaultApi.lyricsSync.unloadWorker();
     await get().refreshEnvironment();
@@ -729,6 +786,7 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
         mode,
         priorityMs: opts?.priorityMs,
         force: opts?.force,
+        forceRegenerate: opts?.forceRegenerate,
         isPreCache: opts?.isPreCache,
         idleVramUnloadSec: settings.idleVramUnloadSec,
         preferRawVocals: opts?.preferRawVocals ?? settings.preferRawVocals,

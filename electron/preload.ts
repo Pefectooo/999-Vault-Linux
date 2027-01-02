@@ -27,6 +27,8 @@ import type {
 } from './types.js';
 import type {
   BatchAlignmentState,
+  DeleteWordSyncCacheResult,
+  DeleteWordSyncCacheScope,
   LyricSyncCacheEntry,
   LyricSyncMode,
   EngineAvailabilityReport,
@@ -355,6 +357,11 @@ const vaultApi = {
       ipcRenderer.invoke('lyricsSync:uninstallEngine'),
     cancelJob: (): Promise<boolean> => ipcRenderer.invoke('lyricsSync:cancelJob'),
     clearCache: (): Promise<{ cleared: number }> => ipcRenderer.invoke('lyricsSync:clearCache'),
+    deleteWordSyncCache: (
+      trackKey: string,
+      scope: DeleteWordSyncCacheScope = 'all'
+    ): Promise<DeleteWordSyncCacheResult> =>
+      ipcRenderer.invoke('lyricsSync:deleteWordSyncCache', trackKey, scope),
     getCached: (
       trackId: string,
       lrcHash?: string,
@@ -379,6 +386,7 @@ const vaultApi = {
       mode?: LyricSyncMode;
       priorityMs?: number;
       force?: boolean;
+      forceRegenerate?: boolean;
       isPreCache?: boolean;
       idleVramUnloadSec?: 0 | 90 | 300;
       preferRawVocals?: boolean;

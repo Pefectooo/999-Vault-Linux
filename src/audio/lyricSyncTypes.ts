@@ -21,8 +21,22 @@ export type AlignmentEngineId = 'mms_300m' | 'whisper_v3_hybrid';
 export type AlignmentStage =
   | 'ctc_mms'
   | 'whisper_ctc_refined'
+  | 'ctc_refined'
+  | 'ctc_expanded_retry'
+  | 'ctc_core_only'
+  | 'pass2_rescued'
   | 'whisper_dtw'
+  | 'energy_syllable_fallback'
   | 'fallback_linear';
+export const PIPELINE_VERSION_WAVE9 = 'wave9';
+export type DspProfileName = 'raw_vocals' | 'full_mix' | 'unknown';
+export type DeleteWordSyncCacheScope = 'hybrid' | 'mms' | 'all';
+export interface DeleteWordSyncCacheResult {
+  ok: boolean;
+  deleted: string[];
+  cancelledActiveJob?: boolean;
+  error?: string;
+}
 export type HybridLanguagePref = 'en' | 'auto';
 export type LyricAudioSource = 'vocals_dry' | 'vocals' | 'bandpass_mix';
 export type AlignmentAudioSource = 'raw_vocals' | 'full_mix' | 'unknown';
@@ -82,6 +96,9 @@ export interface AlignedWord {
   timingFlags?: TimingAnomalyFlag[];
   whisperProb?: number;
   alignmentStage?: AlignmentStage;
+  tailExtendedMs?: number;
+  onsetSnappedMs?: number;
+  source?: string;
 }
 
 export interface AlignedLine {
@@ -100,6 +117,10 @@ export interface AlignedLine {
   repaired?: boolean;
   alignmentSource?: LyricAudioSource;
   alignmentStage?: AlignmentStage;
+  repairReason?: string;
+  dspRefined?: boolean;
+  dspProfile?: DspProfileName;
+  whisperProb?: number | null;
 }
 
 /**
@@ -133,6 +154,27 @@ export interface LyricSyncCacheEntry {
   alignmentEngine?: AlignmentEngineId;
   stageCounts?: AlignmentStageCounts;
   lrcFingerprint?: string;
+  /** Optional Wave 9 quality & DSP audit metadata (strictly additive; legacy caches remain valid). */
+  pipelineVersion?: string;
+  dspProfile?: DspProfileName;
+  compressedLinesCount?: number;
+  crushedWordsCount?: number;
+  edgeClampedCount?: number;
+  pass2RescuedCount?: number;
+  tailExtendedCount?: number;
+  medianTailExtMs?: number;
+  onsetSnappedCount?: number;
+  medianOnsetSnapMs?: number;
+  energyFallbackCount?: number;
+  maxLineCps?: number;
+}
+
+export function isEntryWave9(entry: Pick<LyricSyncCacheEntry, 'pipelineVersion'> | null | undefined): boolean {
+  return entry?.pipelineVersion === PIPELINE_VERSION_WAVE9;
+}
+
+export function isFallbackStage(stage: AlignmentStage | string | null | undefined): boolean {
+  return stage === 'fallback_linear' || stage === 'energy_syllable_fallback';
 }
 
 export interface AiWordSyncSettings {
@@ -360,7 +402,7 @@ export function sanitizeAiWordSyncSettings(raw: unknown): AiWordSyncSettings {
   const rawLead = typeof obj.wordLeadMs === 'number' && Number.isFinite(obj.wordLeadMs)
     ? Math.round(obj.wordLeadMs)
     : DEFAULT_AI_WORD_SYNC_SETTINGS.wordLeadMs;
-  const wordLeadMs = Math.max(-80, Math.min(80, rawLead));
+  const wordLeadMs = Math.max(-500, Math.min(500, rawLead));
   const idleVramUnloadSec: 0 | 90 | 300 =
     obj.idleVramUnloadSec === 0 || obj.idleVramUnloadSec === 300
       ? obj.idleVramUnloadSec
@@ -714,10 +756,21 @@ export function computeAlignmentDiagnostics(
   let fallbackLinear = 0;
 
   for (const ln of lines) {
-    if (ln.source === 'fallback_linear') fallbackLinear += 1;
-    else if (ln.alignmentStage === 'whisper_ctc_refined') whisperCtcRefined += 1;
-    else if (ln.alignmentStage === 'whisper_dtw' || ln.source === 'aligned_whisper') whisperDtw += 1;
-    else if (ln.source === 'aligned') ctcMms += 1;
+    if (ln.source === 'fallback_linear' || ln.alignmentStage === 'energy_syllable_fallback' || ln.alignmentStage === 'fallback_linear') {
+      fallbackLinear += 1;
+    } else if (
+      ln.alignmentStage === 'whisper_ctc_refined' ||
+      ln.alignmentStage === 'ctc_refined' ||
+      ln.alignmentStage === 'ctc_expanded_retry' ||
+      ln.alignmentStage === 'ctc_core_only' ||
+      ln.alignmentStage === 'pass2_rescued'
+    ) {
+      whisperCtcRefined += 1;
+    } else if (ln.alignmentStage === 'whisper_dtw' || ln.source === 'aligned_whisper') {
+      whisperDtw += 1;
+    } else if (ln.source === 'aligned') {
+      ctcMms += 1;
+    }
   }
 
   for (const ln of alignedLines) {
@@ -763,6 +816,9 @@ export interface WordSyncProvenanceSummary {
   unknownCount: number;
   upgradeableFullMixIds: string[];
   upgradeableUnknownIds: string[];
+  wave9UpToDateCount?: number;
+  wave9OutdatedCount?: number;
+  outdatedWave9Ids?: string[];
   byTrack: Record<string, TrackProvenanceInfo>;
 }
 

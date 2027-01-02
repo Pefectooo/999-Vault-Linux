@@ -33,9 +33,13 @@
 │       └── clean-vocals-processor.js # Allocation-free AudioWorkletProcessor (hysteretic expander + split-band de-esser)
 ├── python/                           # Optional offline AI Word-Sync worker (MMS-300M CTC + Whisper v3 Hybrid aligners)
 │   ├── word_aligner.py               # Stdlib-safe CTC Viterbi aligner + --engine / --language / --check-engines / --serve JSONL loop
-│   ├── hybrid_aligner.py             # Opt-in 2-stage Whisper large-v3 (stable-ts 2.19.1 align_whisper_chunk) + wav2vec2-large CTC refinement, FP16→FP32 fallback, traceback/VRAM cleanup & online-env PyTorch-only download
+│   ├── hybrid_aligner.py             # Opt-in 2-stage Whisper large-v3 (stable-ts 2.19.1 align_whisper_chunk) + wav2vec2-large CTC refinement, Wave 9 normalizer/DSP/Pass 2 rescue, FP16→FP32 fallback, traceback/VRAM cleanup & online-env PyTorch-only download
+│   ├── word_normalizer.py            # Pure-stdlib Wave 9 1:1 display-preserving spoken-text normalizer (slang, digits, stutters, ad-libs, dynamic vocab filter)
+│   ├── acoustic_dsp.py               # Wave 9 physical sanity gates, energy/syllable fallback, two-pass drift/outlier detection & vectorized NumPy DSP (raw_vocals/full_mix)
+│   ├── audit_word_sync.py            # Read-only pure-stdlib CLI auditor ranking collapsed/crushed/fallback/leaked caches & Wave 9 coverage
 │   ├── test_word_aligner.py          # Python unit tests for normalizer, windows, Viterbi, EOF watchdog
-│   └── test_hybrid_aligner.py        # Pure-Python unit tests for hybrid chunking, align_whisper_chunk, FP16 fallback, cleanup order, download env/ignore_patterns & offline-env argv rule
+│   ├── test_hybrid_aligner.py        # Pure-Python unit tests for hybrid chunking, align_whisper_chunk, FP16 fallback, cleanup order, download env/ignore_patterns & offline-env argv rule
+│   └── test_wave9.py                 # Wave 9 unittest suite (normalizer, sanity gates, confidence-leak fix, drift rescue, audit CLI, Wave 8.1 invariants, guarded NumPy DSP)
 ├── scripts/
 │   ├── build-electron.mjs            # esbuild bundler for dist-electron/main.mjs & preload.cjs
 │   ├── generate-icon.mjs             # Procedural PNG/SVG app icon generator
@@ -68,6 +72,7 @@
     ├── __tests__/
     │   ├── core.test.ts              # Vitest unit & integration suite covering Waves 1–3.2 core engines/utils/stores
     │   ├── lyricSync.test.ts         # Wave 4–6 AI Word-Sync installer/HTTP/normalizer/postprocess/pacer/culling/frame-eval/store/hooks suite
+    │   ├── wave9.test.ts             # Wave 9 confidence-leak fix, DSP span preservation, compare summary, wordLeadMs clamp, rest hold, atomic write & deleteWordSyncCache suite
     │   └── clipVideoWave4.test.ts    # Wave 4 wrapBalanced, \q2, AI Word-Sync ASS & animated 60fps MP4 render suite
     ├── api/                          # juicewrld.io catalog/lyrics/covers, auto-tagger & Genius API
     ├── audio/                        # Web Audio engine, DSP, KaraokeClock, wordTimingPacer, Mashup, Clip/WAV export, BPM/Key

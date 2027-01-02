@@ -25,11 +25,16 @@ import {
   mapLyricAudioSourceToProvenance,
   resolveAlignmentAudioSource,
   resolveAlignmentEngine,
+  sanitizeSafeTrackId,
+  PIPELINE_VERSION_WAVE9,
   type AlignedLine,
   type AlignmentAudioSource,
   type AlignmentEngineId,
   type BatchAlignmentItem,
   type BatchAlignmentState,
+  type DeleteWordSyncCacheResult,
+  type DeleteWordSyncCacheScope,
+  type DspProfileName,
   type EngineAvailabilityReport,
   type HybridLanguagePref,
   type LyricAudioSource,
@@ -68,6 +73,7 @@ export interface AlignTrackRequest {
   mode?: LyricSyncMode;
   priorityMs?: number;
   force?: boolean;
+  forceRegenerate?: boolean;
   isPreCache?: boolean;
   idleVramUnloadSec?: 0 | 90 | 300;
   preferRawVocals?: boolean;
@@ -132,6 +138,18 @@ interface WorkerMessage {
   error?: string;
   device?: string;
   backend?: string;
+  pipelineVersion?: string;
+  dspProfile?: DspProfileName;
+  compressedLinesCount?: number;
+  crushedWordsCount?: number;
+  edgeClampedCount?: number;
+  pass2RescuedCount?: number;
+  tailExtendedCount?: number;
+  medianTailExtMs?: number;
+  onsetSnappedCount?: number;
+  medianOnsetSnapMs?: number;
+  energyFallbackCount?: number;
+  maxLineCps?: number;
 }
 
 // Kill orphan Python workers cleanly on cancel/quit. Nothing screams
@@ -211,22 +229,51 @@ export async function writeCacheEntryAtomic(
     ...(typeof entry.reliableWordRatio === 'number'
       ? { reliableWordRatio: entry.reliableWordRatio }
       : {}),
+    ...(entry.pipelineVersion ? { pipelineVersion: entry.pipelineVersion } : {}),
+    ...(entry.dspProfile ? { dspProfile: entry.dspProfile } : {}),
+    ...(typeof entry.compressedLinesCount === 'number' ? { compressedLinesCount: entry.compressedLinesCount } : {}),
+    ...(typeof entry.crushedWordsCount === 'number' ? { crushedWordsCount: entry.crushedWordsCount } : {}),
+    ...(typeof entry.edgeClampedCount === 'number' ? { edgeClampedCount: entry.edgeClampedCount } : {}),
+    ...(typeof entry.pass2RescuedCount === 'number' ? { pass2RescuedCount: entry.pass2RescuedCount } : {}),
+    ...(typeof entry.tailExtendedCount === 'number' ? { tailExtendedCount: entry.tailExtendedCount } : {}),
+    ...(typeof entry.medianTailExtMs === 'number' ? { medianTailExtMs: entry.medianTailExtMs } : {}),
+    ...(typeof entry.onsetSnappedCount === 'number' ? { onsetSnappedCount: entry.onsetSnappedCount } : {}),
+    ...(typeof entry.medianOnsetSnapMs === 'number' ? { medianOnsetSnapMs: entry.medianOnsetSnapMs } : {}),
+    ...(typeof entry.energyFallbackCount === 'number' ? { energyFallbackCount: entry.energyFallbackCount } : {}),
+    ...(typeof entry.maxLineCps === 'number' ? { maxLineCps: entry.maxLineCps } : {}),
   };
 
-  const nonce = crypto.randomBytes(6).toString('hex');
-  const tmpPath = path.join(cacheDir, `.${filename}.${nonce}.tmp`);
+  const serialized = JSON.stringify(compact);
+  const nonce = crypto.randomBytes(4).toString('hex');
+  const tmpPath = path.join(cacheDir, `.${filename}.tmp.${process.pid}.${Date.now()}.${nonce}`);
+  await assertContainedInRoot(tmpPath, cacheDir);
   const fh = await fsp.open(tmpPath, 'w');
   try {
-    await fh.writeFile(JSON.stringify(compact), 'utf8');
+    await fh.writeFile(serialized, 'utf8');
     await fh.sync();
-  } finally {
-    await fh.close();
+  } catch (err) {
+    await fh.close().catch(() => {});
+    await fsp.unlink(tmpPath).catch(() => {});
+    throw err;
+  }
+  await fh.close();
+
+  // Validate written temp JSON & non-empty lines BEFORE touching existing cache file
+  try {
+    const checkRaw = await fsp.readFile(tmpPath, 'utf8');
+    const checkParsed = JSON.parse(checkRaw) as Partial<LyricSyncCacheEntry>;
+    if (!checkParsed || !Array.isArray(checkParsed.lines) || checkParsed.lines.length === 0) {
+      throw new Error('Atomic cache validation failed: empty lines.');
+    }
+  } catch (err) {
+    await fsp.unlink(tmpPath).catch(() => {});
+    throw err;
   }
 
   // Keep at most ONE bounded rollback copy (`.prev.json`) when replacing an existing cache file.
   try {
     await fsp.access(destPath, fs.constants.F_OK);
-    const prevTmp = path.join(cacheDir, `.${filename}.${nonce}.prev.tmp`);
+    const prevTmp = path.join(cacheDir, `.${filename}.prev.tmp.${process.pid}.${Date.now()}`);
     await fsp.copyFile(destPath, prevTmp);
     await fsp.rename(prevTmp, prevPath);
   } catch {
@@ -399,7 +446,7 @@ export class LyricSyncService {
     try {
       const entries = await fsp.readdir(paths.cacheDir);
       for (const name of entries) {
-        if (!name.endsWith('.json') && !name.endsWith('.tmp')) continue;
+        if (!name.endsWith('.json') && !name.includes('.tmp')) continue;
         await fsp.unlink(path.join(paths.cacheDir, name)).catch(() => {});
         cleared += 1;
       }
@@ -407,6 +454,126 @@ export class LyricSyncService {
       // missing cache dir is fine
     }
     return { cleared };
+  }
+
+  /**
+   * Non-destructive, scope-targeted deletion of cached AI Word-Sync JSON entries.
+   * Strictly contained inside `paths.cacheDir`; never touches audio, stems, or `.lrc`.
+   * Cancels/removes any queued or active job for the matching track+scope first.
+   */
+  public async deleteWordSyncCache(
+    trackKey: string,
+    scope: DeleteWordSyncCacheScope = 'all',
+    pathsOverride?: WordSyncPaths
+  ): Promise<DeleteWordSyncCacheResult> {
+    const rawKey = String(trackKey || '').trim();
+    if (!rawKey) {
+      return { ok: false, deleted: [], error: 'Missing trackKey.' };
+    }
+    // Reject explicit path traversal attempts before sanitization
+    if (
+      rawKey.includes('..') ||
+      rawKey.includes('/') ||
+      rawKey.includes('\\') ||
+      rawKey.includes('\0')
+    ) {
+      return { ok: false, deleted: [], error: 'Invalid trackKey path characters.' };
+    }
+
+    const safeScope: DeleteWordSyncCacheScope =
+      scope === 'hybrid' || scope === 'mms' ? scope : 'all';
+    const safePrefix = `${sanitizeSafeTrackId(rawKey)}-`;
+    const paths = pathsOverride ?? getWordSyncPaths();
+    let cancelledActiveJob = false;
+
+    // Active-job race guard: cancel matching active flight or remove from batch queue
+    const flight = this.activeFlight;
+    if (flight) {
+      const matchesTrack = flight.trackId === rawKey || flight.key.includes(safePrefix);
+      const matchesScope =
+        safeScope === 'all' ||
+        (safeScope === 'hybrid' && flight.key.startsWith('whisper_v3_hybrid|')) ||
+        (safeScope === 'mms' && flight.key.startsWith('mms_300m|'));
+      if (matchesTrack && matchesScope) {
+        this.cancelAlign();
+        cancelledActiveJob = true;
+      }
+    }
+    if (this.batchState.items.length > 0) {
+      const before = this.batchState.items.length;
+      const batchScopeMatches = safeScope === 'all' || Boolean(safeScope);
+      if (batchScopeMatches) {
+        this.batchState.items = this.batchState.items.filter(
+          (item) => !(item.trackId === rawKey && (item.status === 'pending' || item.status === 'queued'))
+        );
+        if (this.batchState.items.length !== before) {
+          cancelledActiveJob = true;
+          this.batchState.total = this.batchState.items.length;
+        }
+      }
+    }
+
+    const deleted: string[] = [];
+    let entries: string[] = [];
+    try {
+      entries = await fsp.readdir(paths.cacheDir);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT') {
+        return { ok: true, deleted: [], cancelledActiveJob };
+      }
+      return {
+        ok: false,
+        deleted: [],
+        cancelledActiveJob,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    for (const name of entries) {
+      const cleanName = name.startsWith('.') ? name.slice(1) : name;
+      if (!cleanName.startsWith(safePrefix)) continue;
+
+      const isHybrid =
+        cleanName.includes('.whisper_v3_hybrid.json') ||
+        cleanName.includes('.whisper_v3_hybrid.prev.json');
+      const isMms =
+        !isHybrid &&
+        (cleanName.endsWith('.json') || cleanName.endsWith('.prev.json') || cleanName.includes('.json.tmp'));
+      const isHybridTmp = isHybrid && cleanName.includes('.tmp');
+
+      const shouldDelete =
+        safeScope === 'all'
+          ? isHybrid || isMms || isHybridTmp
+          : safeScope === 'hybrid'
+            ? isHybrid || isHybridTmp
+            : isMms;
+
+      if (!shouldDelete) continue;
+
+      const fullPath = path.join(paths.cacheDir, name);
+      try {
+        await assertContainedInRoot(fullPath, paths.cacheDir);
+      } catch {
+        return { ok: false, deleted, cancelledActiveJob, error: 'Blocked path traversal outside cache root.' };
+      }
+      try {
+        await fsp.unlink(fullPath);
+        deleted.push(name);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code !== 'ENOENT') {
+          return {
+            ok: false,
+            deleted,
+            cancelledActiveJob,
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
+      }
+    }
+
+    return { ok: true, deleted, cancelledActiveJob };
   }
 
   public async getCached(
@@ -689,13 +856,13 @@ export class LyricSyncService {
         : null;
 
     const cachedByTrack = new Map<string, AlignmentAudioSource>();
+    const wave9ByTrack = new Map<string, boolean>();
     try {
       const files = await fsp.readdir(paths.cacheDir);
       for (const name of files) {
         if (
           !name.endsWith('.json') ||
           name.endsWith('.prev.json') ||
-          name.endsWith('.whisper_v3_hybrid.json') ||
           name.startsWith('.')
         ) {
           continue;
@@ -712,11 +879,24 @@ export class LyricSyncService {
             continue;
           }
           if (filterSet && !filterSet.has(parsed.trackId)) continue;
+          const isHybridFile = name.endsWith('.whisper_v3_hybrid.json');
+          if (isHybridFile) {
+            // Track Wave 9 coverage across hybrid caches without double-counting provenance totals
+            const isW9 = parsed.pipelineVersion === PIPELINE_VERSION_WAVE9;
+            if (isW9 || !wave9ByTrack.has(parsed.trackId)) {
+              wave9ByTrack.set(parsed.trackId, isW9);
+            }
+            continue;
+          }
           const src = resolveAlignmentAudioSource(parsed as LyricSyncCacheEntry);
           const prev = cachedByTrack.get(parsed.trackId);
           // Prefer reporting the highest-quality cached source if multiple hash entries exist
           if (!prev || src === 'raw_vocals' || (prev === 'unknown' && src === 'full_mix')) {
             cachedByTrack.set(parsed.trackId, src);
+          }
+          const isW9 = parsed.pipelineVersion === PIPELINE_VERSION_WAVE9;
+          if (isW9 || !wave9ByTrack.has(parsed.trackId)) {
+            wave9ByTrack.set(parsed.trackId, isW9);
           }
         } catch {
           // ignore unreadable/corrupt single entry
@@ -737,12 +917,16 @@ export class LyricSyncService {
     let rawVocalsCount = 0;
     let fullMixCount = 0;
     let unknownCount = 0;
+    let wave9UpToDateCount = 0;
+    let wave9OutdatedCount = 0;
     const upgradeableFullMixIds: string[] = [];
     const upgradeableUnknownIds: string[] = [];
+    const outdatedWave9Ids: string[] = [];
     const byTrack: Record<string, TrackProvenanceInfo> = {};
 
     const idsToInspect = new Set<string>([
       ...cachedByTrack.keys(),
+      ...wave9ByTrack.keys(),
       ...(filterSet ? Array.from(filterSet) : []),
     ]);
 
@@ -751,6 +935,15 @@ export class LyricSyncService {
       if (cachedSource === 'raw_vocals') rawVocalsCount += 1;
       else if (cachedSource === 'full_mix') fullMixCount += 1;
       else if (cachedSource === 'unknown') unknownCount += 1;
+
+      if (wave9ByTrack.has(trackId)) {
+        if (wave9ByTrack.get(trackId)) {
+          wave9UpToDateCount += 1;
+        } else {
+          wave9OutdatedCount += 1;
+          outdatedWave9Ids.push(trackId);
+        }
+      }
 
       let hasRawVocalStem = false;
       let hasDryVocalStem = false;
@@ -789,6 +982,9 @@ export class LyricSyncService {
       unknownCount,
       upgradeableFullMixIds,
       upgradeableUnknownIds,
+      wave9UpToDateCount,
+      wave9OutdatedCount,
+      outdatedWave9Ids,
       byTrack,
     };
   }
@@ -1417,8 +1613,9 @@ export class LyricSyncService {
 
     const existingCached = await readCacheEntry(paths.cacheDir, track.id, lrcHash, engineId);
     const existingSource = resolveAlignmentAudioSource(existingCached);
+    const forceRun = Boolean(req.force || req.forceRegenerate);
 
-    if (!req.force) {
+    if (!forceRun) {
       if (
         existingCached &&
         existingCached.mode === mode &&
@@ -1645,6 +1842,8 @@ export class LyricSyncService {
                   rmsStartMs: msg.rmsStartMs,
                   rmsHopMs: msg.rmsHopMs ?? 10,
                   audioSource,
+                  pipelineVersion: msg.pipelineVersion,
+                  dspProfile: msg.dspProfile,
                 },
                 baseByIdx,
                 nextStartByIdx,
@@ -1719,6 +1918,18 @@ export class LyricSyncService {
                 lrcFingerprint,
                 avgWordConfidence: diag.avgWordConfidence,
                 reliableWordRatio: diag.reliableWordRatio,
+                ...(msg.pipelineVersion ? { pipelineVersion: msg.pipelineVersion } : {}),
+                ...(msg.dspProfile ? { dspProfile: msg.dspProfile } : {}),
+                ...(typeof msg.compressedLinesCount === 'number' ? { compressedLinesCount: msg.compressedLinesCount } : {}),
+                ...(typeof msg.crushedWordsCount === 'number' ? { crushedWordsCount: msg.crushedWordsCount } : {}),
+                ...(typeof msg.edgeClampedCount === 'number' ? { edgeClampedCount: msg.edgeClampedCount } : {}),
+                ...(typeof msg.pass2RescuedCount === 'number' ? { pass2RescuedCount: msg.pass2RescuedCount } : {}),
+                ...(typeof msg.tailExtendedCount === 'number' ? { tailExtendedCount: msg.tailExtendedCount } : {}),
+                ...(typeof msg.medianTailExtMs === 'number' ? { medianTailExtMs: msg.medianTailExtMs } : {}),
+                ...(typeof msg.onsetSnappedCount === 'number' ? { onsetSnappedCount: msg.onsetSnappedCount } : {}),
+                ...(typeof msg.medianOnsetSnapMs === 'number' ? { medianOnsetSnapMs: msg.medianOnsetSnapMs } : {}),
+                ...(typeof msg.energyFallbackCount === 'number' ? { energyFallbackCount: msg.energyFallbackCount } : {}),
+                ...(typeof msg.maxLineCps === 'number' ? { maxLineCps: msg.maxLineCps } : {}),
               };
               resolve({ ok: true, entry });
             }

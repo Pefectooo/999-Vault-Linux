@@ -22,8 +22,14 @@ export interface RawPythonWordSpan {
   text?: string;
   startMs: number;
   endMs: number;
-  confidence: number;
-  whisperProb?: number;
+  confidence: number | null;
+  whisperProb?: number | null;
+  rawStartMs?: number;
+  rawEndMs?: number;
+  tailExtendedMs?: number;
+  onsetSnappedMs?: number;
+  isAdlib?: boolean;
+  source?: string;
 }
 
 export interface RawPythonLineResult {
@@ -34,6 +40,11 @@ export interface RawPythonLineResult {
   overflow?: boolean;
   alignmentStage?: AlignmentStage;
   lineSource?: AlignedLineSource;
+  confidence?: number | null;
+  whisperProb?: number | null;
+  repairReason?: string;
+  dspRefined?: boolean;
+  dspProfile?: 'raw_vocals' | 'full_mix' | 'unknown';
 }
 
 export interface RawWindowPayload {
@@ -42,6 +53,8 @@ export interface RawWindowPayload {
   rmsStartMs?: number;
   rmsHopMs?: number;
   audioSource?: LyricAudioSource;
+  pipelineVersion?: string;
+  dspProfile?: 'raw_vocals' | 'full_mix' | 'unknown';
 }
 
 export interface BaseLyricLineInput {
@@ -283,13 +296,24 @@ export function postprocessAlignedWindow(
       const rw = rawByIdx.get(i);
       const rawStart = rw && Number.isFinite(rw.startMs) ? rw.startMs : base.startMs;
       const rawEnd = rw && Number.isFinite(rw.endMs) ? rw.endMs : rawStart + MIN_WORD_MS;
-      const conf = rw && Number.isFinite(rw.confidence) ? clamp(rw.confidence, 0, 1) : 0;
+      const rawConfVal = rw && typeof rw.confidence === 'number' && Number.isFinite(rw.confidence)
+        ? clamp(rw.confidence, 0, 1)
+        : 0;
       return {
         text: tok.text,
         startMs: Math.max(0, Math.round(rawStart)),
         endMs: Math.max(0, Math.round(rawEnd)),
-        confidence: Math.round(conf * 1000) / 1000,
-        ...(tok.isAdlib ? { isAdlib: true } : {}),
+        confidence: Math.round(rawConfVal * 1000) / 1000,
+        ...(tok.isAdlib || rw?.isAdlib ? { isAdlib: true } : {}),
+        ...(typeof rw?.rawStartMs === 'number' ? { rawStartMs: Math.round(rw.rawStartMs) } : {}),
+        ...(typeof rw?.rawEndMs === 'number' ? { rawEndMs: Math.round(rw.rawEndMs) } : {}),
+        ...(typeof rw?.tailExtendedMs === 'number' && rw.tailExtendedMs > 0
+          ? { tailExtendedMs: Math.round(rw.tailExtendedMs) }
+          : {}),
+        ...(typeof rw?.onsetSnappedMs === 'number' && rw.onsetSnappedMs > 0
+          ? { onsetSnappedMs: Math.round(rw.onsetSnappedMs) }
+          : {}),
+        ...(rw?.source ? { source: rw.source } : {}),
       };
     });
 
@@ -363,13 +387,18 @@ export function postprocessAlignedWindow(
       }
     }
 
-    // Adaptive 10ms RMS onset guard & tail trim (applied strictly to main non-adlib speech)
+    // Adaptive 10ms RMS onset guard & tail trim (applied strictly to main non-adlib speech).
+    // Wave 9 Python DSP already refined raw_vocals / full_mix boundaries; skip legacy TS
+    // onset/tail trims so we never chop extended vocal tails or undo snap-back.
+    const isWave9DspRefined = Boolean(
+      rawLine.dspRefined || windowPayload.pipelineVersion === 'wave9'
+    );
     let speechEndMs = lastMainIdx >= 0 ? words[lastMainIdx]!.endMs : words[nonPunctIndices[nonPunctIndices.length - 1]!]!.endMs;
 
     // No RMS envelope available (legacy cache or skipped window)? Fall back
     // gracefully instead of throwing `Cannot read properties of undefined`
     // and ruining everybody's afternoon.
-    if (rmsDb && rmsStats && firstMainIdx >= 0 && lastMainIdx >= 0) {
+    if (!isWave9DspRefined && rmsDb && rmsStats && firstMainIdx >= 0 && lastMainIdx >= 0) {
       const { floorDb } = rmsStats;
       const firstW = words[firstMainIdx]!;
       const lastW = words[lastMainIdx]!;
@@ -495,12 +524,37 @@ export function postprocessAlignedWindow(
     let fallbackWarning: AlignedLineWarning | null = null;
 
     const isWhisperDtwFallback = rawLine.lineSource === 'aligned_whisper';
-    if (!isWhisperDtwFallback && meanMainConf < LOW_CONFIDENCE_THRESHOLD) {
-      fallbackWarning = 'low_confidence';
-    } else if (anchorDriftMs > ANCHOR_DRIFT_LIMIT_MS) {
-      fallbackWarning = 'anchor_drift';
-    } else if (!isWhisperDtwFallback && evalIndices.length >= 3 && compressedRatio > 0.5) {
-      fallbackWarning = 'compressed_words';
+    const isPythonEnergyFallback =
+      rawLine.alignmentStage === 'energy_syllable_fallback' ||
+      rawLine.alignmentStage === 'fallback_linear' ||
+      rawLine.lineSource === 'fallback_linear';
+
+    if (isPythonEnergyFallback) {
+      out.push({
+        lineIndex: base.index,
+        lrcStartMs: Math.round(base.startMs),
+        startMs: Math.round(words[nonPunctIndices[0]!]!.startMs),
+        endMs: Math.round(Math.max(base.startMs + 240, words[nonPunctIndices[nonPunctIndices.length - 1]!]!.endMs)),
+        speechEndMs: Math.round(Math.max(base.startMs + 240, words[nonPunctIndices[nonPunctIndices.length - 1]!]!.endMs)),
+        confidence: 0,
+        source: 'fallback_linear',
+        alignmentStage: rawLine.alignmentStage ?? 'energy_syllable_fallback',
+        ...(rawLine.repairReason ? { repairReason: rawLine.repairReason } : {}),
+        ...(rawLine.dspRefined ? { dspRefined: true } : {}),
+        ...(rawLine.dspProfile ? { dspProfile: rawLine.dspProfile } : {}),
+        words: words.map((w) => ({ ...w, confidence: 0 })),
+      });
+      continue;
+    }
+
+    if (!isWave9DspRefined) {
+      if (!isWhisperDtwFallback && meanMainConf < LOW_CONFIDENCE_THRESHOLD) {
+        fallbackWarning = 'low_confidence';
+      } else if (anchorDriftMs > ANCHOR_DRIFT_LIMIT_MS) {
+        fallbackWarning = 'anchor_drift';
+      } else if (!isWhisperDtwFallback && evalIndices.length >= 3 && compressedRatio > 0.5) {
+        fallbackWarning = 'compressed_words';
+      }
     }
 
     if (fallbackWarning) {
@@ -511,8 +565,10 @@ export function postprocessAlignedWindow(
         startMs: Math.round(base.startMs),
         endMs: Math.round(Math.max(base.startMs + 240, fallbackEndMs)),
         speechEndMs: Math.round(fallbackEndMs),
-        confidence: roundedConf,
+        // Wave 9 confidence-leak fix: NEVER copy Stage-1 Whisper/CTC probability onto fallback_linear lines
+        confidence: 0,
         source: 'fallback_linear',
+        alignmentStage: 'fallback_linear',
         words: fbWords,
         warning: fallbackWarning,
       });
@@ -532,6 +588,9 @@ export function postprocessAlignedWindow(
       confidence: roundedConf,
       source: preservedSource,
       ...(stageTag ? { alignmentStage: stageTag } : {}),
+      ...(rawLine.repairReason ? { repairReason: rawLine.repairReason } : {}),
+      ...(rawLine.dspRefined ? { dspRefined: true } : {}),
+      ...(rawLine.dspProfile ? { dspProfile: rawLine.dspProfile } : {}),
       words: words.map((w, idx) => {
         const rw = rawByIdx.get(idx);
         return typeof rw?.whisperProb === 'number'

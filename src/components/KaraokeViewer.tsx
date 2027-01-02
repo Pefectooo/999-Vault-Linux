@@ -1922,9 +1922,9 @@ export const KaraokeViewer: React.FC = () => {
                   </div>
                   <input
                     type="range"
-                    min={-80}
-                    max={80}
-                    step={5}
+                    min={-500}
+                    max={500}
+                    step={10}
                     value={lyricSyncSettings.wordLeadMs}
                     onChange={(e) =>
                       void updateLyricSyncSettings({ wordLeadMs: parseInt(e.target.value, 10) })

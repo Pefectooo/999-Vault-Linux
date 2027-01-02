@@ -31,6 +31,29 @@ import tempfile
 import traceback
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+_HYBRID_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if _HYBRID_SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _HYBRID_SCRIPT_DIR)
+
+from acoustic_dsp import (  # noqa: E402
+    HAS_NUMPY,
+    PIPELINE_VERSION,
+    audit_line_sanity,
+    compute_vocal_envelope_numpy,
+    detect_drift_outliers,
+    distribute_words_energy_syllable,
+    enforce_monotonic_non_overlap,
+    refine_lines_with_dsp,
+    resolve_dsp_profile_name,
+    summarize_wave9_metrics,
+)
+from word_normalizer import (  # noqa: E402
+    build_vocab_char_set,
+    is_adlib_line,
+    merge_expanded_spans,
+    normalize_display_line,
+)
+
 HYBRID_ENGINE_ID = "whisper_v3_hybrid"
 WHISPER_MODEL_NAME = "large-v3"
 WAV2VEC2_MODEL_ID = "facebook/wav2vec2-large-960h-lv60-self"
@@ -256,11 +279,21 @@ def merge_stage1_and_stage2_line(
     stage2_words: Sequence[Dict[str, Any]],
     language: str = "en",
     is_raw_vocals: bool = False,
+    *,
+    display_words: Optional[Sequence[str]] = None,
+    window_start_ms: Optional[int] = None,
+    window_end_ms: Optional[int] = None,
+    rms_db: Optional[Sequence[float]] = None,
+    rms_start_ms: int = 0,
+    rms_hop_ms: int = 10,
+    ctc_stage_label: str = "whisper_ctc_refined",
+    repair_reason: Optional[str] = None,
+    text: str = "",
 ) -> Dict[str, Any]:
     """
     Combines Stage-1 Whisper DTW output and optional Stage-2 `wav2vec2-large` CTC
-    refinement with honest stage tags (`whisper_ctc_refined`, `whisper_dtw`, or
-    `fallback_linear`) and zero artificial confidence boosting.
+    refinement with honest stage tags, physical sanity gates, and zero
+    confidence leaks onto fallback lines.
     """
     from word_aligner import clamp_line_pre_roll_drift  # lazy to avoid circular import
 
@@ -285,6 +318,9 @@ def merge_stage1_and_stage2_line(
         for i, cw in enumerate(chosen):
             if i < len(norm_s1):
                 cw["whisperProb"] = norm_s1[i]["confidence"]
+            cw["rawStartMs"] = int(round(cw["startMs"]))
+            cw["rawEndMs"] = int(round(cw["endMs"]))
+            cw["source"] = ctc_stage_label
         if chosen and is_raw_vocals:
             clamped = clamp_line_pre_roll_drift(
                 chosen[0]["startMs"],
@@ -293,19 +329,34 @@ def merge_stage1_and_stage2_line(
                 is_raw_vocals=True,
             )
             chosen[0]["startMs"] = round(clamped, 1)
-        return {
+        cand = {
             "lineIndex": line_index,
+            "text": text,
+            "lrcStartMs": int(lrc_start_ms),
+            "lrcEndMs": int(lrc_end_ms),
             "startMs": round(chosen[0]["startMs"], 1),
             "endMs": round(chosen[-1]["endMs"], 1),
             "words": chosen,
             "overflow": False,
-            "alignmentStage": "whisper_ctc_refined",
+            "alignmentStage": ctc_stage_label,
             "lineSource": "aligned",
+            "confidence": round(sum(float(w.get("confidence", 0.0)) for w in chosen) / max(1, len(chosen)), 4),
         }
+        if repair_reason:
+            cand["repairReason"] = repair_reason
+        # Check physical sanity gate before trusting CTC output
+        sanity = audit_line_sanity(cand, window_start_ms=window_start_ms, window_end_ms=window_end_ms)
+        if not sanity["collapsed"] and not sanity["overlap_error"]:
+            return cand
+        # Otherwise fall through to Whisper DTW or energy/syllable fallback
+        repair_reason = repair_reason or f"ctc_sanity_{'_'.join(sanity['flags']) or 'failed'}"
 
     if norm_s1:
         for sw in norm_s1:
             sw["whisperProb"] = sw["confidence"]
+            sw["rawStartMs"] = int(round(sw["startMs"]))
+            sw["rawEndMs"] = int(round(sw["endMs"]))
+            sw["source"] = "whisper_dtw"
         if is_raw_vocals:
             clamped = clamp_line_pre_roll_drift(
                 norm_s1[0]["startMs"],
@@ -314,24 +365,74 @@ def merge_stage1_and_stage2_line(
                 is_raw_vocals=True,
             )
             norm_s1[0]["startMs"] = round(clamped, 1)
-        return {
+        cand_s1 = {
             "lineIndex": line_index,
+            "text": text,
+            "lrcStartMs": int(lrc_start_ms),
+            "lrcEndMs": int(lrc_end_ms),
             "startMs": round(norm_s1[0]["startMs"], 1),
             "endMs": round(norm_s1[-1]["endMs"], 1),
             "words": norm_s1,
             "overflow": False,
             "alignmentStage": "whisper_dtw",
             "lineSource": "aligned_whisper",
+            "confidence": round(sum(float(w.get("confidence", 0.0)) for w in norm_s1) / max(1, len(norm_s1)), 4),
         }
+        if repair_reason:
+            cand_s1["repairReason"] = repair_reason
+        s1_sanity = audit_line_sanity(cand_s1, window_start_ms=window_start_ms, window_end_ms=window_end_ms)
+        if not s1_sanity["collapsed"] and not s1_sanity["overlap_error"]:
+            return cand_s1
+        repair_reason = repair_reason or f"whisper_sanity_{'_'.join(s1_sanity['flags']) or 'failed'}"
+
+    # Step 4: Honest syllable + pause + energy fallback (NEVER leak Stage-1 Whisper prob!)
+    fb_words_text = list(display_words) if display_words else [t for t in str(text).split() if t.strip()]
+    safe_end = int(max(lrc_start_ms + 350, lrc_end_ms))
+    if fb_words_text:
+        fb_words = distribute_words_energy_syllable(
+            fb_words_text,
+            int(lrc_start_ms),
+            safe_end,
+            rms_db=rms_db,
+            rms_start_ms=rms_start_ms,
+            rms_hop_ms=rms_hop_ms,
+        )
+        for idx, fw in enumerate(fb_words):
+            fw["wordIndex"] = idx
+            fw["whisperProb"] = None
+            fw["confidence"] = None
+        out_fb: Dict[str, Any] = {
+            "lineIndex": line_index,
+            "text": text,
+            "lrcStartMs": int(lrc_start_ms),
+            "lrcEndMs": int(lrc_end_ms),
+            "startMs": fb_words[0]["startMs"],
+            "endMs": fb_words[-1]["endMs"],
+            "words": fb_words,
+            "overflow": False,
+            "alignmentStage": "energy_syllable_fallback",
+            "lineSource": "fallback_linear",
+            "confidence": None,
+            "whisperProb": None,
+        }
+        if repair_reason:
+            out_fb["repairReason"] = repair_reason
+        return out_fb
 
     return {
         "lineIndex": line_index,
+        "text": text,
+        "lrcStartMs": int(lrc_start_ms),
+        "lrcEndMs": int(lrc_end_ms),
         "startMs": int(lrc_start_ms),
         "endMs": int(max(lrc_start_ms + 250, lrc_end_ms)),
         "words": [],
         "overflow": False,
         "alignmentStage": "fallback_linear",
         "lineSource": "fallback_linear",
+        "confidence": None,
+        "whisperProb": None,
+        **({"repairReason": repair_reason} if repair_reason else {}),
     }
 
 
@@ -644,6 +745,156 @@ def run_hybrid_align_request(
         # ── STAGE 2: wav2vec2-large CTC refinement (English only) ──────────────
         skip_s2 = language.lower() not in ("en", "english", "auto") or not avail["wav2vec2ModelCached"]
         s2_words_by_line: Dict[int, List[Dict[str, Any]]] = {}
+        s2_stage_by_line: Dict[int, str] = {}
+        s2_reason_by_line: Dict[int, str] = {}
+        pass2_rescued_count = 0
+
+        # Build lookup maps for line metadata & display words
+        line_by_idx: Dict[int, Dict[str, Any]] = {int(ln["lineIndex"]): ln for ln in raw_lines}
+
+        def _extract_display_words(ln: Dict[str, Any]) -> List[str]:
+            toks = [t for t in ln.get("tokens", []) if not t.get("isPunctuation", False)]
+            if toks:
+                return [str(t.get("originalText", t.get("text", ""))) for t in toks]
+            return [w for w in str(ln.get("text", "")).split() if w.strip()]
+
+        def _run_ctc_window(
+            ctc_m: Any,
+            v_spec: Dict[str, Any],
+            vocab_chars: Any,
+            lines_subset: List[Dict[str, Any]],
+            win_start_ms: int,
+            win_end_ms: int,
+            *,
+            core_only: bool = False,
+            ctc_fp16_flag: bool = False,
+        ) -> Tuple[Dict[int, List[Dict[str, Any]]], bool]:
+            """Run Wave 9 normalized CTC Viterbi alignment on a window subset."""
+            if not lines_subset or win_end_ms <= win_start_ms + 40:
+                return {}, ctc_fp16_flag
+            samples_w = read_s16_window_float(pcm_path, win_start_ms, win_end_ms, total_samples)
+            normed_w = normalize_waveform_16k(samples_w, True)
+            if not normed_w:
+                return {}, ctc_fp16_flag
+
+            # Build normalized expanded tokens preserving 1:1 link to display words
+            synth_lines: List[Dict[str, Any]] = []
+            norm_meta: Dict[int, Tuple[Any, List[Any]]] = {}
+            for ln_item in lines_subset:
+                li = int(ln_item["lineIndex"])
+                disp = _extract_display_words(ln_item)
+                nline = normalize_display_line(disp, vocab_chars=vocab_chars)
+                exp_toks = nline.core_expanded_tokens if core_only and nline.core_expanded_tokens else nline.expanded_tokens
+                if not exp_toks:
+                    continue
+                norm_meta[li] = (nline, exp_toks)
+                synth_lines.append({
+                    **ln_item,
+                    "tokens": [
+                        {
+                            "index": ti,
+                            "text": et.spoken,
+                            "originalText": et.spoken,
+                            "ctcText": et.spoken,
+                            "isPunctuation": False,
+                        }
+                        for ti, et in enumerate(exp_toks)
+                    ],
+                })
+
+            if not synth_lines:
+                return {}, ctc_fp16_flag
+
+            token_ids_w, word_ranges_w = tokenize_transcript_to_ctc(synth_lines, v_spec)
+            if not token_ids_w:
+                return {}, ctc_fp16_flag
+
+            inp_w = torch.tensor([normed_w], dtype=torch.float32, device=device)
+            with torch.inference_mode():
+                if ctc_fp16_flag:
+                    try:
+                        with torch.autocast(device_type="cuda", dtype=torch.float16):
+                            logits_w = ctc_m(inp_w).logits.float().squeeze(0)
+                        if not torch.isfinite(logits_w).all():
+                            raise ValueError("Non-finite CTC logits in FP16")
+                    except (RuntimeError, ValueError) as s2_err:
+                        _clear_err_traceback(s2_err)
+                        log_err_fn(f"wav2vec2 FP16 failed, retrying FP32: {s2_err}")
+                        ctc_m = ctc_m.float()
+                        ctc_fp16_flag = False
+                        logits_w = ctc_m(inp_w).logits.float().squeeze(0)
+                else:
+                    logits_w = ctc_m(inp_w).logits.float().squeeze(0)
+                log_probs_w = torch.log_softmax(logits_w, dim=-1).cpu().tolist()
+
+            frame_ms_w = compute_frame_duration_ms(len(normed_w), len(log_probs_w), SAMPLE_RATE)
+            ctc_res_w = ctc_viterbi_align_float32(
+                log_probs_w,
+                token_ids_w,
+                v_spec["blank_id"],
+                word_ranges_w,
+                frame_duration_ms=frame_ms_w,
+                window_start_ms=int(win_start_ms),
+            )
+            if ctc_res_w.get("overflow"):
+                return {}, ctc_fp16_flag
+
+            raw_by_line: Dict[int, List[Dict[str, Any]]] = {}
+            for w in ctc_res_w.get("words", []):
+                raw_by_line.setdefault(int(w["lineIndex"]), []).append(w)
+
+            merged_out: Dict[int, List[Dict[str, Any]]] = {}
+            for li, (nline, exp_toks) in norm_meta.items():
+                got = raw_by_line.get(li, [])
+                if not got:
+                    continue
+                if core_only and nline.has_adlibs():
+                    # Place core tokens onto their display indices; keep ad-libs flagged
+                    spans = [(int(w["startMs"]), int(w["endMs"]), w.get("confidence")) for w in got]
+                    merged_disp = merge_expanded_spans(spans, exp_toks, len(nline.display_words))
+                    words_out: List[Dict[str, Any]] = []
+                    last_end = int(got[0]["startMs"])
+                    for di, dtext in enumerate(nline.display_words):
+                        sp = merged_disp[di]
+                        if sp is not None:
+                            ws, we, wc = sp
+                            last_end = we
+                            words_out.append({
+                                "wordIndex": di,
+                                "text": dtext,
+                                "startMs": ws,
+                                "endMs": we,
+                                "confidence": wc if wc is not None else 0.0,
+                                "isAdlib": bool(nline.adlib_flags[di]),
+                            })
+                        else:
+                            words_out.append({
+                                "wordIndex": di,
+                                "text": dtext,
+                                "startMs": last_end,
+                                "endMs": last_end + 1,
+                                "confidence": 0.0,
+                                "isAdlib": bool(nline.adlib_flags[di]),
+                            })
+                    merged_out[li] = words_out
+                else:
+                    spans = [(int(w["startMs"]), int(w["endMs"]), w.get("confidence")) for w in got]
+                    merged_disp = merge_expanded_spans(spans, exp_toks, len(nline.display_words))
+                    if any(sp is None for sp in merged_disp):
+                        continue
+                    merged_out[li] = [
+                        {
+                            "wordIndex": di,
+                            "text": nline.display_words[di],
+                            "startMs": merged_disp[di][0],  # type: ignore[index]
+                            "endMs": merged_disp[di][1],  # type: ignore[index]
+                            "confidence": merged_disp[di][2] if merged_disp[di][2] is not None else 0.0,  # type: ignore[index]
+                            "isAdlib": bool(nline.adlib_flags[di]),
+                        }
+                        for di in range(len(nline.display_words))
+                    ]
+            return merged_out, ctc_fp16_flag
+
         if not skip_s2:
             from transformers import Wav2Vec2ForCTC, Wav2Vec2Processor  # type: ignore
 
@@ -661,55 +912,171 @@ def run_hybrid_align_request(
             try:
                 vocab_dict = processor.tokenizer.get_vocab()
                 vocab_spec = load_vocab_spec(vocab_dict)
+                vocab_chars = build_vocab_char_set(vocab_dict)
+
+                # Pass 1 CTC per chunk
                 for chunk in chunks:
-                    samples = read_s16_window_float(pcm_path, chunk["startMs"], chunk["endMs"], total_samples)
-                    normed = normalize_waveform_16k(samples, True)
-                    token_ids, word_ranges = tokenize_transcript_to_ctc(chunk["lines"], vocab_spec)
-                    if not token_ids or not normed:
-                        continue
-                    inp = torch.tensor([normed], dtype=torch.float32, device=device)
-                    with torch.inference_mode():
-                        if ctc_fp16:
-                            try:
-                                with torch.autocast(device_type="cuda", dtype=torch.float16):
-                                    logits = ctc_model(inp).logits.float().squeeze(0)
-                                if not torch.isfinite(logits).all():
-                                    raise ValueError("Non-finite CTC logits in FP16")
-                            except (RuntimeError, ValueError) as s2_err:
-                                _clear_err_traceback(s2_err)
-                                log_err_fn(f"wav2vec2 FP16 failed, retrying FP32: {s2_err}")
-                                ctc_model = ctc_model.float()
-                                ctc_fp16 = False
-                                logits = ctc_model(inp).logits.float().squeeze(0)
-                        else:
-                            logits = ctc_model(inp).logits.float().squeeze(0)
-                        log_probs = torch.log_softmax(logits, dim=-1).cpu().tolist()
-                    frame_ms = compute_frame_duration_ms(len(normed), len(log_probs), SAMPLE_RATE)
-                    ctc_res = ctc_viterbi_align_float32(
-                        log_probs,
-                        token_ids,
-                        vocab_spec["blank_id"],
-                        word_ranges,
-                        frame_duration_ms=frame_ms,
-                        window_start_ms=int(chunk["startMs"]),
+                    c_out, ctc_fp16 = _run_ctc_window(
+                        ctc_model,
+                        vocab_spec,
+                        vocab_chars,
+                        chunk["lines"],
+                        int(chunk["startMs"]),
+                        int(chunk["endMs"]),
+                        ctc_fp16_flag=ctc_fp16,
                     )
-                    if not ctc_res.get("overflow"):
-                        for w in ctc_res.get("words", []):
-                            lidx = int(w["lineIndex"])
-                            s2_words_by_line.setdefault(lidx, []).append(w)
+                    for lidx, wlist in c_out.items():
+                        s2_words_by_line[lidx] = wlist
+                        s2_stage_by_line[lidx] = "ctc_refined"
+
+                # Recovery Ladder Steps 1 & 2 (expanded window retry & core-only ad-lib retry)
+                for chunk in chunks:
+                    for ln in chunk["lines"]:
+                        lidx = int(ln["lineIndex"])
+                        disp = _extract_display_words(ln)
+                        lrc_s = int(ln.get("lrcStartMs", chunk["startMs"]))
+                        lrc_e = int(ln.get("lrcEndMs", chunk["endMs"]))
+                        probe = merge_stage1_and_stage2_line(
+                            lidx,
+                            lrc_s,
+                            lrc_e,
+                            s1_words_by_line.get(lidx, []),
+                            s2_words_by_line.get(lidx, []),
+                            language=language,
+                            is_raw_vocals=is_raw_vocals,
+                            display_words=disp,
+                            window_start_ms=int(chunk["startMs"]),
+                            window_end_ms=int(chunk["endMs"]),
+                            text=str(ln.get("text", "")),
+                        )
+                        p_sanity = audit_line_sanity(
+                            probe,
+                            window_start_ms=int(chunk["startMs"]),
+                            window_end_ms=int(chunk["endMs"]),
+                        )
+                        if p_sanity["ok"] and probe["alignmentStage"] not in ("fallback_linear", "energy_syllable_fallback"):
+                            continue
+
+                        # Step 1: Expanded-window CTC retry (±1.6s)
+                        exp_s = max(0, lrc_s - 1600)
+                        exp_e = min(total_duration_ms, max(lrc_e, lrc_s + 1500) + 1600)
+                        r_out, ctc_fp16 = _run_ctc_window(
+                            ctc_model, vocab_spec, vocab_chars, [ln], exp_s, exp_e, ctc_fp16_flag=ctc_fp16
+                        )
+                        if lidx in r_out:
+                            r_cand = merge_stage1_and_stage2_line(
+                                lidx, lrc_s, lrc_e, s1_words_by_line.get(lidx, []), r_out[lidx],
+                                language=language, is_raw_vocals=is_raw_vocals, display_words=disp,
+                                window_start_ms=exp_s, window_end_ms=exp_e, text=str(ln.get("text", "")),
+                            )
+                            r_san = audit_line_sanity(r_cand, window_start_ms=exp_s, window_end_ms=exp_e)
+                            if r_san["ok"] and r_san["score"] > p_sanity["score"]:
+                                s2_words_by_line[lidx] = r_out[lidx]
+                                s2_stage_by_line[lidx] = "ctc_expanded_retry"
+                                s2_reason_by_line[lidx] = f"expanded_retry:{'_'.join(p_sanity['flags'])}"
+                                continue
+
+                        # Step 2: Core-only CTC retry stripping parenthetical ad-libs
+                        if any("(" in w or "[" in w for w in disp) and not is_adlib_line(disp):
+                            c_out, ctc_fp16 = _run_ctc_window(
+                                ctc_model, vocab_spec, vocab_chars, [ln], exp_s, exp_e,
+                                core_only=True, ctc_fp16_flag=ctc_fp16
+                            )
+                            if lidx in c_out:
+                                c_cand = merge_stage1_and_stage2_line(
+                                    lidx, lrc_s, lrc_e, s1_words_by_line.get(lidx, []), c_out[lidx],
+                                    language=language, is_raw_vocals=is_raw_vocals, display_words=disp,
+                                    window_start_ms=exp_s, window_end_ms=exp_e, text=str(ln.get("text", "")),
+                                )
+                                c_san = audit_line_sanity(c_cand, window_start_ms=exp_s, window_end_ms=exp_e)
+                                if c_san["ok"] and c_san["score"] >= p_sanity["score"]:
+                                    s2_words_by_line[lidx] = c_out[lidx]
+                                    s2_stage_by_line[lidx] = "ctc_core_only"
+                                    s2_reason_by_line[lidx] = f"core_only_adlib_retry:{'_'.join(p_sanity['flags'])}"
+
+                # Build Pass 1 merged list for global drift check & Pass 2 targeted rescue
+                pass1_lines: List[Dict[str, Any]] = []
+                for chunk in chunks:
+                    for ln in chunk["lines"]:
+                        lidx = int(ln["lineIndex"])
+                        disp = _extract_display_words(ln)
+                        pass1_lines.append(
+                            merge_stage1_and_stage2_line(
+                                lidx,
+                                int(ln.get("lrcStartMs", chunk["startMs"])),
+                                int(ln.get("lrcEndMs", chunk["endMs"])),
+                                s1_words_by_line.get(lidx, []),
+                                s2_words_by_line.get(lidx, []),
+                                language=language,
+                                is_raw_vocals=is_raw_vocals,
+                                display_words=disp,
+                                window_start_ms=int(chunk["startMs"]),
+                                window_end_ms=int(chunk["endMs"]),
+                                ctc_stage_label=s2_stage_by_line.get(lidx, "whisper_ctc_refined"),
+                                repair_reason=s2_reason_by_line.get(lidx),
+                                text=str(ln.get("text", "")),
+                            )
+                        )
+
+                drift_report = detect_drift_outliers(pass1_lines)
+                for outlier in drift_report["outliers"]:
+                    oi = int(outlier["index"])
+                    old_ln = pass1_lines[oi]
+                    lidx = int(old_ln["lineIndex"])
+                    ln_raw = line_by_idx.get(lidx)
+                    if ln_raw is None:
+                        continue
+                    gap_s = max(0, int(outlier["gap_start_ms"]))
+                    gap_e = min(total_duration_ms, int(outlier["gap_end_ms"]))
+                    if gap_e - gap_s < 350:
+                        continue
+                    p2_out, ctc_fp16 = _run_ctc_window(
+                        ctc_model, vocab_spec, vocab_chars, [ln_raw], gap_s, gap_e, ctc_fp16_flag=ctc_fp16
+                    )
+                    if lidx not in p2_out:
+                        continue
+                    disp = _extract_display_words(ln_raw)
+                    p2_cand = merge_stage1_and_stage2_line(
+                        lidx,
+                        int(old_ln.get("lrcStartMs", gap_s)),
+                        int(old_ln.get("lrcEndMs", gap_e)),
+                        s1_words_by_line.get(lidx, []),
+                        p2_out[lidx],
+                        language=language,
+                        is_raw_vocals=is_raw_vocals,
+                        display_words=disp,
+                        window_start_ms=gap_s,
+                        window_end_ms=gap_e,
+                        ctc_stage_label="pass2_rescued",
+                        repair_reason=f"pass2_rescue:{','.join(outlier['reasons'][:2])}",
+                        text=str(old_ln.get("text", "")),
+                    )
+                    old_san = audit_line_sanity(old_ln)
+                    new_san = audit_line_sanity(p2_cand, window_start_ms=gap_s, window_end_ms=gap_e)
+                    if new_san["ok"] and new_san["score"] > old_san["score"]:
+                        s2_words_by_line[lidx] = p2_out[lidx]
+                        s2_stage_by_line[lidx] = "pass2_rescued"
+                        s2_reason_by_line[lidx] = f"pass2_rescue:{','.join(outlier['reasons'][:2])}"
+                        pass2_rescued_count += 1
             finally:
                 ctc_model = None
                 processor = None
                 _release_gpu_memory(torch)
 
-        # ── Emit merged per-chunk window_done JSONL events ─────────────────────
-        stage_summary = {"whisper_ctc_refined": 0, "whisper_dtw": 0, "fallback_linear": 0}
+        # ── Build full merged track lines & run Part 3 Wave 9 Acoustic DSP ────
+        dsp_profile_name = resolve_dsp_profile_name(audio_source)
+        chunk_rms_cache: Dict[int, List[float]] = {}
+        all_merged_lines: List[Dict[str, Any]] = []
+        chunk_line_counts: List[int] = []
+
         for c_idx, chunk in enumerate(chunks):
             samples = read_s16_window_float(pcm_path, chunk["startMs"], chunk["endMs"], total_samples)
             rms_db = compute_rms_db(samples, hop_samples=160, win_samples=320)
-            merged_lines = []
+            chunk_rms_cache[c_idx] = rms_db
+            count_in_chunk = 0
             for ln in chunk["lines"]:
                 lidx = int(ln["lineIndex"])
+                disp = _extract_display_words(ln)
                 merged = merge_stage1_and_stage2_line(
                     lidx,
                     int(ln.get("lrcStartMs", chunk["startMs"])),
@@ -718,23 +1085,82 @@ def run_hybrid_align_request(
                     s2_words_by_line.get(lidx, []),
                     language=language,
                     is_raw_vocals=is_raw_vocals,
+                    display_words=disp,
+                    window_start_ms=int(chunk["startMs"]),
+                    window_end_ms=int(chunk["endMs"]),
+                    rms_db=rms_db,
+                    rms_start_ms=int(chunk["startMs"]),
+                    rms_hop_ms=10,
+                    ctc_stage_label=s2_stage_by_line.get(lidx, "whisper_ctc_refined"),
+                    repair_reason=s2_reason_by_line.get(lidx),
+                    text=str(ln.get("text", "")),
                 )
-                stage_summary[merged["alignmentStage"]] = stage_summary.get(merged["alignmentStage"], 0) + 1
-                merged_lines.append(merged)
+                all_merged_lines.append(merged)
+                count_in_chunk += 1
+            chunk_line_counts.append(count_in_chunk)
 
+        # Run vectorized pure-NumPy acoustic DSP refinement AFTER Pass 2
+        dsp_metrics: Dict[str, Any] = {
+            "dspProfile": dsp_profile_name,
+            "tailExtendedCount": 0,
+            "medianTailExtMs": 0,
+            "onsetSnappedCount": 0,
+            "medianOnsetSnapMs": 0,
+        }
+        if HAS_NUMPY and all_merged_lines and total_samples > 0:
+            try:
+                full_samples = read_s16_window_float(pcm_path, 0, total_duration_ms, total_samples)
+                env = compute_vocal_envelope_numpy(
+                    full_samples, sr=SAMPLE_RATE, profile_name=dsp_profile_name, start_ms=0
+                )
+                if env is not None:
+                    dsp_metrics = refine_lines_with_dsp(all_merged_lines, env)
+            except Exception as dsp_err:
+                _clear_err_traceback(dsp_err)
+                log_err_fn(f"Wave 9 DSP refinement skipped: {dsp_err}")
+                enforce_monotonic_non_overlap(all_merged_lines)
+        else:
+            enforce_monotonic_non_overlap(all_merged_lines)
+
+        stage_summary: Dict[str, int] = {
+            "whisper_ctc_refined": 0,
+            "ctc_refined": 0,
+            "ctc_expanded_retry": 0,
+            "ctc_core_only": 0,
+            "pass2_rescued": 0,
+            "whisper_dtw": 0,
+            "energy_syllable_fallback": 0,
+            "fallback_linear": 0,
+        }
+        for mln in all_merged_lines:
+            st = str(mln.get("alignmentStage", "fallback_linear"))
+            stage_summary[st] = stage_summary.get(st, 0) + 1
+
+        wave9_metrics = summarize_wave9_metrics(
+            all_merged_lines, dsp_metrics, pass2_rescued_count=pass2_rescued_count
+        )
+
+        # ── Emit finalized per-chunk window_done JSONL events ───────────────────
+        line_cursor = 0
+        for c_idx, chunk in enumerate(chunks):
+            take_n = chunk_line_counts[c_idx]
+            chunk_lines = all_merged_lines[line_cursor : line_cursor + take_n]
+            line_cursor += take_n
             progress = round(((c_idx + 1) / float(len(chunks))) * 100.0, 1)
             emit_fn(
                 {
                     "type": "window_done",
                     "requestId": req_id,
                     "engineId": HYBRID_ENGINE_ID,
+                    "pipelineVersion": PIPELINE_VERSION,
+                    "dspProfile": dsp_metrics.get("dspProfile", dsp_profile_name),
                     "windowIndex": c_idx,
                     "totalWindows": len(chunks),
                     "progress": progress,
                     "rmsStartMs": int(chunk["startMs"]),
                     "rmsHopMs": 10,
-                    "rmsDb": rms_db,
-                    "lines": merged_lines,
+                    "rmsDb": chunk_rms_cache.get(c_idx, []),
+                    "lines": chunk_lines,
                     "stageSummary": stage_summary,
                 }
             )
@@ -747,6 +1173,7 @@ def run_hybrid_align_request(
                 "totalWindows": len(chunks),
                 "durationMs": total_duration_ms,
                 "stageSummary": stage_summary,
+                **wave9_metrics,
             }
         )
     except Exception as err:

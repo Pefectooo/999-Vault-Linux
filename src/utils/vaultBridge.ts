@@ -32,6 +32,8 @@ import {
   EMPTY_BATCH_ALIGNMENT_STATE,
   type AlignmentEngineId,
   type BatchAlignmentState,
+  type DeleteWordSyncCacheResult,
+  type DeleteWordSyncCacheScope,
   type EngineAvailabilityReport,
   type HybridLanguagePref,
   type TrackEngineEntriesResult,
@@ -271,6 +273,10 @@ export interface VaultBridgeApi {
     uninstallEngine: () => Promise<{ ok: boolean }>;
     cancelJob: () => Promise<boolean>;
     clearCache: () => Promise<{ cleared: number }>;
+    deleteWordSyncCache: (
+      trackKey: string,
+      scope?: DeleteWordSyncCacheScope
+    ) => Promise<DeleteWordSyncCacheResult>;
     getCached: (
       trackId: string,
       lrcHash?: string,
@@ -290,6 +296,7 @@ export interface VaultBridgeApi {
       mode?: LyricSyncMode;
       priorityMs?: number;
       force?: boolean;
+      forceRegenerate?: boolean;
       isPreCache?: boolean;
       idleVramUnloadSec?: 0 | 90 | 300;
       preferRawVocals?: boolean;
@@ -910,6 +917,7 @@ const browserFallbackApi: VaultBridgeApi = {
     uninstallEngine: async () => ({ ok: true }),
     cancelJob: async () => false,
     clearCache: async () => ({ cleared: 0 }),
+    deleteWordSyncCache: async () => ({ ok: true, deleted: [] }),
     getCached: async () => null,
     getProvenance: async (): Promise<WordSyncProvenanceSummary> => ({
       totalCached: 0,
@@ -918,6 +926,9 @@ const browserFallbackApi: VaultBridgeApi = {
       unknownCount: 0,
       upgradeableFullMixIds: [],
       upgradeableUnknownIds: [],
+      wave9UpToDateCount: 0,
+      wave9OutdatedCount: 0,
+      outdatedWave9Ids: [],
       byTrack: {},
     }),
     getEngineAvailability: async (): Promise<EngineAvailabilityReport> => ({

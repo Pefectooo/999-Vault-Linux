@@ -710,12 +710,19 @@ export function evaluateKaraokeFrame(
   // Speech is finished; the instrumental is just vibing before the next bar.
   // Flip `isRestingAfterSpeech = true` and sit still cleanly instead of
   // stretching the wipe bar at 4% speed like an awkward loading spinner.
+  const nextLineStartMs = lines[activeIdx + 1]?.startMs;
+  const inBriefPostLineGap =
+    typeof nextLineStartMs === 'number' &&
+    currentTimeMs >= line.rawEndMs &&
+    currentTimeMs < nextLineStartMs &&
+    nextLineStartMs - line.rawEndMs <= 280;
   const isRestingAfterSpeech = Boolean(
     line.aiAligned &&
-      typeof line.speechEndMs === 'number' &&
-      currentTimeMs > line.speechEndMs &&
-      currentTimeMs < line.rawEndMs &&
-      !activeBreak
+      !activeBreak &&
+      ((typeof line.speechEndMs === 'number' &&
+        currentTimeMs > line.speechEndMs &&
+        currentTimeMs < line.rawEndMs) ||
+        inBriefPostLineGap)
   );
 
   // Ensure line progress & last word progress finish cleanly at 1.0 when resting after speechEndMs
