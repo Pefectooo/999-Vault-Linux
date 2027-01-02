@@ -422,8 +422,18 @@ export const AiWordSyncCompareModal: React.FC = () => {
                         <tr key={ln.lineIndex} className="hover:bg-white/[0.03]">
                           <td className="px-3 py-2 max-w-[260px]">
                             <div className="text-white/90 truncate">{ln.text}</div>
-                            <div className="text-[10px] text-white/40 font-mono">
-                              #{ln.lineIndex + 1} · LRC {ln.lrcStartMs}ms
+                            <div className="flex items-center gap-1.5 text-[10px] text-white/40 font-mono">
+                              <span>#{ln.lineIndex + 1} · LRC {ln.lrcStartMs}ms</span>
+                              {((ln.mms.present && ln.mms.endMs !== null && ln.mms.startMs !== null && ln.mms.endMs - ln.mms.startMs > 8000) ||
+                                (ln.hybrid.present && ln.hybrid.endMs !== null && ln.hybrid.startMs !== null && ln.hybrid.endMs - ln.hybrid.startMs > 8000)) && (
+                                <span
+                                  className="inline-flex items-center gap-0.5 text-amber-300"
+                                  title="Stretched line (>8s): Check .lrc for missing verses/outro/bridge."
+                                >
+                                  <AlertTriangle size={10} />
+                                  <span>&gt;8s</span>
+                                </span>
+                              )}
                             </div>
                           </td>
                           <td className="px-3 py-2 font-mono text-white/75 whitespace-nowrap">

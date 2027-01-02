@@ -26,6 +26,11 @@ import { usePlayerStore } from '../stores/usePlayerStore';
 import { useUIStore } from '../stores/useUIStore';
 import { ERA_STATIONS, getEraAccent } from '../constants/eras';
 import { normalizeText } from '../utils/fuzzyMatch';
+import {
+  compareTrackerDateField,
+  compareTrackerLeakDate,
+  formatTrackerReleaseOrLeakLabel,
+} from '../utils/trackerDateSort';
 import { TrackCover } from './TrackCover';
 import type { AudioTrack, TrackerCatalogSong, TrackStatus } from '../types';
 
@@ -259,9 +264,6 @@ export const TrackerView: React.FC = () => {
       return true;
     });
 
-    const dateKey = (s: TrackerCatalogSong, field: 'recorded' | 'surfaced' | 'released') =>
-      s.dates?.[field]?.date || (sortMode.startsWith('oldest') ? '9999-99-99' : '0000-00-00');
-
     return [...list].sort((a, b) => {
       switch (sortMode) {
         case 'title':
@@ -289,17 +291,17 @@ export const TrackerView: React.FC = () => {
           return sa !== sb ? sb - sa : a.title.localeCompare(b.title);
         }
         case 'newest-recorded':
-          return dateKey(b, 'recorded').localeCompare(dateKey(a, 'recorded'));
+          return compareTrackerDateField(a, b, 'recorded', 'newest');
         case 'oldest-recorded':
-          return dateKey(a, 'recorded').localeCompare(dateKey(b, 'recorded'));
+          return compareTrackerDateField(a, b, 'recorded', 'oldest');
         case 'newest-leaked':
-          return dateKey(b, 'surfaced').localeCompare(dateKey(a, 'surfaced'));
+          return compareTrackerLeakDate(a, b, 'newest');
         case 'oldest-leaked':
-          return dateKey(a, 'surfaced').localeCompare(dateKey(b, 'surfaced'));
+          return compareTrackerLeakDate(a, b, 'oldest');
         case 'newest-released':
-          return dateKey(b, 'released').localeCompare(dateKey(a, 'released'));
+          return compareTrackerDateField(a, b, 'released', 'newest');
         case 'oldest-released':
-          return dateKey(a, 'released').localeCompare(dateKey(b, 'released'));
+          return compareTrackerDateField(a, b, 'released', 'oldest');
       }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -443,7 +445,7 @@ export const TrackerView: React.FC = () => {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search chronological tracker..."
+            placeholder="Filter tracker catalog..."
             className="w-full pl-9 pr-3 py-2 rounded-xl bg-white/[0.05] border border-[var(--border-subtle)] text-xs text-white placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
           />
         </div>
@@ -568,7 +570,11 @@ export const TrackerView: React.FC = () => {
                         }}
                         className={`grid ${TRACKER_GRID_COLS} gap-3 items-center px-2.5 h-[54px] rounded-xl hover:bg-white/[0.05] transition cursor-context-menu`}
                       >
-                        <div className="flex items-center gap-3 min-w-0">
+                        <div
+                          className={`flex items-center gap-3 min-w-0 ${!local ? 'cursor-pointer' : ''}`}
+                          onClick={!local ? () => openCatalogSongInfo(s.id) : undefined}
+                          title={!local ? 'Open catalog metadata details' : undefined}
+                        >
                           <div className="w-9 h-9 rounded-lg overflow-hidden bg-white/[0.06] shrink-0">
                             <TrackCover src={s.cover} eraCode={s.era} title={s.title} iconSize={15} />
                           </div>
@@ -611,9 +617,9 @@ export const TrackerView: React.FC = () => {
 
                         <span
                           className="text-[11px] font-mono tabular-nums text-[var(--text-secondary)] truncate text-left"
-                          title={s.dates?.released?.text ?? s.dates?.surfaced?.text ?? undefined}
+                          title={formatTrackerReleaseOrLeakLabel(s)}
                         >
-                          {s.dates?.released?.text ?? s.dates?.surfaced?.text ?? '—'}
+                          {formatTrackerReleaseOrLeakLabel(s)}
                         </span>
 
                         <div className="flex justify-center">

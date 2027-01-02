@@ -22,6 +22,7 @@ import {
   LayoutGrid,
   AlignJustify,
   Heart,
+  Copy,
 } from 'lucide-react';
 import { usePlaylistStore } from '../stores/usePlaylistStore';
 import { useLibraryStore } from '../stores/useLibraryStore';
@@ -34,9 +35,11 @@ import { vaultApi } from '../utils/vaultBridge';
 import { formatDuration, getEffectiveCoverUrl } from '../utils/format';
 import { evaluateSmartPlaylist, sortTracksHarmonically } from '../utils/harmonicMix';
 import { sortPlaylistEntries } from '../utils/playlistSort';
+import { findPlaylistDuplicates } from '../utils/playlistDedup';
 import { TrackRow } from './TrackRow';
 import { TrackCover } from './TrackCover';
 import { PlaylistCollageCover } from './PlaylistCollageCover';
+import { PlaylistDuplicatesModal } from './PlaylistDuplicatesModal';
 import type { AudioTrack, PlaylistSortBy, PlaylistViewMode } from '../types';
 
 export const PlaylistView: React.FC = () => {
@@ -83,8 +86,23 @@ export const PlaylistView: React.FC = () => {
   const [coverSearch, setCoverSearch] = useState('');
   const [dragPlIndex, setDragPlIndex] = useState<number | null>(null);
   const [dropTarget, setDropTarget] = useState<{ plIndex: number; pos: 'before' | 'after' } | null>(null);
+  const [dedupOpen, setDedupOpen] = useState(false);
+  const [dedupUndoSnapshot, setDedupUndoSnapshot] = useState<{ playlistId: string; prevIds: string[]; removedCount: number } | null>(null);
 
   const isSmart = Boolean(playlist?.isSmart && playlist.smartRules);
+
+  const tracksById = useMemo(
+    () => new Map<string, AudioTrack>(allTracks.map((t) => [t.id, t])),
+    [allTracks]
+  );
+
+  const dupReport = useMemo(
+    () =>
+      playlist && !isSmart
+        ? findPlaylistDuplicates(playlist.trackIds, tracksById)
+        : null,
+    [playlist, isSmart, tracksById]
+  );
 
   const resolvedTracks = useMemo(() => {
     if (!playlist) return [];
@@ -94,11 +112,10 @@ export const PlaylistView: React.FC = () => {
         plIndex,
       }));
     }
-    const byId = new Map<string, AudioTrack>(allTracks.map((t) => [t.id, t]));
     return playlist.trackIds
-      .map((id, plIndex) => ({ track: byId.get(id), plIndex }))
+      .map((id, plIndex) => ({ track: tracksById.get(id), plIndex }))
       .filter((x): x is { track: AudioTrack; plIndex: number } => Boolean(x.track));
-  }, [playlist, allTracks]);
+  }, [playlist, allTracks, tracksById]);
 
   const sortBy: PlaylistSortBy = playlist?.sortBy ?? 'custom';
   const sortDir: 'asc' | 'desc' = playlist?.sortDir ?? 'asc';
@@ -403,6 +420,38 @@ export const PlaylistView: React.FC = () => {
                 >
                   <Mic2 size={13.5} style={{ color: 'var(--accent)' }} /> AI Stems Queue
                 </button>
+                {!isSmart && (
+                  <button
+                    type="button"
+                    onClick={() => setDedupOpen(true)}
+                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-[var(--border-subtle)] text-xs text-white cursor-pointer"
+                    title="Detect exact and potential duplicate tracks in this playlist"
+                  >
+                    <Copy size={13} className={dupReport && dupReport.exactRemoveCount > 0 ? 'text-amber-300' : 'text-white/70'} />
+                    <span>Find Duplicates</span>
+                    {dupReport && (dupReport.exactRemoveCount > 0 || dupReport.potentialCount > 0) && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-amber-500/25 border border-amber-400/40 text-amber-200 text-[9.5px] font-mono font-bold">
+                        {dupReport.exactRemoveCount + dupReport.potentialCount}
+                      </span>
+                    )}
+                  </button>
+                )}
+                {dedupUndoSnapshot && playlist && dedupUndoSnapshot.playlistId === playlist.id && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      usePlaylistStore.getState().setPlaylistTrackOrder(
+                        dedupUndoSnapshot.playlistId,
+                        dedupUndoSnapshot.prevIds
+                      );
+                      pushToast('Restored Playlist Order', `Restored ${dedupUndoSnapshot.removedCount} removed item(s).`, 'info');
+                      setDedupUndoSnapshot(null);
+                    }}
+                    className="px-3 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/35 text-xs font-semibold text-amber-200 cursor-pointer"
+                  >
+                    Undo Remove ({dedupUndoSnapshot.removedCount})
+                  </button>
+                )}
               </>
             )}
             {isSmart && (
@@ -838,6 +887,31 @@ export const PlaylistView: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+      {playlist && !isSmart && (
+        <PlaylistDuplicatesModal
+          open={dedupOpen}
+          playlistName={playlist.name}
+          trackIds={playlist.trackIds}
+          tracksById={tracksById}
+          onClose={() => setDedupOpen(false)}
+          onApplyRemoval={(indices) => {
+            const removeSet = new Set(indices);
+            const prevIds = [...playlist.trackIds];
+            const nextIds = prevIds.filter((_, idx) => !removeSet.has(idx));
+            setDedupUndoSnapshot({
+              playlistId: playlist.id,
+              prevIds,
+              removedCount: prevIds.length - nextIds.length,
+            });
+            usePlaylistStore.getState().setPlaylistTrackOrder(playlist.id, nextIds);
+            pushToast(
+              'Removed Duplicates',
+              `Removed ${prevIds.length - nextIds.length} duplicate track(s) from ${playlist.name}. Click Undo Remove to restore.`,
+              'success'
+            );
+          }}
+        />
       )}
     </div>
   );

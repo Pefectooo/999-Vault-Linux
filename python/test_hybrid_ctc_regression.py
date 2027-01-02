@@ -119,6 +119,22 @@ class HybridCtcTextRegressionTest(unittest.TestCase):
             self.assertEqual(len(merged), len(display_words))
             self.assertTrue(all(sp is not None for sp in merged))
 
+    def test_core_only_retry_gate_present_and_strict_for_mixed_adlibs(self):
+        from pathlib import Path
+        from word_normalizer import is_adlib_line
+
+        # Mixed chorus + parenthetical ad-lib is eligible; pure ad-lib line is excluded.
+        mixed = ["I'm", "not", "here", "to", "stay", "(I", "don't", "play)"]
+        pure_adlib = ["(yeah,", "uh-huh)"]
+        self.assertTrue(any("(" in w or "[" in w for w in mixed) and not is_adlib_line(mixed))
+        self.assertTrue(is_adlib_line(pure_adlib))
+
+        src = Path(__file__).with_name("hybrid_aligner.py").read_text(encoding="utf-8")
+        self.assertIn("has_mixed_adlib", src)
+        self.assertIn("core_only=True", src)
+        self.assertIn('probe["alignmentStage"] == "whisper_dtw"', src)
+        self.assertIn('c_san["ok"] and c_san["score"] > p_sanity["score"]', src)
+
 
 if __name__ == "__main__":
     unittest.main()

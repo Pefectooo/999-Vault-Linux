@@ -350,6 +350,10 @@ export class LyricSyncService {
   private batchMode: LyricSyncMode = 'balanced';
   private batchForce = false;
   private batchIdleSec: 0 | 90 | 300 = 90;
+  private batchEngineId: AlignmentEngineId | undefined = undefined;
+  private batchLanguage: HybridLanguagePref | undefined = undefined;
+  private batchPreferRawVocals: boolean | undefined = undefined;
+  private batchAllowDowngradeToFullMix: boolean | undefined = undefined;
   private batchProgressListeners = new Set<(ev: WordSyncProgressEvent) => void>();
   private batchPathsOverride?: WordSyncPaths;
   private batchResolveOverride?: (trackId: string) => Promise<ResolvedTrackInput | null>;
@@ -857,6 +861,22 @@ export class LyricSyncService {
 
     const cachedByTrack = new Map<string, AlignmentAudioSource>();
     const wave9ByTrack = new Map<string, boolean>();
+    const mmsSourceByTrack = new Map<string, AlignmentAudioSource>();
+    const mmsWave9ByTrack = new Map<string, boolean>();
+    const hybSourceByTrack = new Map<string, AlignmentAudioSource>();
+    const hybWave9ByTrack = new Map<string, boolean>();
+
+    const preferBetterSource = (
+      map: Map<string, AlignmentAudioSource>,
+      trackId: string,
+      src: AlignmentAudioSource
+    ) => {
+      const prev = map.get(trackId);
+      if (!prev || src === 'raw_vocals' || (prev === 'unknown' && src === 'full_mix')) {
+        map.set(trackId, src);
+      }
+    };
+
     try {
       const files = await fsp.readdir(paths.cacheDir);
       for (const name of files) {
@@ -880,23 +900,25 @@ export class LyricSyncService {
           }
           if (filterSet && !filterSet.has(parsed.trackId)) continue;
           const isHybridFile = name.endsWith('.whisper_v3_hybrid.json');
-          if (isHybridFile) {
-            // Track Wave 9 coverage across hybrid caches without double-counting provenance totals
-            const isW9 = parsed.pipelineVersion === PIPELINE_VERSION_WAVE9;
-            if (isW9 || !wave9ByTrack.has(parsed.trackId)) {
-              wave9ByTrack.set(parsed.trackId, isW9);
-            }
-            continue;
-          }
           const src = resolveAlignmentAudioSource(parsed as LyricSyncCacheEntry);
-          const prev = cachedByTrack.get(parsed.trackId);
-          // Prefer reporting the highest-quality cached source if multiple hash entries exist
-          if (!prev || src === 'raw_vocals' || (prev === 'unknown' && src === 'full_mix')) {
-            cachedByTrack.set(parsed.trackId, src);
-          }
           const isW9 = parsed.pipelineVersion === PIPELINE_VERSION_WAVE9;
+
+          // Update unified overall maps so totalCached === raw + full_mix + unknown
+          preferBetterSource(cachedByTrack, parsed.trackId, src);
           if (isW9 || !wave9ByTrack.has(parsed.trackId)) {
             wave9ByTrack.set(parsed.trackId, isW9);
+          }
+
+          if (isHybridFile) {
+            preferBetterSource(hybSourceByTrack, parsed.trackId, src);
+            if (isW9 || !hybWave9ByTrack.has(parsed.trackId)) {
+              hybWave9ByTrack.set(parsed.trackId, isW9);
+            }
+          } else {
+            preferBetterSource(mmsSourceByTrack, parsed.trackId, src);
+            if (isW9 || !mmsWave9ByTrack.has(parsed.trackId)) {
+              mmsWave9ByTrack.set(parsed.trackId, isW9);
+            }
           }
         } catch {
           // ignore unreadable/corrupt single entry
@@ -923,6 +945,29 @@ export class LyricSyncService {
     const upgradeableUnknownIds: string[] = [];
     const outdatedWave9Ids: string[] = [];
     const byTrack: Record<string, TrackProvenanceInfo> = {};
+
+    const mmsBreakdown = {
+      totalCached: 0,
+      rawVocalsCount: 0,
+      fullMixCount: 0,
+      unknownCount: 0,
+      wave9UpToDateCount: 0,
+      wave9OutdatedCount: 0,
+      outdatedWave9Ids: [] as string[],
+      upgradeableFullMixIds: [] as string[],
+      upgradeableUnknownIds: [] as string[],
+    };
+    const hybBreakdown = {
+      totalCached: 0,
+      rawVocalsCount: 0,
+      fullMixCount: 0,
+      unknownCount: 0,
+      wave9UpToDateCount: 0,
+      wave9OutdatedCount: 0,
+      outdatedWave9Ids: [] as string[],
+      upgradeableFullMixIds: [] as string[],
+      upgradeableUnknownIds: [] as string[],
+    };
 
     const idsToInspect = new Set<string>([
       ...cachedByTrack.keys(),
@@ -966,6 +1011,43 @@ export class LyricSyncService {
         upgradeableUnknownIds.push(trackId);
       }
 
+      // Per-engine breakdown accounting
+      const mmsSrc = mmsSourceByTrack.get(trackId);
+      if (mmsSrc) {
+        mmsBreakdown.totalCached += 1;
+        if (mmsSrc === 'raw_vocals') mmsBreakdown.rawVocalsCount += 1;
+        else if (mmsSrc === 'full_mix') {
+          mmsBreakdown.fullMixCount += 1;
+          if (hasRawVocalStem) mmsBreakdown.upgradeableFullMixIds.push(trackId);
+        } else {
+          mmsBreakdown.unknownCount += 1;
+          if (hasRawVocalStem) mmsBreakdown.upgradeableUnknownIds.push(trackId);
+        }
+        if (mmsWave9ByTrack.get(trackId)) mmsBreakdown.wave9UpToDateCount += 1;
+        else {
+          mmsBreakdown.wave9OutdatedCount += 1;
+          mmsBreakdown.outdatedWave9Ids.push(trackId);
+        }
+      }
+
+      const hybSrc = hybSourceByTrack.get(trackId);
+      if (hybSrc) {
+        hybBreakdown.totalCached += 1;
+        if (hybSrc === 'raw_vocals') hybBreakdown.rawVocalsCount += 1;
+        else if (hybSrc === 'full_mix') {
+          hybBreakdown.fullMixCount += 1;
+          if (hasRawVocalStem) hybBreakdown.upgradeableFullMixIds.push(trackId);
+        } else {
+          hybBreakdown.unknownCount += 1;
+          if (hasRawVocalStem) hybBreakdown.upgradeableUnknownIds.push(trackId);
+        }
+        if (hybWave9ByTrack.get(trackId)) hybBreakdown.wave9UpToDateCount += 1;
+        else {
+          hybBreakdown.wave9OutdatedCount += 1;
+          hybBreakdown.outdatedWave9Ids.push(trackId);
+        }
+      }
+
       byTrack[trackId] = {
         trackId,
         cachedSource,
@@ -985,6 +1067,10 @@ export class LyricSyncService {
       wave9UpToDateCount,
       wave9OutdatedCount,
       outdatedWave9Ids,
+      perEngine: {
+        mms_300m: mmsBreakdown,
+        whisper_v3_hybrid: hybBreakdown,
+      },
       byTrack,
     };
   }
@@ -1144,6 +1230,10 @@ export class LyricSyncService {
     this.batchMode = req.mode ?? 'balanced';
     this.batchForce = Boolean(req.force);
     this.batchIdleSec = req.idleVramUnloadSec ?? 90;
+    this.batchEngineId = req.engineId;
+    this.batchLanguage = req.language;
+    this.batchPreferRawVocals = req.preferRawVocals;
+    this.batchAllowDowngradeToFullMix = req.allowDowngradeToFullMix;
     this.batchPathsOverride = opts?.pathsOverride;
     this.batchResolveOverride = opts?.resolveTrackOverride;
 
@@ -1157,11 +1247,13 @@ export class LyricSyncService {
           title: titleById.get(id) ?? id,
           status: 'pending',
           percent: 0,
+          ...(req.engineId ? { engineId: req.engineId } : {}),
         });
         added += 1;
       }
       this.batchState.total = this.batchState.items.length;
       if (req.label) this.batchState.label = req.label;
+      if (req.engineId) this.batchState.engineId = req.engineId;
       this.emitBatchProgress();
     } else {
       const items: BatchAlignmentItem[] = uniqueIds.map((id) => ({
@@ -1169,6 +1261,7 @@ export class LyricSyncService {
         title: titleById.get(id) ?? id,
         status: 'pending',
         percent: 0,
+        ...(req.engineId ? { engineId: req.engineId } : {}),
       }));
       added = items.length;
       this.batchCancelRequested = false;
@@ -1177,8 +1270,11 @@ export class LyricSyncService {
         pausedForGpu: false,
         gpuOwner: null,
         label: req.label || `Queue (${items.length} tracks)`,
+        ...(req.engineId ? { engineId: req.engineId } : {}),
         total: items.length,
         completed: 0,
+        updated: 0,
+        skipped: 0,
         skippedCached: 0,
         failed: 0,
         currentTrackId: null,
@@ -1263,6 +1359,7 @@ export class LyricSyncService {
             quickLrcHash = computeBaseLrcHash(parsed.lines);
           }
           const cached = await this.getCached(item.trackId, quickLrcHash, paths, {
+            engineId: item.engineId ?? this.batchEngineId,
             modelId,
             mode: this.batchMode,
           });
@@ -1312,16 +1409,26 @@ export class LyricSyncService {
         this.batchState.currentTrackTitle = item.title;
         this.emitBatchProgress();
 
+        const effectiveBatchEngine = item.engineId ?? this.batchEngineId;
         const res = await this.alignTrack(
           {
             trackId: item.trackId,
+            ...(effectiveBatchEngine ? { engineId: effectiveBatchEngine } : {}),
+            ...(this.batchLanguage ? { language: this.batchLanguage } : {}),
             mode: this.batchMode,
             force: this.batchForce,
+            ...(typeof this.batchPreferRawVocals === 'boolean'
+              ? { preferRawVocals: this.batchPreferRawVocals }
+              : {}),
+            ...(typeof this.batchAllowDowngradeToFullMix === 'boolean'
+              ? { allowDowngradeToFullMix: this.batchAllowDowngradeToFullMix }
+              : {}),
             idleVramUnloadSec: this.batchIdleSec,
             _suppressIdleUnload: true,
             onProgress: (ev) => {
               if (ev.trackId === item.trackId && ev.kind === 'align') {
                 item.percent = Math.max(0, Math.min(100, Math.round(ev.percent)));
+                if (ev.stageLabel) item.stageLabel = ev.stageLabel;
                 if (ev.audioSource) item.audioSource = ev.audioSource;
                 if (ev.status === 'queued') {
                   this.batchState.pausedForGpu = true;
@@ -1360,8 +1467,10 @@ export class LyricSyncService {
         if (res.ok && res.entry) {
           item.status = res.fromCache ? 'cached' : 'done';
           item.percent = 100;
+          item.stageLabel = res.fromCache ? 'Cached' : 'Saved';
           item.audioSource = res.entry.audioSource;
           if (res.fromCache) this.batchState.skippedCached += 1;
+          else this.batchState.updated = (this.batchState.updated ?? 0) + 1;
           this.batchState.completed += 1;
         } else if (res.cancelled) {
           // If an interactive user click preempted this batch item while batch isn't cancelled,
@@ -1378,11 +1487,15 @@ export class LyricSyncService {
           }
           item.status = 'cancelled';
         } else if (
-          res.error &&
-          (res.error.includes('No lyrics') || res.error.includes('must be line-synced'))
+          res.downgradeBlocked ||
+          (res.error &&
+            (res.error.includes('No lyrics') || res.error.includes('must be line-synced')))
         ) {
           item.status = 'skipped';
-          item.error = res.error;
+          item.error = res.downgradeBlocked
+            ? 'Blocked silent raw_vocals → full_mix downgrade (no ready vocal stem).'
+            : res.error;
+          this.batchState.skipped = (this.batchState.skipped ?? 0) + 1;
           this.batchState.completed += 1;
         } else {
           item.status = 'error';
@@ -1404,9 +1517,13 @@ export class LyricSyncService {
       this.batchState.currentTrackTitle = null;
       this.batchState.finishedAt = Date.now();
       this.emitBatchProgress();
-      // Respect idleVramUnloadSec after the entire batch completes (never between tracks)
+      // Immediately reclaim VRAM/RAM if batch ran whisper_v3_hybrid; keep mms_300m warm per idleVramUnloadSec
       if (!this.activeRequestId) {
-        this.scheduleIdleUnload(this.batchIdleSec);
+        if (this.batchEngineId === 'whisper_v3_hybrid') {
+          this.unloadWorker();
+        } else {
+          this.scheduleIdleUnload(this.batchIdleSec);
+        }
       }
       this.batchRunnerPromise = null;
     }

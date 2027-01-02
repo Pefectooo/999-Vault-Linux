@@ -954,30 +954,36 @@ def run_hybrid_align_request(
                             window_start_ms=int(chunk["startMs"]),
                             window_end_ms=int(chunk["endMs"]),
                         )
-                        if p_sanity["ok"] and probe["alignmentStage"] not in ("fallback_linear", "energy_syllable_fallback"):
+                        has_mixed_adlib = any("(" in w or "[" in w for w in disp) and not is_adlib_line(disp)
+                        if (
+                            p_sanity["ok"]
+                            and probe["alignmentStage"] not in ("fallback_linear", "energy_syllable_fallback")
+                            and not (has_mixed_adlib and probe["alignmentStage"] == "whisper_dtw")
+                        ):
                             continue
 
                         # Step 1: Expanded-window CTC retry (±1.6s)
                         exp_s = max(0, lrc_s - 1600)
                         exp_e = min(total_duration_ms, max(lrc_e, lrc_s + 1500) + 1600)
-                        r_out, ctc_fp16 = _run_ctc_window(
-                            ctc_model, vocab_spec, vocab_chars, [ln], exp_s, exp_e, ctc_fp16_flag=ctc_fp16
-                        )
-                        if lidx in r_out:
-                            r_cand = merge_stage1_and_stage2_line(
-                                lidx, lrc_s, lrc_e, s1_words_by_line.get(lidx, []), r_out[lidx],
-                                language=language, is_raw_vocals=is_raw_vocals, display_words=disp,
-                                window_start_ms=exp_s, window_end_ms=exp_e, text=str(ln.get("text", "")),
+                        if not (p_sanity["ok"] and probe["alignmentStage"] == "whisper_dtw"):
+                            r_out, ctc_fp16 = _run_ctc_window(
+                                ctc_model, vocab_spec, vocab_chars, [ln], exp_s, exp_e, ctc_fp16_flag=ctc_fp16
                             )
-                            r_san = audit_line_sanity(r_cand, window_start_ms=exp_s, window_end_ms=exp_e)
-                            if r_san["ok"] and r_san["score"] > p_sanity["score"]:
-                                s2_words_by_line[lidx] = r_out[lidx]
-                                s2_stage_by_line[lidx] = "ctc_expanded_retry"
-                                s2_reason_by_line[lidx] = f"expanded_retry:{'_'.join(p_sanity['flags'])}"
-                                continue
+                            if lidx in r_out:
+                                r_cand = merge_stage1_and_stage2_line(
+                                    lidx, lrc_s, lrc_e, s1_words_by_line.get(lidx, []), r_out[lidx],
+                                    language=language, is_raw_vocals=is_raw_vocals, display_words=disp,
+                                    window_start_ms=exp_s, window_end_ms=exp_e, text=str(ln.get("text", "")),
+                                )
+                                r_san = audit_line_sanity(r_cand, window_start_ms=exp_s, window_end_ms=exp_e)
+                                if r_san["ok"] and r_san["score"] > p_sanity["score"]:
+                                    s2_words_by_line[lidx] = r_out[lidx]
+                                    s2_stage_by_line[lidx] = "ctc_expanded_retry"
+                                    s2_reason_by_line[lidx] = f"expanded_retry:{'_'.join(p_sanity['flags'])}"
+                                    continue
 
                         # Step 2: Core-only CTC retry stripping parenthetical ad-libs
-                        if any("(" in w or "[" in w for w in disp) and not is_adlib_line(disp):
+                        if has_mixed_adlib:
                             c_out, ctc_fp16 = _run_ctc_window(
                                 ctc_model, vocab_spec, vocab_chars, [ln], exp_s, exp_e,
                                 core_only=True, ctc_fp16_flag=ctc_fp16
@@ -989,7 +995,12 @@ def run_hybrid_align_request(
                                     window_start_ms=exp_s, window_end_ms=exp_e, text=str(ln.get("text", "")),
                                 )
                                 c_san = audit_line_sanity(c_cand, window_start_ms=exp_s, window_end_ms=exp_e)
-                                if c_san["ok"] and c_san["score"] >= p_sanity["score"]:
+                                accepts_core = (
+                                    c_san["ok"] and c_san["score"] > p_sanity["score"]
+                                    if probe["alignmentStage"] == "whisper_dtw" and p_sanity["ok"]
+                                    else c_san["ok"] and c_san["score"] >= p_sanity["score"]
+                                )
+                                if accepts_core:
                                     s2_words_by_line[lidx] = c_out[lidx]
                                     s2_stage_by_line[lidx] = "ctc_core_only"
                                     s2_reason_by_line[lidx] = f"core_only_adlib_retry:{'_'.join(p_sanity['flags'])}"

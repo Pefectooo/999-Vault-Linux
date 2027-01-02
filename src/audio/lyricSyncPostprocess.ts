@@ -14,6 +14,7 @@ import type {
   AlignedLineWarning,
   AlignedWord,
   AlignmentStage,
+  LineWarningFlag,
   LyricAudioSource,
 } from './lyricSyncTypes.js';
 
@@ -579,11 +580,20 @@ export function postprocessAlignedWindow(
     const preservedSource =
       rawLine.lineSource === 'aligned_whisper' ? 'aligned_whisper' : 'aligned';
     const stageTag = rawLine.alignmentStage;
+    const finalEndMs = Math.max(speechEndMs, lastAnyEnd);
+    const outWords = words.map((w, idx) => {
+      const rw = rawByIdx.get(idx);
+      return typeof rw?.whisperProb === 'number'
+        ? { ...w, whisperProb: rw.whisperProb }
+        : w;
+    });
+    const warningFlags = computeLineWarningFlags(alignedStartMs, finalEndMs, outWords);
+
     out.push({
       lineIndex: base.index,
       lrcStartMs: Math.round(base.startMs),
       startMs: alignedStartMs,
-      endMs: Math.max(speechEndMs, lastAnyEnd),
+      endMs: finalEndMs,
       speechEndMs: Math.max(alignedStartMs, speechEndMs),
       confidence: roundedConf,
       source: preservedSource,
@@ -591,17 +601,33 @@ export function postprocessAlignedWindow(
       ...(rawLine.repairReason ? { repairReason: rawLine.repairReason } : {}),
       ...(rawLine.dspRefined ? { dspRefined: true } : {}),
       ...(rawLine.dspProfile ? { dspProfile: rawLine.dspProfile } : {}),
-      words: words.map((w, idx) => {
-        const rw = rawByIdx.get(idx);
-        return typeof rw?.whisperProb === 'number'
-          ? { ...w, whisperProb: rw.whisperProb }
-          : w;
-      }),
+      words: outWords,
       ...(hasAdlibTail ? { warning: 'adlib_tail' as const } : {}),
+      ...(warningFlags.length > 0 ? { warningFlags } : {}),
     });
   }
 
   return out;
+}
+
+export function computeLineWarningFlags(
+  startMs: number,
+  endMs: number,
+  words: ReadonlyArray<{ startMs: number; endMs: number; isPunctuation?: boolean }>
+): LineWarningFlag[] {
+  const flags: LineWarningFlag[] = [];
+  if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs - startMs > 8000) {
+    flags.push('stretched_line');
+  }
+  const spoken = words.filter((w) => !w.isPunctuation && Number.isFinite(w.startMs) && Number.isFinite(w.endMs));
+  for (let i = 1; i < spoken.length; i++) {
+    const gap = spoken[i]!.startMs - spoken[i - 1]!.endMs;
+    if (gap > 1500) {
+      flags.push('large_word_gap');
+      break;
+    }
+  }
+  return flags;
 }
 
 export interface ResolveActiveWordTimingOptions {

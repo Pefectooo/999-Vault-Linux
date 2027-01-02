@@ -197,6 +197,8 @@
 - `src/utils/queueHelpers.ts` — `moveQueueItemInArray`, `moveQueueItemToNext`, `shuffleRemainingQueueIds`, `buildSmartShuffledQueueIds`, `restoreUnshuffledQueueIds`, `promoteAutoMixNextInQueue`, `pickAutoRefillTrackIds`, `buildAuthoritativeUpNext`; deterministic queue manipulation, materialized shuffle, Auto-Mix lookahead, and auto-refill.
 - `src/utils/smartShuffle.ts` — `pickSmartShuffleIndex`; 50-track anti-repeat & Rare Gems weighted shuffle selector.
 - `src/utils/playlistSort.ts` — `sortPlaylistEntries`, `sortPlaylistTracks`; per-playlist sorting helpers.
+- `src/utils/playlistDedup.ts` — `findPlaylistDuplicates`, `selectDuplicateIndicesToRemove`, `trackQualityScore`; exact/potential duplicate detection preserving `[Session Edit]`/`(Stem)`/`(v2)`/`(Demo)`/`(Slowed)` and quality-aware keep selection.
+- `src/utils/trackerDateSort.ts` — `parseTrackerDateEntry`, `compareTrackerLeakDate`, `compareTrackerDateField`, `formatTrackerReleaseOrLeakLabel`; deterministic ISO/human/range/fuzzy date parser and leak-tier sorting.
 - `src/utils/sessionResume.ts` — `sanitizeSessionSnapshot`; validates startup resume snapshot (track, timestamp, queue, shuffle/repeat).
 - `src/utils/playTracker.ts` — `PlaySessionTracker`; anti-cheat verified play counter requiring `>= 70%` genuine continuous playback time.
 
@@ -250,7 +252,8 @@
   - `src/components/TrackCover.tsx` — `TrackCover`; resilient cover art image loader with candidate fallbacks.
   - `src/components/MiniRowWaveform.tsx` — `MiniRowWaveform`; inline compact waveform preview strip.
   - `src/components/VaultMapView.tsx` — `VaultMapView`; interactive pan/zoom SVG Era & Producer Constellation (`Constellation | Grid` toggle, 4 status lenses, non-passive wheel zoom lock, direct Play Era/Producer & Play Unheard).
-  - `src/components/TrackerView.tsx` — `TrackerView`; chronological `juicewrld.io` catalog & timeline matched against local tracks with status/credit/date filters.
+  - `src/components/TrackerView.tsx` — `TrackerView`; chronological `juicewrld.io` catalog & timeline matched against local tracks with status/credit/date filters and deterministic `trackerDateSort` leak sorting.
+  - `src/components/PlaylistDuplicatesModal.tsx` — `PlaylistDuplicatesModal`; Exact/Potential duplicate review modal with quality-aware quick-select and 1-click Undo removal.
   - `src/components/SnippetsVault.tsx` — `SnippetsVault`; unsurfaced & custom audio snippets vault.
   - `src/components/SnippetPlayer.tsx` — `SnippetPlayer`; inline snippet audio preview player.
   - `src/components/GamesView.tsx` — `GamesView`; hub switching between 999 Vaultle (4 modes), Vault Arena (3 modes), and Weekly Bingo.

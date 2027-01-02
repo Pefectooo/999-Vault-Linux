@@ -101,6 +101,8 @@ export interface AlignedWord {
   source?: string;
 }
 
+export type LineWarningFlag = 'stretched_line' | 'large_word_gap';
+
 export interface AlignedLine {
   lineIndex: number;
   lrcStartMs: number;
@@ -111,6 +113,7 @@ export interface AlignedLine {
   source: AlignedLineSource;
   words: AlignedWord[];
   warning?: AlignedLineWarning;
+  warningFlags?: LineWarningFlag[];
   rawStartMs?: number;
   rawEndMs?: number;
   timingFlags?: TimingAnomalyFlag[];
@@ -324,6 +327,8 @@ export interface BatchAlignmentItem {
   title: string;
   status: BatchAlignmentItemStatus;
   percent: number;
+  engineId?: AlignmentEngineId;
+  stageLabel?: string;
   error?: string | null;
   audioSource?: LyricAudioSource;
 }
@@ -333,8 +338,11 @@ export interface BatchAlignmentState {
   pausedForGpu: boolean;
   gpuOwner: WordSyncGpuLockOwner | null;
   label: string;
+  engineId?: AlignmentEngineId;
   total: number;
   completed: number;
+  updated?: number;
+  skipped?: number;
   skippedCached: number;
   failed: number;
   currentTrackId: string | null;
@@ -351,6 +359,8 @@ export const EMPTY_BATCH_ALIGNMENT_STATE: BatchAlignmentState = {
   label: '',
   total: 0,
   completed: 0,
+  updated: 0,
+  skipped: 0,
   skippedCached: 0,
   failed: 0,
   currentTrackId: null,
@@ -809,6 +819,18 @@ export interface TrackProvenanceInfo {
   canUpgradeToRawVocals: boolean;
 }
 
+export interface EngineProvenanceBreakdown {
+  totalCached: number;
+  rawVocalsCount: number;
+  fullMixCount: number;
+  unknownCount: number;
+  wave9UpToDateCount: number;
+  wave9OutdatedCount: number;
+  outdatedWave9Ids: string[];
+  upgradeableFullMixIds: string[];
+  upgradeableUnknownIds: string[];
+}
+
 export interface WordSyncProvenanceSummary {
   totalCached: number;
   rawVocalsCount: number;
@@ -819,6 +841,10 @@ export interface WordSyncProvenanceSummary {
   wave9UpToDateCount?: number;
   wave9OutdatedCount?: number;
   outdatedWave9Ids?: string[];
+  perEngine?: {
+    mms_300m: EngineProvenanceBreakdown;
+    whisper_v3_hybrid: EngineProvenanceBreakdown;
+  };
   byTrack: Record<string, TrackProvenanceInfo>;
 }
 
@@ -867,6 +893,7 @@ export interface KaraokeSyncDisplayInput {
         | 'fallbackLineCount'
         | 'alignmentEngine'
         | 'stageCounts'
+        | 'pipelineVersion'
       >
     >) | null;
   trackState?: TrackAlignmentState | null;
@@ -958,7 +985,10 @@ export function resolveKaraokeSyncDisplayStatus(
     const sourceLabel = formatAlignmentSourceLabel(provSource);
     const sourceTone: 'raw' | 'mix' | 'unknown' =
       provSource === 'raw_vocals' ? 'raw' : provSource === 'full_mix' ? 'mix' : 'unknown';
-    const detail = `${engineLabel} • ${modeLabel} • ${sourceLabel}`;
+    const detail =
+      engineId === 'whisper_v3_hybrid'
+        ? `${engineLabel} · ${cacheEntry?.pipelineVersion === PIPELINE_VERSION_WAVE9 ? 'Wave 9' : 'Pre-W9'} · ${sourceLabel}`
+        : `${engineLabel} • ${modeLabel} • ${sourceLabel}`;
     const isCached = aiFromCache || trackState?.status === 'cached';
     const isStillStreaming = trackState?.status === 'aligning';
     const confParts: string[] = [];

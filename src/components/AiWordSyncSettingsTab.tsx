@@ -90,6 +90,9 @@ export const AiWordSyncSettingsTab: React.FC = () => {
   const setupProgress = useLyricSyncStore((s) => s.setupProgress);
   const setupLogs = useLyricSyncStore((s) => s.setupLogs);
   const batchState = useLyricSyncStore((s) => s.batchState);
+  const activeDualRun = useLyricSyncStore((s) => s.activeDualRun);
+  const alignProgressByTrack = useLyricSyncStore((s) => s.alignProgressByTrack);
+  const cancelAlign = useLyricSyncStore((s) => s.cancelAlign);
 
   const refreshEnvironment = useLyricSyncStore((s) => s.refreshEnvironment);
   const refreshEngineAvailability = useLyricSyncStore((s) => s.refreshEngineAvailability);
@@ -121,16 +124,33 @@ export const AiWordSyncSettingsTab: React.FC = () => {
   const pushToast = useUIStore((s) => s.pushToast);
 
   const [logsOpen, setLogsOpen] = useState(false);
+  const [batchIssuesOpen, setBatchIssuesOpen] = useState(false);
   const [batchSource, setBatchSource] = useState<string>('queue');
   const [batchForce, setBatchForce] = useState(false);
   const [includeUnknownUpgrade, setIncludeUnknownUpgrade] = useState(false);
   const [forceOverwriteWave9, setForceOverwriteWave9] = useState(false);
   const [runningBoth, setRunningBoth] = useState(false);
   const [resyncingCurrent, setResyncingCurrent] = useState(false);
+  const [resyncStartedAt, setResyncStartedAt] = useState<number | null>(null);
+  const [nowTs, setNowTs] = useState(() => Date.now());
   const [clearCurrentOpen, setClearCurrentOpen] = useState(false);
   const [clearCurrentScopeMode, setClearCurrentScopeMode] = useState<'active' | 'all'>('active');
   const [clearingCurrent, setClearingCurrent] = useState(false);
   const [downloadingHybrid, setDownloadingHybrid] = useState(false);
+
+  useEffect(() => {
+    if (!runningBoth && !resyncingCurrent && !batchState.active) return;
+    const t = window.setInterval(() => setNowTs(Date.now()), 500);
+    return () => window.clearInterval(t);
+  }, [runningBoth, resyncingCurrent, batchState.active]);
+
+  const formatElapsed = (startedAt?: number | null): string => {
+    if (!startedAt) return '0s';
+    const sec = Math.max(0, Math.floor((nowTs - startedAt) / 1000));
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return m > 0 ? `${m}m ${s}s` : `${s}s`;
+  };
 
   const currentTrack = useMemo(
     () => (currentTrackId ? tracks.find((t) => t.id === currentTrackId) ?? null : null),
@@ -140,7 +160,12 @@ export const AiWordSyncSettingsTab: React.FC = () => {
   const currentActiveEngine: AlignmentEngineId = currentTrackId
     ? preferredEngineByTrack[currentTrackId] ?? settings.defaultAlignmentEngine
     : settings.defaultAlignmentEngine;
+  const currentAlignProgress = currentTrackId ? alignProgressByTrack[currentTrackId] : undefined;
   const hybridCap = engineAvailability?.whisper_v3_hybrid ?? null;
+
+  const wave9TargetEngine: AlignmentEngineId = hybridCap?.ready
+    ? 'whisper_v3_hybrid'
+    : settings.defaultAlignmentEngine;
 
   const upgradeCandidateIds = useMemo(() => {
     const fm = provenanceSummary?.upgradeableFullMixIds ?? [];
@@ -149,10 +174,19 @@ export const AiWordSyncSettingsTab: React.FC = () => {
   }, [provenanceSummary, includeUnknownUpgrade]);
 
   const wave9UpgradeCandidateIds = useMemo(() => {
+    const engBucket = provenanceSummary?.perEngine?.[wave9TargetEngine];
+    if (engBucket) {
+      return Array.from(new Set([...engBucket.outdatedWave9Ids, ...engBucket.upgradeableFullMixIds]));
+    }
     const outdated = provenanceSummary?.outdatedWave9Ids ?? [];
     const fm = provenanceSummary?.upgradeableFullMixIds ?? [];
     return Array.from(new Set([...outdated, ...fm]));
-  }, [provenanceSummary]);
+  }, [provenanceSummary, wave9TargetEngine]);
+
+  const wave9TargetIds = useMemo(() => {
+    if (!forceOverwriteWave9) return wave9UpgradeCandidateIds;
+    return queueIds.length > 0 ? queueIds : wave9UpgradeCandidateIds;
+  }, [forceOverwriteWave9, queueIds, wave9UpgradeCandidateIds]);
 
   const selectedBatchTarget = useMemo(() => {
     if (batchSource === 'queue') {
@@ -246,6 +280,7 @@ export const AiWordSyncSettingsTab: React.FC = () => {
       }
     } finally {
       setResyncingCurrent(false);
+      setResyncStartedAt(null);
     }
   };
 
@@ -793,66 +828,92 @@ export const AiWordSyncSettingsTab: React.FC = () => {
         </div>
 
         {/* Wave 9 Pipeline Upgrade Summary */}
-        <div className="pt-3 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-1">
-            <div className="text-[11px] font-mono text-white/80">
-              Wave 9: <strong className="text-emerald-300">{provenanceSummary?.wave9UpToDateCount ?? 0}</strong>{' '}
-              <span className="text-white/35">|</span> Pre-Wave 9:{' '}
-              <strong className="text-amber-300">{provenanceSummary?.wave9OutdatedCount ?? 0}</strong>
+        <div className="pt-3 border-t border-white/[0.08] space-y-2.5">
+          {provenanceSummary?.perEngine && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[10.5px] font-mono">
+              <div className="rounded-lg bg-black/25 border border-white/[0.07] px-3 py-2 text-white/75">
+                <span className="text-white/95 font-semibold">MMS-300M:</span>{' '}
+                {provenanceSummary.perEngine.mms_300m.totalCached} cached ·{' '}
+                <span className="text-emerald-300">{provenanceSummary.perEngine.mms_300m.rawVocalsCount} raw</span> ·{' '}
+                <span className="text-sky-300">{provenanceSummary.perEngine.mms_300m.fullMixCount} mix</span> ·{' '}
+                <span className="text-amber-200">{provenanceSummary.perEngine.mms_300m.unknownCount} ?</span>
+              </div>
+              <div className="rounded-lg bg-black/25 border border-white/[0.07] px-3 py-2 text-white/75">
+                <span className="text-white/95 font-semibold">Hybrid:</span>{' '}
+                {provenanceSummary.perEngine.whisper_v3_hybrid.totalCached} cached ·{' '}
+                <span className="text-emerald-300">{provenanceSummary.perEngine.whisper_v3_hybrid.wave9UpToDateCount} W9</span> ·{' '}
+                <span className="text-amber-300">{provenanceSummary.perEngine.whisper_v3_hybrid.wave9OutdatedCount} Pre-W9</span>
+              </div>
             </div>
-            <label className="inline-flex items-center gap-2 text-[11px] text-white/65 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={forceOverwriteWave9}
-                onChange={(e) => setForceOverwriteWave9(e.target.checked)}
-                className="accent-[var(--accent)]"
-              />
-              <span>Force overwrite existing Wave 9 caches</span>
-            </label>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="text-[11px] font-mono text-white/80">
+                Target: <strong className="text-violet-200">{formatAlignmentEngineLabel(wave9TargetEngine)}</strong>{' '}
+                <span className="text-white/35">·</span> Wave 9:{' '}
+                <strong className="text-emerald-300">
+                  {provenanceSummary?.perEngine?.[wave9TargetEngine]?.wave9UpToDateCount ??
+                    provenanceSummary?.wave9UpToDateCount ??
+                    0}
+                </strong>{' '}
+                <span className="text-white/35">|</span> Pre-Wave 9:{' '}
+                <strong className="text-amber-300">
+                  {provenanceSummary?.perEngine?.[wave9TargetEngine]?.wave9OutdatedCount ??
+                    provenanceSummary?.wave9OutdatedCount ??
+                    0}
+                </strong>
+              </div>
+              <label className="inline-flex items-center gap-2 text-[11px] text-white/65 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={forceOverwriteWave9}
+                  onChange={(e) => setForceOverwriteWave9(e.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                <span>
+                  Force overwrite current queue ({queueIds.length}) with {formatAlignmentEngineLabel(wave9TargetEngine)}
+                </span>
+              </label>
+            </div>
+            <button
+              type="button"
+              disabled={busy || !env?.ready || wave9TargetIds.length === 0}
+              onClick={async () => {
+                if (wave9TargetIds.length === 0) {
+                  pushToast('Upgrade Outdated', 'No outdated tracks found to upgrade.', 'info');
+                  return;
+                }
+                const res = await enqueueBatchAlignment(wave9TargetIds, {
+                  engineId: wave9TargetEngine,
+                  language: settings.hybridLanguage,
+                  force: true,
+                  preferRawVocals: true,
+                  allowDowngradeToFullMix: false,
+                  label: forceOverwriteWave9
+                    ? `Force ${formatAlignmentEngineLabel(wave9TargetEngine)} W9 (${wave9TargetIds.length})`
+                    : `Upgrade to Wave 9 (${formatAlignmentEngineLabel(wave9TargetEngine)}, ${wave9TargetIds.length})`,
+                });
+                if (res.ok) {
+                  pushToast(
+                    'Wave 9 Upgrade Queued',
+                    `${res.enqueued} track${res.enqueued === 1 ? '' : 's'} queued on ${formatAlignmentEngineLabel(wave9TargetEngine)} through gpuLock.`,
+                    'success'
+                  );
+                } else {
+                  pushToast('Wave 9 Upgrade', res.error || 'Could not start Wave 9 upgrade queue.', 'error');
+                }
+              }}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/35 text-xs font-semibold text-violet-100 transition disabled:opacity-40 cursor-pointer"
+              title={`Queues ${wave9TargetIds.length} track(s) on ${formatAlignmentEngineLabel(wave9TargetEngine)}`}
+            >
+              <RefreshCw size={13} />
+              <span>
+                {forceOverwriteWave9
+                  ? `Force Re-sync ${formatAlignmentEngineLabel(wave9TargetEngine)} (${wave9TargetIds.length})`
+                  : `Upgrade Outdated to Wave 9 (${wave9TargetIds.length})`}
+              </span>
+            </button>
           </div>
-          <button
-            type="button"
-            disabled={
-              busy ||
-              !env?.ready ||
-              (!forceOverwriteWave9 && wave9UpgradeCandidateIds.length === 0) ||
-              (forceOverwriteWave9 && tracks.length === 0)
-            }
-            onClick={async () => {
-              const targetIds = forceOverwriteWave9
-                ? queueIds.length > 0
-                  ? queueIds
-                  : wave9UpgradeCandidateIds
-                : wave9UpgradeCandidateIds;
-              if (targetIds.length === 0) {
-                pushToast('Upgrade Outdated', 'No outdated tracks found to upgrade.', 'info');
-                return;
-              }
-              const res = await enqueueBatchAlignment(targetIds, {
-                force: true,
-                preferRawVocals: true,
-                allowDowngradeToFullMix: false,
-                label: forceOverwriteWave9
-                  ? `Force Wave 9 Re-sync (${targetIds.length})`
-                  : `Upgrade Outdated to Wave 9 (${targetIds.length})`,
-              });
-              if (res.ok) {
-                pushToast(
-                  'Wave 9 Upgrade Queued',
-                  `${res.enqueued} track${res.enqueued === 1 ? '' : 's'} queued sequentially through gpuLock.`,
-                  'success'
-                );
-              } else {
-                pushToast('Wave 9 Upgrade', res.error || 'Could not start Wave 9 upgrade queue.', 'error');
-              }
-            }}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/35 text-xs font-semibold text-violet-100 transition disabled:opacity-40 cursor-pointer"
-          >
-            <RefreshCw size={13} />
-            <span>
-              Upgrade Outdated to Wave 9 ({provenanceSummary?.outdatedWave9Ids?.length ?? 0})
-            </span>
-          </button>
         </div>
       </div>
 
@@ -969,14 +1030,32 @@ export const AiWordSyncSettingsTab: React.FC = () => {
                       ? `Aligning: ${batchState.currentTrackTitle}`
                       : batchState.label || 'Batch Alignment Finished'}
                 </span>
+                {batchState.engineId && (
+                  <span className="shrink-0 px-1.5 py-0.5 rounded bg-violet-500/15 border border-violet-400/25 text-violet-200 text-[9.5px] font-mono">
+                    {formatAlignmentEngineLabel(batchState.engineId)}
+                  </span>
+                )}
               </div>
-              <div className="flex items-center gap-2 shrink-0 font-mono text-[11px]">
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0 font-mono text-[11px]">
+                {batchState.active && batchState.startedAt && (
+                  <span className="text-white/50 text-[10px]">{formatElapsed(batchState.startedAt)}</span>
+                )}
                 <span className="text-white/85 font-semibold">
                   {batchState.completed} / {batchState.total}
                 </span>
-                {batchState.skippedCached > 0 && (
+                {(batchState.updated ?? 0) > 0 && (
                   <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px]">
+                    {batchState.updated} updated
+                  </span>
+                )}
+                {batchState.skippedCached > 0 && (
+                  <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 text-[10px]">
                     {batchState.skippedCached} cached
+                  </span>
+                )}
+                {(batchState.skipped ?? 0) > 0 && (
+                  <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[10px]">
+                    {batchState.skipped} skipped
                   </span>
                 )}
                 {batchState.failed > 0 && (
@@ -995,6 +1074,39 @@ export const AiWordSyncSettingsTab: React.FC = () => {
                 )}
               </div>
             </div>
+            {(() => {
+              const issues = batchState.items.filter((it) => it.status === 'error' || it.status === 'skipped');
+              if (issues.length === 0) return null;
+              return (
+                <div className="pt-1.5 border-t border-white/[0.06] space-y-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setBatchIssuesOpen((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[10.5px] font-mono text-amber-200/85 hover:text-amber-100 cursor-pointer"
+                  >
+                    {batchIssuesOpen ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+                    <span>{issues.length} skipped/failed item{issues.length === 1 ? '' : 's'}</span>
+                  </button>
+                  {batchIssuesOpen && (
+                    <div className="max-h-36 overflow-y-auto space-y-1 rounded-lg bg-black/35 p-2 text-[10.5px] font-mono">
+                      {issues.map((it) => (
+                        <div key={`${it.trackId}-${it.status}`} className="flex items-start justify-between gap-2">
+                          <span className="text-white/85 truncate">{it.title}</span>
+                          <span
+                            className={`shrink-0 max-w-[60%] truncate ${
+                              it.status === 'error' ? 'text-rose-300' : 'text-amber-200/80'
+                            }`}
+                            title={it.error || it.status}
+                          >
+                            {it.error || it.status}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             <div className="h-2 rounded-full bg-white/[0.08] overflow-hidden">
               <div
@@ -1135,11 +1247,27 @@ export const AiWordSyncSettingsTab: React.FC = () => {
                 type="button"
                 disabled={busy || downloadingHybrid || !hybridCap?.packagesReady}
                 onClick={() => void handleDownloadHybridModels()}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/35 text-violet-100 transition disabled:opacity-40 cursor-pointer"
-                title="Download Whisper large-v3 (~3.1 GB) + wav2vec2-large-960h-lv60-self (~1.26 GB)"
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold border transition disabled:opacity-40 cursor-pointer ${
+                  hybridCap?.modelsReady
+                    ? 'bg-white/[0.05] hover:bg-white/[0.1] border-white/[0.12] text-white/70'
+                    : 'bg-violet-500/20 hover:bg-violet-500/30 border-violet-400/35 text-violet-100'
+                }`}
+                title="Download or verify Whisper large-v3 (~3.1 GB) + wav2vec2-large-960h-lv60-self (~1.26 GB)"
               >
-                {downloadingHybrid ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
-                <span>{downloadingHybrid ? 'Downloading...' : 'Download Hybrid Models'}</span>
+                {downloadingHybrid ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : hybridCap?.modelsReady ? (
+                  <RefreshCw size={12} />
+                ) : (
+                  <Download size={12} />
+                )}
+                <span>
+                  {downloadingHybrid
+                    ? 'Downloading...'
+                    : hybridCap?.modelsReady
+                      ? 'Re-verify / Repair Weights'
+                      : 'Download Hybrid Models'}
+                </span>
               </button>
             </div>
           </div>
@@ -1264,6 +1392,62 @@ export const AiWordSyncSettingsTab: React.FC = () => {
               );
             })}
           </div>
+
+          {(runningBoth || resyncingCurrent || activeDualRun) && (
+            <div className="rounded-lg bg-violet-500/10 border border-violet-400/30 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Loader2 size={13} className="animate-spin text-violet-300 shrink-0" />
+                  <span className="font-semibold text-white truncate">
+                    {activeDualRun
+                      ? `Step ${activeDualRun.step}/${activeDualRun.totalSteps}: ${formatAlignmentEngineLabel(activeDualRun.engineId)}`
+                      : `Re-syncing: ${formatAlignmentEngineLabel(currentActiveEngine)}`}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 font-mono text-[10.5px] text-white/75 shrink-0">
+                  <span>
+                    {formatElapsed(activeDualRun?.startedAt ?? resyncStartedAt)}
+                  </span>
+                  <span className="text-violet-200 font-semibold">
+                    {Math.round(
+                      activeDualRun?.percent ?? currentAlignProgress?.percent ?? 0
+                    )}%
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void cancelAlign()}
+                    className="px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/30 text-rose-200 text-[10px] font-semibold cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+              <div className="text-[10.5px] font-mono text-white/65 truncate">
+                {activeDualRun?.stageLabel ||
+                  currentAlignProgress?.stageLabel ||
+                  'Starting alignment…'}
+                {typeof currentAlignProgress?.windowIndex === 'number' &&
+                  typeof currentAlignProgress?.totalWindows === 'number' &&
+                  currentAlignProgress.totalWindows > 0 && (
+                    <span className="text-white/45 ml-2">
+                      (window {currentAlignProgress.windowIndex + 1}/{currentAlignProgress.totalWindows})
+                    </span>
+                  )}
+              </div>
+              <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                <div
+                  className="h-full rounded-full transition-all duration-300"
+                  style={{
+                    width: `${Math.max(
+                      3,
+                      Math.min(100, Math.round(activeDualRun?.percent ?? currentAlignProgress?.percent ?? 3))
+                    )}%`,
+                    background: 'linear-gradient(90deg, var(--accent), #a78bfa)',
+                  }}
+                />
+              </div>
+            </div>
+          )}
 
           {clearCurrentOpen && currentTrack && (
             <div className="rounded-lg bg-rose-500/10 border border-rose-400/35 p-3 space-y-2.5">

@@ -259,9 +259,6 @@ export function pickAutoRefillTrackIds(
   if (candidates.length < count) {
     candidates = allTracks.filter((t) => !inQueue.has(t.id));
   }
-  if (candidates.length === 0) {
-    candidates = allTracks.filter((t) => t.id !== currentTrack?.id);
-  }
   if (candidates.length === 0) return [];
 
   const scored = candidates.map((cand) => {

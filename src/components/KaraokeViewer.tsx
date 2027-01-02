@@ -692,9 +692,10 @@ export const KaraokeViewer: React.FC = () => {
   // Idempotent first-load AI Word-Sync trigger (no stale closures, no missed first click)
   useEffect(() => {
     if (!karaokeOpen || !track || !baseLrcHash) return;
+    const isHybridEntry = aiCacheEntry?.alignmentEngine === 'whisper_v3_hybrid';
     const cacheMatches =
       aiCacheEntry?.lrcHash === baseLrcHash &&
-      aiCacheEntry.modelId === activeModelId &&
+      (isHybridEntry || aiCacheEntry.modelId === activeModelId) &&
       aiCacheEntry.mode === lyricSyncSettings.alignmentMode;
 
     if (effectiveSyncMode === 'ai') {
@@ -720,6 +721,7 @@ export const KaraokeViewer: React.FC = () => {
     lyricSyncSettings.alignmentMode,
     lyricSyncEnv?.ready,
     aiCacheEntry?.lrcHash,
+    aiCacheEntry?.alignmentEngine,
     aiCacheEntry?.modelId,
     aiCacheEntry?.mode,
     currentLyrics?.synced,
@@ -741,7 +743,11 @@ export const KaraokeViewer: React.FC = () => {
   const matchingAiCache = useMemo(() => {
     if (!aiCacheEntry) return null;
     if (baseLrcHash && aiCacheEntry.lrcHash !== baseLrcHash) return null;
-    if (aiCacheEntry.modelId !== activeModelId || aiCacheEntry.mode !== lyricSyncSettings.alignmentMode) {
+    const isHybridEntry = aiCacheEntry.alignmentEngine === 'whisper_v3_hybrid';
+    if (
+      (!isHybridEntry && aiCacheEntry.modelId !== activeModelId) ||
+      aiCacheEntry.mode !== lyricSyncSettings.alignmentMode
+    ) {
       return null;
     }
     return aiCacheEntry;
@@ -1619,7 +1625,7 @@ export const KaraokeViewer: React.FC = () => {
                       ? 'bg-violet-400 text-black'
                       : 'text-white/65 hover:text-white'
                   }`}
-                  title="Switch to local offline MMS-300M AI Word-Sync"
+                  title={`Switch to local offline ${activeDisplayedEngine === 'whisper_v3_hybrid' ? 'Whisper v3 Hybrid' : 'MMS-300M'} AI Word-Sync`}
                 >
                   <Wand2 size={10} />
                   <span>AI Word</span>
@@ -1675,7 +1681,14 @@ export const KaraokeViewer: React.FC = () => {
                 )}
               </div>
 
-              {hasBothEngines && (
+              {hasBothEngines && (() => {
+                const effectivePillEngine =
+                  syncDisplay.engineBadge === 'HYB'
+                    ? 'whisper_v3_hybrid'
+                    : syncDisplay.engineBadge === 'MMS'
+                      ? 'mms_300m'
+                      : activeDisplayedEngine;
+                return (
                 <div className="hidden lg:inline-flex items-center shrink-0 gap-1">
                   <div
                     className="inline-flex items-center p-0.5 rounded-lg bg-white/[0.06] border border-white/10"
@@ -1686,7 +1699,7 @@ export const KaraokeViewer: React.FC = () => {
                       type="button"
                       onClick={() => setActiveEngineForTrack(track.id, 'mms_300m')}
                       className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono font-bold transition cursor-pointer whitespace-nowrap ${
-                        activeDisplayedEngine === 'mms_300m'
+                        effectivePillEngine === 'mms_300m'
                           ? 'bg-white text-black'
                           : 'text-white/60 hover:text-white'
                       }`}
@@ -1698,7 +1711,7 @@ export const KaraokeViewer: React.FC = () => {
                       type="button"
                       onClick={() => setActiveEngineForTrack(track.id, 'whisper_v3_hybrid')}
                       className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono font-bold transition cursor-pointer whitespace-nowrap ${
-                        activeDisplayedEngine === 'whisper_v3_hybrid'
+                        effectivePillEngine === 'whisper_v3_hybrid'
                           ? 'bg-violet-400 text-black'
                           : 'text-white/60 hover:text-white'
                       }`}
@@ -1716,7 +1729,8 @@ export const KaraokeViewer: React.FC = () => {
                     Compare
                   </button>
                 </div>
-              )}
+                );
+              })()}
 
               {aiInstallPopoverOpen && !lyricSyncEnv?.ready && (
                 <div className="vault-popover absolute right-0 top-10 w-72 p-3.5 z-30 space-y-2.5 animate-pop-in">

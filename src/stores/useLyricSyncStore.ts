@@ -147,6 +147,8 @@ interface LyricSyncState {
   enqueueBatchAlignment: (
     trackIds: string[],
     opts?: {
+      engineId?: AlignmentEngineId;
+      language?: HybridLanguagePref;
       mode?: LyricSyncMode;
       force?: boolean;
       preferRawVocals?: boolean;
@@ -161,6 +163,16 @@ interface LyricSyncState {
   getEffectiveSyncMode: (trackId: string) => LyricSyncDefaultMode;
   setLineRetimeDelta: (trackId: string, lineIndex: number, deltaMs: number) => void;
   clearRetimeDeltas: (trackId: string) => void;
+  activeDualRun: {
+    trackId: string;
+    step: 1 | 2;
+    totalSteps: 2;
+    engineId: AlignmentEngineId;
+    stageLabel: string;
+    percent: number;
+    startedAt: number;
+    error?: string | null;
+  } | null;
 }
 
 function mergeStreamingLines(prev: AlignedLine[] | undefined, incoming: AlignedLine[]): AlignedLine[] {
@@ -206,6 +218,7 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
   provenanceSummary: null,
   engineAvailability: null,
   compareModalTrackId: null,
+  activeDualRun: null,
   setupProgress: null,
   setupLogs: [],
   alignProgressByTrack: {},
@@ -317,12 +330,24 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
             trackStateByTrack: nextTrackStates,
           };
         });
+        if (!nextBatch.active && nextBatch.finishedAt) {
+          void get().refreshProvenance();
+        }
         return;
       }
 
       if (ev.kind === 'align' && ev.trackId) {
         const tid = ev.trackId;
         set((state) => {
+          const nextDualRun =
+            state.activeDualRun && state.activeDualRun.trackId === tid
+              ? {
+                  ...state.activeDualRun,
+                  stageLabel: ev.stageLabel || state.activeDualRun.stageLabel,
+                  percent: Math.max(0, Math.min(100, Math.round(ev.percent ?? state.activeDualRun.percent))),
+                  ...(ev.status === 'error' && ev.error ? { error: ev.error } : {}),
+                }
+              : state.activeDualRun;
           const nextAlign = { ...state.alignProgressByTrack, [tid]: ev };
           const nextStreaming = ev.windowLines?.length
             ? {
@@ -419,6 +444,7 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
             const copyStream = { ...nextStreaming };
             delete copyStream[tid];
             return {
+              activeDualRun: nextDualRun,
               alignProgressByTrack: nextAlign,
               trackStateByTrack: nextTrackStates,
               streamingLinesByTrack: copyStream,
@@ -428,6 +454,7 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
             };
           }
           return {
+            activeDualRun: nextDualRun,
             alignProgressByTrack: nextAlign,
             trackStateByTrack: nextTrackStates,
             streamingLinesByTrack: nextStreaming,
@@ -574,27 +601,59 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
 
   alignTrackBothEngines: async (trackId, opts) => {
     const errors: string[] = [];
-    const r1 = await get().alignTrack(trackId, {
-      engineId: 'mms_300m',
-      force: opts?.force,
-      priorityMs: opts?.priorityMs,
-      preferRawVocals: true,
+    const startedAt = Date.now();
+    set({
+      activeDualRun: {
+        trackId,
+        step: 1,
+        totalSteps: 2,
+        engineId: 'mms_300m',
+        stageLabel: 'Step 1/2: Aligning with MMS-300M…',
+        percent: 2,
+        startedAt,
+      },
     });
-    if (!r1.ok && !r1.cancelled) {
-      errors.push(`MMS-300M: ${r1.error || 'failed'}`);
+    try {
+      const r1 = await get().alignTrack(trackId, {
+        engineId: 'mms_300m',
+        force: opts?.force,
+        priorityMs: opts?.priorityMs,
+        preferRawVocals: true,
+      });
+      if (!r1.ok && !r1.cancelled) {
+        errors.push(`MMS-300M: ${r1.error || 'failed'}`);
+      }
+      if (r1.cancelled) {
+        return { ok: false, errors: ['Cancelled during MMS-300M step.'] };
+      }
+
+      set({
+        activeDualRun: {
+          trackId,
+          step: 2,
+          totalSteps: 2,
+          engineId: 'whisper_v3_hybrid',
+          stageLabel: 'Step 2/2: Aligning with Whisper v3 Hybrid…',
+          percent: 2,
+          startedAt,
+        },
+      });
+      const r2 = await get().alignTrack(trackId, {
+        engineId: 'whisper_v3_hybrid',
+        force: opts?.force,
+        priorityMs: opts?.priorityMs,
+        preferRawVocals: true,
+        language: get().settings.hybridLanguage,
+      });
+      if (!r2.ok && !r2.cancelled) {
+        errors.push(`Whisper v3 Hybrid: ${r2.error || 'failed'}`);
+      }
+      await get().loadTrackEngines(trackId);
+      void get().refreshProvenance();
+      return { ok: errors.length === 0, errors };
+    } finally {
+      set({ activeDualRun: null });
     }
-    const r2 = await get().alignTrack(trackId, {
-      engineId: 'whisper_v3_hybrid',
-      force: opts?.force,
-      priorityMs: opts?.priorityMs,
-      preferRawVocals: true,
-      language: get().settings.hybridLanguage,
-    });
-    if (!r2.ok && !r2.cancelled) {
-      errors.push(`Whisper v3 Hybrid: ${r2.error || 'failed'}`);
-    }
-    await get().loadTrackEngines(trackId);
-    return { ok: errors.length === 0, errors };
   },
 
   installEngine: async (opts) => {
@@ -1127,6 +1186,8 @@ export const useLyricSyncStore = create<LyricSyncState>((set, get) => ({
     const { settings } = get();
     const res = await vaultApi.lyricsSync.enqueueBatch({
       trackIds,
+      ...(opts?.engineId ? { engineId: opts.engineId } : {}),
+      language: opts?.language ?? settings.hybridLanguage,
       mode: opts?.mode ?? settings.alignmentMode,
       force: opts?.force ?? false,
       idleVramUnloadSec: settings.idleVramUnloadSec,

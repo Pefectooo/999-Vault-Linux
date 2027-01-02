@@ -270,6 +270,14 @@ export const LyricRetimeDrawer: React.FC<LyricRetimeDrawerProps> = ({
                       title={`AI alignment notice: ${warning.replace(/_/g, ' ')}`}
                     />
                   )}
+                  {aiLine?.warningFlags && aiLine.warningFlags.length > 0 && (
+                    <span
+                      className="px-1 py-[1px] rounded bg-amber-500/15 border border-amber-400/35 text-[8.5px] font-mono font-semibold text-amber-200 shrink-0"
+                      title={`Check .lrc for missing verses/outro/bridge (${aiLine.warningFlags.map((f) => f.replace(/_/g, ' ')).join(', ')})`}
+                    >
+                      {aiLine.warningFlags.includes('stretched_line') ? '>8s' : 'gap'}
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-1">
